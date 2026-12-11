@@ -6,14 +6,21 @@ import { loadConfig, switchboardHome } from "./config.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { Engine, type UiEvent } from "./engine.ts";
-import { checkpointWorkingFolder } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder } from "./git.ts";
+import { handleMcp } from "./mcp.ts";
 import { Store } from "./store.ts";
 import { ACCESS_LEVELS, VENDORS, type Access, type Vendor } from "./types.ts";
 
 const config = loadConfig();
 const store = new Store(join(switchboardHome(), "switchboard.sqlite"));
 const drivers = { claude: claudeDriver, codex: codexDriver };
-const engine = new Engine(store, config, drivers, checkpointWorkingFolder);
+const port = Number(process.env.PORT ?? config.port);
+const engine = new Engine(store, config, drivers, {
+  checkpoint: checkpointWorkingFolder,
+  toolServerUrl: (sessionId) => `http://127.0.0.1:${port}/mcp/${sessionId}`,
+  createWorktree: addWorktree,
+  worktreeRoot: join(switchboardHome(), "worktrees"),
+});
 
 class HttpError extends Error {
   constructor(
@@ -73,7 +80,7 @@ function background(sessionId: string, work: Promise<void>): void {
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
-  port: Number(process.env.PORT ?? config.port),
+  port,
   idleTimeout: 0,
   development: process.env.NODE_ENV !== "production",
   routes: {
@@ -84,7 +91,7 @@ const server = Bun.serve({
         json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
-          sessions: store.listSessions().map((session) => ({ ...session, running: engine.isRunning(session.id) })),
+          sessions: store.listSessions().map((session) => ({ ...session, activity: engine.activity(session.id) })),
           home: homedir(),
         }),
       ),
@@ -143,12 +150,20 @@ const server = Bun.serve({
     "/api/sessions/:id/switch": {
       POST: handle(async (request) => {
         const input = await body(request);
-        const session = await engine.switchTo(
+        const waiting = [request.params.id, ...store.listDescendants(request.params.id).map((member) => member.id)].filter((id) =>
+          engine.isWaitingForModelChoice(id),
+        );
+        const { session, moved } = await engine.switchTo(
           request.params.id,
           asVendor(input.vendor),
           typeof input.accountId === "string" ? input.accountId : undefined,
         );
-        if (input.pickUp === true) background(session.id, engine.pickUp(session.id));
+        if (input.pickUp === true) {
+          const movedIds = new Set([session.id, ...moved.map((member) => member.id)]);
+          for (const id of new Set([session.id, ...waiting])) {
+            if (movedIds.has(id)) background(id, engine.pickUp(id));
+          }
+        }
         return json(session);
       }),
     },
@@ -158,6 +173,51 @@ const server = Bun.serve({
         guardWrite(request);
         engine.stop(request.params.id);
         return json({ ok: true });
+      }),
+    },
+
+    "/mcp/:id": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        store.requireSession(request.params.id);
+        const message = await request.json();
+        if (Array.isArray(message)) {
+          const replies = (await Promise.all(message.map((item) => handleMcp(engine, store, request.params.id, item)))).filter(Boolean);
+          return replies.length > 0 ? json(replies) : new Response(null, { status: 202 });
+        }
+        const reply = await handleMcp(engine, store, request.params.id, message);
+        return reply ? json(reply) : new Response(null, { status: 202 });
+      }),
+      GET: () => new Response(null, { status: 405, headers: { allow: "POST" } }),
+      DELETE: () => new Response(null, { status: 405, headers: { allow: "POST" } }),
+    },
+
+    "/api/events": {
+      GET: handle(() => {
+        let unsubscribe = () => {};
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const write = (chunk: string) => {
+              try {
+                controller.enqueue(encoder.encode(chunk));
+              } catch {
+                unsubscribe();
+              }
+            };
+            unsubscribe = engine.onChange(() => write("data: changed\n\n"));
+            heartbeat = setInterval(() => write(": keep-alive\n\n"), 20_000);
+            write(": connected\n\n");
+          },
+          cancel() {
+            unsubscribe();
+            clearInterval(heartbeat);
+          },
+        });
+        return new Response(stream, {
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+        });
       }),
     },
 

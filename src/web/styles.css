@@ -51,6 +51,9 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .session-item .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item .meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
 .empty { color: var(--muted); padding: 10px; }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+.dot.working { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.dot.waiting_for_model_choice { background: var(--warn); }
 
 #accounts { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; gap: 10px; }
 .account { display: grid; gap: 4px; }
@@ -76,6 +79,8 @@ button, select, input, textarea { font: inherit; color: inherit; }
 .msg { margin-bottom: 18px; line-height: 1.55; overflow-wrap: anywhere; }
 .msg.user { background: var(--user); border-radius: 12px; padding: 10px 14px; white-space: pre-wrap; }
 .msg.assistant .who { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.msg.note { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 14px; }
+.msg.note .who { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .msg.system { color: var(--muted); font-size: 13px; text-align: center; border-top: 1px solid var(--line); padding-top: 10px; }
 .msg p { margin: 0 0 10px; white-space: pre-wrap; }
 .msg pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; }

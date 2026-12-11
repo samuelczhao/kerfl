@@ -34,6 +34,8 @@ export interface TurnRequest {
   nativeSessionId: string | null;
   model: string | null;
   access: Access;
+  /** A tool server (streamable HTTP MCP) to offer the agent for this turn, or null for none. */
+  toolServerUrl: string | null;
   signal: AbortSignal;
   onEvent(event: AgentEvent): void;
 }
@@ -50,7 +52,8 @@ export interface Driver {
   runTurn(request: TurnRequest): Promise<TurnResult>;
 }
 
-export const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
+/** `note` is a message from another session (a sub-session's report, or its parent); `system` is Switchboard's own narration. */
+export const MESSAGE_ROLES = ["user", "assistant", "system", "note"] as const;
 export type MessageRole = (typeof MESSAGE_ROLES)[number];
 
 export interface Message {
@@ -70,6 +73,10 @@ export interface Session {
   accountId: string;
   model: string | null;
   access: Access;
+  /** The session that started this one, or null for a session the user started. */
+  parentId: string | null;
+  /** The branch of the git worktree created for this session, when it has its own. */
+  branch: string | null;
   createdAt: number;
   updatedAt: number;
 }

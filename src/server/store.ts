@@ -24,15 +24,47 @@ export class Store {
         PRIMARY KEY (session_id, vendor)
       );
     `);
+    const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
+    if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
+    if (!columns.includes("branch")) this.db.exec("ALTER TABLE sessions ADD COLUMN branch TEXT");
   }
 
-  createSession(input: { title: string; cwd: string; vendor: Vendor; accountId: string; model: string | null; access: Access }): Session {
+  createSession(input: {
+    title: string;
+    cwd: string;
+    vendor: Vendor;
+    accountId: string;
+    model: string | null;
+    access: Access;
+    parentId?: string | null;
+    branch?: string | null;
+  }): Session {
     const now = Date.now();
-    const session: Session = { id: crypto.randomUUID(), ...input, createdAt: now, updatedAt: now };
+    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, ...input, createdAt: now, updatedAt: now };
     this.db
-      .query("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(session.id, session.title, session.cwd, session.vendor, session.accountId, session.model, session.access, now, now);
+      .query(
+        `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(session.id, session.title, session.cwd, session.vendor, session.accountId, session.model, session.access, now, now, session.parentId, session.branch);
     return session;
+  }
+
+  listChildren(parentId: string): Session[] {
+    return (this.db.query("SELECT * FROM sessions WHERE parent_id = ? ORDER BY created_at").all(parentId) as Record<string, any>[]).map(toSession);
+  }
+
+  /** Every session started, directly or through its sub-sessions, by the given one. */
+  listDescendants(sessionId: string): Session[] {
+    const found: Session[] = [];
+    const queue = [sessionId];
+    while (queue.length > 0) {
+      for (const child of this.listChildren(queue.shift()!)) {
+        found.push(child);
+        queue.push(child.id);
+      }
+    }
+    return found;
   }
 
   updateSession(id: string, patch: Partial<Pick<Session, "title" | "vendor" | "accountId" | "model" | "access">>): Session {
@@ -104,6 +136,8 @@ function toSession(row: Record<string, any>): Session {
     accountId: row.account_id,
     model: row.model,
     access: row.access,
+    parentId: row.parent_id ?? null,
+    branch: row.branch ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

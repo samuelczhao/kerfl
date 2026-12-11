@@ -1,8 +1,8 @@
-import type { AccountStatus, UiEvent } from "../server/engine.ts";
+import type { AccountStatus, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { AgentEvent, Message, Session } from "../server/types.ts";
 
 interface SessionRow extends Session {
-  running: boolean;
+  activity: SessionActivity;
 }
 
 interface AppState {
@@ -113,17 +113,47 @@ function renderAccountSelect(): void {
   accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
 }
 
+const ACTIVITY_LABEL: Record<SessionActivity, string> = {
+  working: "Working",
+  idle: "",
+  waiting_for_model_choice: "Needs a model choice",
+};
+
+/** Sessions in sidebar order: each user-started session followed by its sub-sessions, nested by depth. */
+function sessionTree(): { session: SessionRow; depth: number }[] {
+  const ids = new Set(app.sessions.map((session) => session.id));
+  const ordered: { session: SessionRow; depth: number }[] = [];
+  const visit = (session: SessionRow, depth: number) => {
+    ordered.push({ session, depth });
+    app.sessions
+      .filter((candidate) => candidate.parentId === session.id)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .forEach((child) => visit(child, depth + 1));
+  };
+  app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId)).forEach((root) => visit(root, 0));
+  return ordered;
+}
+
 function renderSessions(): void {
   if (app.sessions.length === 0) {
     sessionList.replaceChildren(el("p", "empty", "No sessions yet."));
     return;
   }
   sessionList.replaceChildren(
-    ...app.sessions.map((session) => {
+    ...sessionTree().map(({ session, depth }) => {
       const button = el("button", "session-item");
       button.type = "button";
+      button.style.paddingLeft = `${10 + depth * 16}px`;
       button.setAttribute("aria-current", String(session.id === current?.id));
-      button.append(el("span", "title", session.title), el("span", "meta", `${accountLabel(session.accountId)} · ${shortPath(session.cwd)}`));
+      const title = el("span", "title");
+      if (session.activity !== "idle") {
+        const dot = el("span", `dot ${session.activity}`);
+        dot.title = ACTIVITY_LABEL[session.activity];
+        title.append(dot);
+      }
+      title.append(session.title);
+      const where = session.branch ?? shortPath(session.cwd);
+      button.append(title, el("span", "meta", `${accountLabel(session.accountId)} · ${where}`));
       button.addEventListener("click", () => void openSession(session.id));
       return button;
     }),
@@ -132,7 +162,10 @@ function renderSessions(): void {
 
 function renderHeader(): void {
   titleEl.textContent = current?.title ?? "No session open";
-  cwdEl.textContent = current ? shortPath(current.cwd) : "";
+  const parent = current?.parentId ? app.sessions.find((session) => session.id === current?.parentId) : null;
+  cwdEl.textContent = current
+    ? [shortPath(current.cwd), current.branch, parent ? `sub-session of "${parent.title}"` : null].filter(Boolean).join(" · ")
+    : "";
   statusEl.className = running ? "running" : "";
   statusEl.textContent = current ? (running ? `${accountLabel(current.accountId)} is working` : accountLabel(current.accountId)) : "";
   const idle = Boolean(current) && !running;
@@ -171,6 +204,8 @@ function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") {
     node.append(el("div", "who", accountLabel(message.accountId)), renderRichText(message.text));
+  } else if (message.role === "note") {
+    node.append(el("div", "who", "From another session"), renderRichText(message.text));
   } else {
     node.textContent = message.text;
   }
@@ -220,10 +255,7 @@ function onUiEvent(event: UiEvent): void {
     current = event.session;
     running = event.running;
     if (running) banner.hidden = true;
-    const row = app.sessions.find((session) => session.id === event.session.id);
-    if (row) Object.assign(row, event.session, { running });
     renderHeader();
-    renderSessions();
     renderAccountSelect();
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
@@ -337,6 +369,12 @@ $("new-form").addEventListener("submit", async (event) => {
     newError.hidden = false;
   }
 });
+
+let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+new EventSource("/api/events").onmessage = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => void refresh().then(renderHeader), 150);
+};
 
 void refresh().then(() => {
   const first = app.sessions[0];

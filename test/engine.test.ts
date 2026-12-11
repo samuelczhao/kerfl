@@ -121,3 +121,62 @@ test("picking up after a vendor switch hands over the unanswered request without
   expect(ctx.codexCalls[0]!.prompt).toContain("User: fix the bug");
   expect(ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user")).toHaveLength(1);
 });
+
+async function settle(ctx: ReturnType<typeof setup>): Promise<void> {
+  for (let quiet = 0; quiet < 3; ) {
+    await Bun.sleep(1);
+    quiet = ctx.store.listSessions().some((session) => ctx.engine.isRunning(session.id)) ? 0 : quiet + 1;
+  }
+}
+
+test("a sub-session starts on its parent's account and its report comes back as a turn for the parent", async () => {
+  const ctx = setup((request) => reply(request.prompt.includes("Brief from the parent") ? "child finished the audit" : "parent noted", "native"));
+
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Audit", prompt: "audit the tests" });
+  await settle(ctx);
+
+  expect(child.parentId).toBe(ctx.session.id);
+  expect(child.accountId).toBe("claude-a");
+  expect(ctx.claudeCalls[0]!.prompt).toContain("audit the tests");
+  const parentTurn = ctx.claudeCalls[1]!.prompt;
+  expect(parentTurn).toContain(`Sub-session "Audit" (${child.id}) finished a turn`);
+  expect(parentTurn).toContain("child finished the audit");
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => message.role)).toEqual(["system", "note", "assistant"]);
+  expect(ctx.engine.family(ctx.session.id).map((member) => [member.relation, member.activity])).toEqual([["child", "idle"]]);
+});
+
+test("once one session finds an account out of usage, the rest of the family skips that account", async () => {
+  const ctx = setup((request) => (request.account.id === "claude-a" ? limit : reply("ok on b", "claude-native")));
+
+  await ctx.engine.send(ctx.session.id, "first");
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Side task", prompt: "do the side task" });
+  await settle(ctx);
+
+  const childCalls = ctx.claudeCalls.filter((call) => call.prompt.includes("do the side task"));
+  expect(childCalls.map((call) => call.account.id)).toEqual(["claude-b"]);
+  expect(ctx.store.requireSession(child.id).accountId).toBe("claude-b");
+});
+
+test("moving a session by hand takes its idle sub-sessions on the same account with it", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Side task", prompt: "do the side task" });
+  await settle(ctx);
+
+  const { moved } = await ctx.engine.switchTo(ctx.session.id, "claude", "claude-b");
+
+  expect(moved.map((session) => session.id)).toEqual([child.id]);
+  expect(ctx.store.requireSession(child.id).accountId).toBe("claude-b");
+  expect(ctx.adoptions).toHaveLength(2);
+});
+
+test("a session can message only its parent and its own sub-sessions", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Side task", prompt: "do the side task" });
+  const stranger = ctx.store.createSession({ title: "Other", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit" });
+  await settle(ctx);
+
+  expect(() => ctx.engine.sendBetween(child.id, stranger.id, "hello")).toThrow("only message its parent");
+  ctx.engine.sendBetween(child.id, ctx.session.id, "question for the parent");
+  await settle(ctx);
+  expect(ctx.claudeCalls.at(-1)!.prompt).toContain(`Message from the sub-session "Side task"`);
+});

@@ -138,6 +138,10 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...PERMISSION_ARGS[request.access]];
     if (request.model) cmd.push("--model", request.model);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
+    if (request.toolServerUrl) {
+      const servers = { mcpServers: { switchboard: { type: "http", url: request.toolServerUrl } } };
+      cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__switchboard");
+    }
 
     const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;
     const stream = new ClaudeStream(request.onEvent);
