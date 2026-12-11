@@ -72,7 +72,7 @@ test("a turn cut off after partial work is continued, not restarted, on the next
   await ctx.engine.send(ctx.session.id, "refactor it");
 
   expect(ctx.claudeCalls[1]!.prompt).toContain("cut off before it finished");
-  expect(ctx.claudeCalls[1]!.prompt).not.toContain("Handoff from Kazoo");
+  expect(ctx.claudeCalls[1]!.prompt).not.toContain("Handoff from KerfL");
 });
 
 test("when every Claude account is out, the session waits for the user instead of moving to another vendor", async () => {
@@ -95,7 +95,7 @@ test("a manual move to another vendor gives it the conversation so far, and a mo
   await ctx.engine.send(ctx.session.id, "second question");
 
   const codexPrompt = ctx.codexCalls[0]!.prompt;
-  expect(codexPrompt).toContain("Handoff from Kazoo");
+  expect(codexPrompt).toContain("Handoff from KerfL");
   expect(codexPrompt).toContain("User: first question");
   expect(codexPrompt).toContain("Assistant (claude): claude reply");
   expect(codexPrompt.endsWith("second question")).toBe(true);

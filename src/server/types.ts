@@ -56,7 +56,7 @@ export interface Driver {
   runTurn(request: TurnRequest): Promise<TurnResult>;
 }
 
-/** `note` is a message from another session (a sub-session's report, or its parent); `system` is Kazoo's own narration. */
+/** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */
 export const MESSAGE_ROLES = ["user", "assistant", "system", "note"] as const;
 export type MessageRole = (typeof MESSAGE_ROLES)[number];
 

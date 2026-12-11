@@ -5,16 +5,16 @@ async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: str
 }
 
 /**
- * Snapshots the tracked files of a working folder under `refs/kazoo/<name>` without touching the
+ * Snapshots the tracked files of a working folder under `refs/kerfl/<name>` without touching the
  * folder, the index or the stash list. Untracked files are not included. Returns the ref, or null when
  * the folder is not a git repository with at least one commit.
  */
 export async function checkpointWorkingFolder(cwd: string, name: string): Promise<string | null> {
   const head = await git(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head.ok) return null;
-  const stash = await git(cwd, ["stash", "create", `kazoo ${name}`]);
+  const stash = await git(cwd, ["stash", "create", `kerfl ${name}`]);
   const commit = stash.ok && stash.out ? stash.out : head.out;
-  const ref = `refs/kazoo/${name}`;
+  const ref = `refs/kerfl/${name}`;
   const saved = await git(cwd, ["update-ref", ref, commit]);
   return saved.ok ? ref : null;
 }
