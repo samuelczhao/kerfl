@@ -61,9 +61,40 @@ function guardSocket(request: Request): void {
   if (origin && new URL(origin).host !== url.host) throw new HttpError(403, "Cross-site request refused.");
 }
 
+const TERMINAL_WATCH_MS = 3000;
+const movingTerminals = new Set<string>();
+
+/**
+ * When the account behind an open terminal has run out of usage or been logged out, ends the app, moves the
+ * session to the next account of the same vendor and reopens the app there for whoever is watching.
+ */
+async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
+  if (movingTerminals.has(sessionId)) return;
+  const trouble = await engine.terminalTrouble(sessionId);
+  if (!trouble) return;
+  movingTerminals.add(sessionId);
+  try {
+    const reason = trouble.status === "limit" ? "This account is out of usage." : "This account is not logged in.";
+    const size = await terminals.swapOut(sessionId, `${reason} Moving to the next account…`);
+    if (!size) return;
+    await engine.terminalClosed(sessionId);
+    if (await engine.leaveAccount(sessionId, trouble)) startTerminal(sessionId, size, { continueLastRequest: true });
+    else terminals.release(sessionId, 0);
+  } catch (error) {
+    console.error(`[${sessionId}]`, error);
+    terminals.release(sessionId, 1);
+  } finally {
+    movingTerminals.delete(sessionId);
+  }
+}
+
+setInterval(() => {
+  for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
+}, TERMINAL_WATCH_MS);
+
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
-function startTerminal(sessionId: string, size: TerminalSize): void {
-  const command = engine.openTerminal(sessionId);
+function startTerminal(sessionId: string, size: TerminalSize, options: { continueLastRequest?: boolean } = {}): void {
+  const command = engine.openTerminal(sessionId, options);
   const closed = () => void engine.terminalClosed(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
   try {
     terminals.open(sessionId, command, size, closed);
@@ -393,11 +424,14 @@ const server = Bun.serve({
   },
   websocket: {
     data: {} as TerminalSocket,
-    open(socket) {
+    async open(socket) {
       const { sessionId, size } = socket.data;
       try {
         if (terminals.isOpen(sessionId)) terminals.resize(sessionId, size);
-        else startTerminal(sessionId, size);
+        else if (!movingTerminals.has(sessionId)) {
+          if (!(await engine.leaveAccount(sessionId))) throw new Error("This account cannot be used right now, and no other one is available.");
+          if (!terminals.isOpen(sessionId)) startTerminal(sessionId, size);
+        }
         const attached = terminals.attach(sessionId, {
           data: (chunk) => void socket.send(chunk),
           exit: (exitCode) => {

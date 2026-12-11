@@ -15,7 +15,9 @@ interface Live {
   proc: Bun.Subprocess;
   scrollback: Uint8Array[];
   scrollbackBytes: number;
-  listeners: Set<TerminalListener>;
+  size: TerminalSize;
+  /** Set while the program is being swapped for another, so viewers are not told it exited. */
+  swapping: boolean;
 }
 
 /** Keeps `size` within what a terminal can be, falling back to 80 by 24 for anything unusable. */
@@ -29,10 +31,16 @@ export function clampSize(cols: unknown, rows: unknown): TerminalSize {
 
 /**
  * Programs running in pseudo-terminals, one per key. A program keeps running with nobody attached, and
- * whoever attaches later is first given what it printed so far.
+ * whoever attaches later is first given what it printed so far. Viewers belong to the key, so they stay
+ * attached when one program is swapped for another.
  */
 export class Terminals {
   private readonly live = new Map<string, Live>();
+  private readonly viewers = new Map<string, Set<TerminalListener>>();
+
+  openKeys(): string[] {
+    return [...this.live.keys()];
+  }
 
   isOpen(key: string): boolean {
     return this.live.has(key);
@@ -44,7 +52,7 @@ export class Terminals {
    */
   open(key: string, spec: { cmd: string[]; cwd: string; env: Record<string, string> }, size: TerminalSize, onExit: (exitCode: number) => void): void {
     if (this.live.has(key)) throw new Error("A terminal is already open.");
-    const entry: Live = { proc: undefined as unknown as Bun.Subprocess, scrollback: [], scrollbackBytes: 0, listeners: new Set() };
+    const entry: Live = { proc: undefined as unknown as Bun.Subprocess, scrollback: [], scrollbackBytes: 0, size, swapping: false };
     entry.proc = Bun.spawn(spec.cmd, {
       cwd: spec.cwd,
       env: spec.env,
@@ -58,7 +66,7 @@ export class Terminals {
           while (entry.scrollbackBytes > SCROLLBACK_BYTES && entry.scrollback.length > 1) {
             entry.scrollbackBytes -= entry.scrollback.shift()!.byteLength;
           }
-          for (const listener of entry.listeners) listener.data(copy);
+          for (const listener of this.viewers.get(key) ?? []) listener.data(copy);
         },
       },
     });
@@ -68,7 +76,7 @@ export class Terminals {
       try {
         entry.proc.terminal?.close();
       } catch {}
-      for (const listener of entry.listeners) listener.exit(exitCode);
+      if (!entry.swapping) this.release(key, exitCode);
       onExit(exitCode);
     });
   }
@@ -77,8 +85,32 @@ export class Terminals {
   attach(key: string, listener: TerminalListener): { replay: Uint8Array[]; detach: () => void } | null {
     const entry = this.live.get(key);
     if (!entry) return null;
-    entry.listeners.add(listener);
-    return { replay: [...entry.scrollback], detach: () => entry.listeners.delete(listener) };
+    const viewers = this.viewers.get(key) ?? new Set();
+    this.viewers.set(key, viewers);
+    viewers.add(listener);
+    return { replay: [...entry.scrollback], detach: () => viewers.delete(listener) };
+  }
+
+  /** Tells the key's viewers that nothing runs there any more, and lets them go. */
+  release(key: string, exitCode: number): void {
+    const viewers = this.viewers.get(key);
+    this.viewers.delete(key);
+    for (const listener of viewers ?? []) listener.exit(exitCode);
+  }
+
+  /**
+   * Ends the running program while keeping its viewers, who see a cleared screen with `notice` on it.
+   * The caller then either opens another program under the key or calls `release`. Returns the size the
+   * program had, or null when none was running.
+   */
+  async swapOut(key: string, notice: string): Promise<TerminalSize | null> {
+    const entry = this.live.get(key);
+    if (!entry) return null;
+    entry.swapping = true;
+    await this.close(key);
+    const screen = new TextEncoder().encode(`\x1bc\x1b[2m${notice}\x1b[0m\r\n`);
+    for (const listener of this.viewers.get(key) ?? []) listener.data(screen);
+    return entry.size;
   }
 
   write(key: string, data: string): void {
@@ -86,7 +118,10 @@ export class Terminals {
   }
 
   resize(key: string, size: TerminalSize): void {
-    this.live.get(key)?.proc.terminal?.resize(size.cols, size.rows);
+    const entry = this.live.get(key);
+    if (!entry) return;
+    entry.size = size;
+    entry.proc.terminal?.resize(size.cols, size.rows);
   }
 
   /** Hangs up on the program, kills it if it has not gone after a grace period, and resolves once it has exited. */

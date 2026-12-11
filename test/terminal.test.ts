@@ -3,12 +3,12 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
-import { claudeTerminalCommand, claudeTurnsSince } from "../src/server/drivers/claude.ts";
+import { claudeAccountTrouble, claudeTerminalCommand, claudeTurnsSince } from "../src/server/drivers/claude.ts";
 import { codexTerminalCommand } from "../src/server/drivers/codex.ts";
 import { Engine, type UiEvent } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
 import { clampSize, Terminals } from "../src/server/terminal.ts";
-import type { Account, Driver, NativeTurn, TerminalRequest } from "../src/server/types.ts";
+import type { Account, AccountTrouble, Driver, NativeTurn, TerminalRequest } from "../src/server/types.ts";
 
 const account: Account = { id: "claude-b", vendor: "claude", configDir: "/tmp/claude-b" };
 const base: TerminalRequest = {
@@ -209,4 +209,141 @@ test("terminal sizes outside what a terminal can be fall back or are capped", ()
   expect(clampSize("120", "40")).toEqual({ cols: 120, rows: 40 });
   expect(clampSize(null, "x")).toEqual({ cols: 80, rows: 24 });
   expect(clampSize(99999, 0)).toEqual({ cols: 500, rows: 24 });
+});
+
+test("a usage limit or a lost login recorded in a Claude conversation is found, and older ones and passing errors are not", async () => {
+  const configDir = await mkdtemp(join(tmpdir(), "kerfl-claude-"));
+  await mkdir(join(configDir, "projects", "-some-folder"), { recursive: true });
+  const at = (seconds: number) => new Date(2_000_000 + seconds * 1000).toISOString();
+  const apiError = (seconds: number, extra: Record<string, unknown>, text: string) => ({
+    type: "assistant",
+    timestamp: at(seconds),
+    isApiErrorMessage: true,
+    message: { model: "<synthetic>", content: [{ type: "text", text }] },
+    ...extra,
+  });
+  const write = (name: string, lines: unknown[]) =>
+    writeFile(join(configDir, "projects", "-some-folder", `${name}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+  const reader: Account = { id: "claude-x", vendor: "claude", configDir };
+  const rejected = { error: "rate_limit", apiErrorStatus: 429, quotaLimits: { status: "rejected", resetsAt: 1796184000, rateLimitType: "seven_day" } };
+
+  await write("limited", [
+    apiError(1, rejected, "You've hit your weekly limit"),
+    { type: "user", timestamp: at(10), message: { content: "isApiErrorMessage is a word a user can type" } },
+    apiError(11, { error: "server_error" }, "API Error: Connection dropped"),
+    apiError(12, { error: "rate_limit", apiErrorStatus: 429 }, "API Error: 429 slow down"),
+  ]);
+  expect(await claudeAccountTrouble(reader, "limited", 2_000_000 + 5000)).toBeNull();
+  expect(await claudeAccountTrouble(reader, "limited", 2_000_000)).toEqual({ status: "limit", resetsAt: 1796184000, detail: "You've hit your weekly limit" });
+
+  await write("logged-out", [apiError(20, { error: "authentication_failed" }, "Not logged in · Please run /login")]);
+  expect(await claudeAccountTrouble(reader, "logged-out", 2_000_000)).toMatchObject({ status: "logged_out" });
+  expect(await claudeAccountTrouble(reader, "missing", 0)).toBeNull();
+});
+
+function failoverEngine(accounts: Account[]) {
+  const store = new Store(":memory:");
+  const requests: TerminalRequest[] = [];
+  let trouble: AccountTrouble | null = null;
+  const adoptions: string[] = [];
+  const claude: Driver & { adoptSession(id: string, from: Account, to: Account): Promise<boolean> } = {
+    vendor: "claude",
+    runTurn: async () => ({ outcome: { status: "ok" }, nativeSessionId: "native-1", text: "" }),
+    terminalCommand(request) {
+      requests.push(request);
+      return { cmd: ["claude"], env: {}, nativeSessionId: request.nativeSessionId ?? "native-1" };
+    },
+    turnsSince: async () => [
+      { role: "user", text: "build the thing" },
+      { role: "assistant", text: "Started on it." },
+    ],
+    accountTrouble: async () => trouble,
+    async adoptSession(nativeSessionId, from, to) {
+      adoptions.push(`${nativeSessionId}:${from.id}->${to.id}`);
+      return true;
+    },
+  };
+  const engine = new Engine(store, { port: 0, accounts }, { claude });
+  const session = store.createSession({ title: "New session", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "ask" });
+  return { store, engine, session, requests, adoptions, setTrouble: (value: AccountTrouble | null) => (trouble = value) };
+}
+
+const twoClaudes: Account[] = [
+  { id: "claude-a", vendor: "claude" },
+  { id: "claude-b", vendor: "claude", configDir: "/tmp/claude-b" },
+];
+
+test("a terminal whose account runs out is reopened on the next account, on the same conversation, and told to carry on", async () => {
+  const ctx = failoverEngine(twoClaudes);
+  ctx.engine.openTerminal(ctx.session.id);
+  expect(await ctx.engine.terminalTrouble(ctx.session.id)).toBeNull();
+
+  const limit: AccountTrouble = { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + 3600, detail: "weekly limit" };
+  ctx.setTrouble(limit);
+  expect(await ctx.engine.terminalTrouble(ctx.session.id)).toEqual(limit);
+
+  await ctx.engine.terminalClosed(ctx.session.id);
+  expect(await ctx.engine.leaveAccount(ctx.session.id, limit)).toBe(true);
+
+  expect(ctx.store.requireSession(ctx.session.id).accountId).toBe("claude-b");
+  expect(ctx.adoptions).toEqual(["native-1:claude-a->claude-b"]);
+  expect(ctx.engine.accounts().find((status) => status.id === "claude-a")!.availability).toBe("limited");
+
+  ctx.engine.openTerminal(ctx.session.id, { continueLastRequest: true });
+  const reopened = ctx.requests[1]!;
+  expect(reopened.account.id).toBe("claude-b");
+  expect(reopened.nativeSessionId).toBe("native-1");
+  expect(reopened.catchUp).toContain("ran out of usage");
+  expect(reopened.catchUp).not.toContain("build the thing");
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => message.role)).toEqual(["user", "assistant", "system"]);
+});
+
+test("with no other account of the same vendor, the session stays put and waits for the user to pick", async () => {
+  const ctx = failoverEngine([{ id: "claude-a", vendor: "claude" }]);
+  ctx.engine.openTerminal(ctx.session.id);
+  await ctx.engine.terminalClosed(ctx.session.id);
+
+  expect(await ctx.engine.leaveAccount(ctx.session.id, { status: "logged_out", detail: "Not logged in" })).toBe(false);
+
+  expect(ctx.store.requireSession(ctx.session.id).accountId).toBe("claude-a");
+  expect(ctx.engine.activity(ctx.session.id)).toBe("waiting_for_model_choice");
+});
+
+test("opening a terminal on an account already known to be out moves the session first; a usable account is left alone", async () => {
+  const ctx = failoverEngine(twoClaudes);
+  expect(await ctx.engine.leaveAccount(ctx.session.id)).toBe(true);
+  expect(ctx.store.requireSession(ctx.session.id).accountId).toBe("claude-a");
+
+  const other = ctx.store.createSession({ title: "Other", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "ask" });
+  await ctx.engine.leaveAccount(other.id, { status: "limit", resetsAt: null, detail: "limit" });
+
+  expect(await ctx.engine.leaveAccount(ctx.session.id)).toBe(true);
+  expect(ctx.store.requireSession(ctx.session.id).accountId).toBe("claude-b");
+});
+
+test("swapping the program in a terminal keeps its viewers, who see a notice and then the next program", async () => {
+  const terminals = new Terminals();
+  const decoder = new TextDecoder();
+  let seen = "";
+  let exits = 0;
+  const env = { PATH: "/usr/bin:/bin" };
+  terminals.open("swap", { cmd: ["/bin/sh", "-c", "printf first; sleep 60"], cwd: "/tmp", env }, clampSize(90, 20), () => {});
+  terminals.attach("swap", { data: (chunk) => (seen += decoder.decode(chunk)), exit: () => exits++ });
+  await Bun.sleep(150);
+
+  expect(await terminals.swapOut("swap", "Moving to the next account")).toEqual({ cols: 90, rows: 20 });
+  expect(exits).toBe(0);
+  expect(terminals.isOpen("swap")).toBe(false);
+
+  const done = new Promise<number>((resolve) => {
+    terminals.open("swap", { cmd: ["/bin/sh", "-c", "printf second"], cwd: "/tmp", env }, clampSize(90, 20), resolve);
+  });
+  await done;
+  await Bun.sleep(50);
+
+  expect(seen).toContain("first");
+  expect(seen).toContain("Moving to the next account");
+  expect(seen.indexOf("second")).toBeGreaterThan(seen.indexOf("Moving"));
+  expect(exits).toBe(1);
+  expect(await terminals.swapOut("swap", "again")).toBeNull();
 });

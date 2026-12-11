@@ -45,6 +45,9 @@ export type TurnOutcome =
   | { status: "error"; detail: string }
   | { status: "stopped" };
 
+/** Why an account can no longer serve a session: out of usage until `resetsAt` (epoch seconds), or logged out. */
+export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_out" }>;
+
 export interface TurnRequest {
   prompt: string;
   cwd: string;
@@ -103,6 +106,8 @@ export interface Driver {
   terminalCommand?(request: TerminalRequest): TerminalCommand;
   /** What was said in a native conversation after `sinceMs`, oldest first; null when the conversation does not exist. */
   turnsSince?(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null>;
+  /** Whether a native conversation recorded, after `sinceMs`, that its account ran out of usage or was logged out. */
+  accountTrouble?(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null>;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */

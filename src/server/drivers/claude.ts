@@ -6,6 +6,7 @@ import { childEnv, runLines, summarizeInput, truncate } from "../spawn.ts";
 import type {
   Access,
   Account,
+  AccountTrouble,
   AgentEvent,
   Driver,
   NativeTurn,
@@ -169,14 +170,50 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   return { cmd, env: childEnv(request.account, extra), nativeSessionId };
 }
 
+async function claudeSessionFile(account: Account, nativeSessionId: string): Promise<string | null> {
+  const projects = join(claudeConfigDir(account), "projects");
+  for (const project of await readdir(projects).catch(() => [])) {
+    const path = join(projects, project, `${nativeSessionId}.jsonl`);
+    if (await stat(path).catch(() => null)) return path;
+  }
+  return null;
+}
+
+const TROUBLE_TAIL_BYTES = 512 * 1024;
+
+/**
+ * Looks at the end of a Claude Code conversation file for the entry Claude Code writes when the plan's
+ * usage limit rejects a request, or when the login is gone.
+ */
+export async function claudeAccountTrouble(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null> {
+  const path = await claudeSessionFile(account, nativeSessionId);
+  if (!path) return null;
+  const file = Bun.file(path);
+  const tail = await file.slice(Math.max(0, file.size - TROUBLE_TAIL_BYTES)).text();
+  let found: AccountTrouble | null = null;
+  for (const line of tail.split("\n")) {
+    if (!line.includes('"isApiErrorMessage"')) continue;
+    let entry: Record<string, any>;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry.isApiErrorMessage || !(Date.parse(entry.timestamp) > sinceMs)) continue;
+    const detail = truncate(flattenContent(entry.message?.content), 300);
+    if (entry.error === "rate_limit" && entry.quotaLimits?.status === "rejected") {
+      found = { status: "limit", resetsAt: typeof entry.quotaLimits.resetsAt === "number" ? entry.quotaLimits.resetsAt : null, detail };
+    } else if (entry.error === "authentication_failed") {
+      found = { status: "logged_out", detail };
+    }
+  }
+  return found;
+}
+
 /** Reads the typed prompts and the replies written to a Claude Code conversation file after `sinceMs`. */
 export async function claudeTurnsSince(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null> {
-  const projects = join(claudeConfigDir(account), "projects");
-  let raw: string | null = null;
-  for (const project of await readdir(projects).catch(() => [])) {
-    raw = await readFile(join(projects, project, `${nativeSessionId}.jsonl`), "utf8").catch(() => null);
-    if (raw !== null) break;
-  }
+  const path = await claudeSessionFile(account, nativeSessionId);
+  const raw = path ? await readFile(path, "utf8").catch(() => null) : null;
   if (raw === null) return null;
 
   const turns: NativeTurn[] = [];
@@ -212,6 +249,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   adoptSession: shareClaudeSession,
   terminalCommand: claudeTerminalCommand,
   turnsSince: claudeTurnsSince,
+  accountTrouble: claudeAccountTrouble,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissions];

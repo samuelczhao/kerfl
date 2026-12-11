@@ -4,7 +4,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AgentEvent, Driver, Message, Session, TerminalCommand, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -81,6 +81,8 @@ interface OpenTerminal {
 }
 
 const TERMINAL_IS_OPEN = "This session is open in the terminal. Type there, or close the terminal first.";
+const TERMINAL_CONTINUE =
+  "The account you were running on ran out of usage, so you are now on another one. Carry on with the last request from where it stopped.";
 const TERMINAL_PICK_UP = "You are now open in a terminal. Say in one line that you are caught up, then wait for the user.";
 
 export interface EngineOptions {
@@ -288,7 +290,7 @@ export class Engine {
    * given to it as its first prompt.
    * @throws {Error} when a turn is running, a terminal is already open, or the vendor has no interactive app.
    */
-  openTerminal(sessionId: string): TerminalCommand & { cwd: string } {
+  openTerminal(sessionId: string, options: { continueLastRequest?: boolean } = {}): TerminalCommand & { cwd: string } {
     if (this.isRunning(sessionId)) throw new Error("Stop the running turn before opening the terminal.");
     if (this.terminals.has(sessionId)) throw new Error("A terminal is already open.");
     const session = this.store.requireSession(sessionId);
@@ -296,7 +298,8 @@ export class Engine {
     if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
-    const prompt = withCatchUp(TERMINAL_PICK_UP, unseen);
+    const ask = options.continueLastRequest ? TERMINAL_CONTINUE : TERMINAL_PICK_UP;
+    const prompt = withCatchUp(ask, unseen);
     const catchUp = prompt === TERMINAL_PICK_UP ? null : prompt;
     const command = driver.terminalCommand({
       account: this.account(session.accountId),
@@ -317,6 +320,37 @@ export class Engine {
     });
     this.changed();
     return { ...command, cwd: session.cwd };
+  }
+
+  /** Whether the account behind the session's open terminal has run out of usage or been logged out since it opened. */
+  async terminalTrouble(sessionId: string): Promise<AccountTrouble | null> {
+    const open = this.terminals.get(sessionId);
+    if (!open?.nativeSessionId || open.closing) return null;
+    const trouble = await this.drivers[open.vendor]?.accountTrouble?.(this.account(open.accountId), open.nativeSessionId, open.openedAt);
+    return trouble ?? null;
+  }
+
+  /**
+   * Moves an idle session off an account that can no longer serve it, to the next usable account of the
+   * same vendor. `trouble` is recorded against the account first; without it the account must already be
+   * known unusable. Returns false when there is nowhere to move, after asking the user to pick another model.
+   */
+  async leaveAccount(sessionId: string, trouble?: AccountTrouble): Promise<boolean> {
+    if (this.isRunning(sessionId)) return true;
+    const session = this.store.requireSession(sessionId);
+    const account = this.account(session.accountId);
+    if (trouble) {
+      const state = this.state(account.id);
+      if (trouble.status === "logged_out") state.loggedOut = true;
+      else state.limitedUntil = trouble.resetsAt ? trouble.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+      this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
+    }
+    if (!this.isUnavailable(account.id)) return true;
+    const moved = "retry" in (await this.failOver(session, account, false));
+    if (!moved) this.waiting.add(sessionId);
+    this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
+    this.changed();
+    return moved;
   }
 
   /**

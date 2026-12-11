@@ -35,6 +35,11 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
   and leaves the app running; it ends with `/exit` or **End terminal**.
 - When it ends, what was typed and answered there is copied into the transcript, and the next chat turn
   resumes the same conversation. Codex's conversation cannot be read back yet; KerfL says so.
+- When the account runs out of usage or loses its login while the terminal is open, KerfL ends the app,
+  moves the session to the next account of the same vendor and reopens the app there on the same
+  conversation, telling it to carry on. This takes a few seconds and the panel stays open. KerfL notices by
+  reading the entry Claude Code writes to its conversation file when a limit rejects a request; Codex has no
+  such check yet. With no other account left, the terminal closes and you are asked to pick another model.
 - The socket is refused to any page or host name other than KerfL's own, because it runs commands.
 
 ## Sub-sessions
@@ -123,8 +128,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 
 ## Not built yet
 
-- Moving an open terminal to the next account when one runs out of usage (today: end it, switch, open it
-  again), and showing in the chat what is said in the terminal before it ends.
+- Showing in the chat what is said in the terminal before it ends.
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.
