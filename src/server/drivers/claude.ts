@@ -7,7 +7,7 @@ import type { Access, Account, AgentEvent, Driver, TurnOutcome, TurnRequest, Tur
 const LIMIT_TEXT = /usage limit|hit your .{0,24}limit|limit reached|out of (extra )?usage/i;
 const LOGGED_OUT_TEXT = /not logged in|please run \/login|invalid api key|authentication_error/i;
 
-const APPROVAL_TOOL = "mcp__switchboard__approve";
+const APPROVAL_TOOL = "mcp__kazoo__approve";
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
 function permissionArgs(access: Access, canAsk: boolean): string[] {
@@ -136,8 +136,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     if (request.model) cmd.push("--model", request.model);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
     if (request.toolServerUrl) {
-      const servers = { mcpServers: { switchboard: { type: "http", url: request.toolServerUrl } } };
-      cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__switchboard");
+      const servers = { mcpServers: { kazoo: { type: "http", url: request.toolServerUrl } } };
+      cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kazoo");
     }
 
     const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;

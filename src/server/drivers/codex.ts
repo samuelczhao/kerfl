@@ -89,7 +89,7 @@ export const codexDriver: Driver = {
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.access]];
     if (request.model) cmd.push("-m", request.model);
-    if (request.toolServerUrl) cmd.push("-c", `mcp_servers.switchboard.url=${JSON.stringify(request.toolServerUrl)}`);
+    if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kazoo.url=${JSON.stringify(request.toolServerUrl)}`);
     if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
     cmd.push("-");
 

@@ -25,7 +25,7 @@ export function withCatchUp(prompt: string, unseen: Message[]): string {
   const body = [lines[0]!, ...(omitted > 0 ? [`[${omitted} earlier messages left out]`] : []), ...kept].join("\n\n");
 
   return [
-    "[Handoff from Switchboard]",
+    "[Handoff from Kazoo]",
     "This conversation has been running in other coding agents in this same working folder.",
     "Below is what was said while you were not part of it. The files on disk are current: read them",
     "instead of trusting this summary for code details.",

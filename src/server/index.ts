@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
-import { loadConfig, switchboardHome } from "./config.ts";
+import { loadConfig, kazooHome } from "./config.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
@@ -12,14 +12,14 @@ import { Store } from "./store.ts";
 import { ACCESS_LEVELS, VENDORS, type Access, type Vendor } from "./types.ts";
 
 const config = loadConfig();
-const store = new Store(join(switchboardHome(), "switchboard.sqlite"));
+const store = new Store(join(kazooHome(), "kazoo.sqlite"));
 const drivers = { claude: claudeDriver, codex: codexDriver };
 const port = Number(process.env.PORT ?? config.port);
 const engine = new Engine(store, config, drivers, {
   checkpoint: checkpointWorkingFolder,
   toolServerUrl: (sessionId) => `http://127.0.0.1:${port}/mcp/${sessionId}`,
   createWorktree: addWorktree,
-  worktreeRoot: join(switchboardHome(), "worktrees"),
+  worktreeRoot: join(kazooHome(), "worktrees"),
 });
 
 class HttpError extends Error {
@@ -308,4 +308,4 @@ const server = Bun.serve({
   },
 });
 
-console.log(`Switchboard is running at ${server.url}`);
+console.log(`Kazoo is running at ${server.url}`);

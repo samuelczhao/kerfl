@@ -14,7 +14,7 @@ const TOOLS = [
     description:
       "Start a sub-session: another agent session that works on its own task and reports back to you when its turn ends. " +
       "Use it for independent work that can run alongside yours. The brief is all it knows, so state the goal, the files or area, and what done looks like. " +
-      "Returns at once; the report arrives later as a message from Switchboard.",
+      "Returns at once; the report arrives later as a message from Kazoo.",
     inputSchema: {
       type: "object",
       properties: {
@@ -60,7 +60,7 @@ const TOOLS = [
   },
   {
     name: "approve",
-    description: "Used by Switchboard itself to ask the user before an action runs. Not for you to call.",
+    description: "Used by Kazoo itself to ask the user before an action runs. Not for you to call.",
     inputSchema: {
       type: "object",
       properties: { tool_name: { type: "string" }, input: { type: "object" }, tool_use_id: { type: "string" } },
@@ -146,9 +146,9 @@ export async function handleMcp(
     return reply({
       protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
       capabilities: { tools: {} },
-      serverInfo: { name: "switchboard", version: "0.1.0" },
+      serverInfo: { name: "kazoo", version: "0.1.0" },
       instructions:
-        "Switchboard sessions: start sub-sessions for independent work and exchange messages with them. " +
+        "Kazoo sessions: start sub-sessions for independent work and exchange messages with them. " +
         "A sub-session's report arrives on its own when its turn ends.",
     });
   }

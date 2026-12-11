@@ -8,8 +8,8 @@ export interface Config {
   accounts: Account[];
 }
 
-export function switchboardHome(): string {
-  return process.env.SWITCHBOARD_HOME ?? join(homedir(), ".switchboard");
+export function kazooHome(): string {
+  return process.env.KAZOO_HOME ?? join(homedir(), ".kazoo");
 }
 
 /** Accounts found on this machine: the default Claude and Codex logins, plus any `~/.claude-*` account folders. */
@@ -25,11 +25,11 @@ export function detectAccounts(home = homedir()): Account[] {
 }
 
 /**
- * Reads `config.json` from the Switchboard home, writing one from the detected accounts on first run.
+ * Reads `config.json` from the Kazoo home, writing one from the detected accounts on first run.
  * The file may hold API keys in an account's `env`, so it is kept readable by the owner only.
  */
 export function loadConfig(): Config {
-  const home = switchboardHome();
+  const home = kazooHome();
   const path = join(home, "config.json");
   if (!existsSync(path)) {
     mkdirSync(home, { recursive: true });
