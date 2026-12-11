@@ -1,9 +1,11 @@
 import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Message, Session, ToolCall } from "../server/types.ts";
+import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
   activity: SessionActivity;
+  terminal: boolean;
 }
 
 interface AppState {
@@ -19,6 +21,7 @@ interface SessionDetail {
   toolCalls: ToolCall[];
   approvals: ApprovalRequest[];
   running: boolean;
+  terminal: boolean;
   folder: FolderStatus | null;
 }
 
@@ -40,6 +43,7 @@ const ICONS: Record<string, string> = {
   copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
   task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
+  terminal: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
 };
 
 const MODELS: Record<string, [string, string][]> = {
@@ -52,6 +56,7 @@ const MODELS: Record<string, [string, string][]> = {
   ],
   codex: [["", "Default model"]],
 };
+const VENDOR_APPS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 const OTHER_MODEL = "__other__";
 const USAGE_WARNING = 0.75;
 const WINDOW_NAMES: Record<string, string> = { seven_day: "weekly", five_hour: "5-hour", seven_day_opus: "weekly Opus", seven_day_sonnet: "weekly Sonnet" };
@@ -71,6 +76,10 @@ const titleEl = $("session-title");
 const titleInput = $<HTMLInputElement>("title-input");
 const renameButton = $<HTMLButtonElement>("rename");
 const forkButton = $<HTMLButtonElement>("fork");
+const terminalToggle = $<HTMLButtonElement>("terminal-toggle");
+const terminalView = $("terminal-view");
+const terminalHost = $("terminal-host");
+const terminalLabel = $("terminal-label");
 const statusEl = $("session-status");
 const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
@@ -91,6 +100,8 @@ let app: AppState = { accounts: [], vendors: [], sessions: [], home: "" };
 let current: Session | null = null;
 let folder: FolderStatus | null = null;
 let running = false;
+let terminalOpen = false;
+let terminalPane: TerminalView | null = null;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
 let approvals: ApprovalRequest[] = [];
@@ -208,6 +219,12 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
     });
     item.append(twist);
   }
+  if (session.terminal) {
+    const mark = el("span", "terminal-mark");
+    mark.title = "Open in the terminal";
+    mark.append(icon("terminal"));
+    item.append(mark);
+  }
   if (session.activity !== "idle") {
     const dot = el("span", `dot ${session.activity}`);
     dot.title = session.activity === "working" ? "Working" : session.activity === "waiting_for_approval" ? "Needs your approval" : "Needs a model choice";
@@ -304,14 +321,27 @@ function renderControls(): void {
   titleEl.textContent = current?.title ?? "No session open";
   renameButton.hidden = !current;
   forkButton.hidden = !current;
+  terminalToggle.hidden = !current;
+  terminalToggle.disabled = running && !terminalOpen;
+  terminalToggle.classList.toggle("active", Boolean(terminalPane));
+  terminalToggle.title = terminalPane ? "Show the chat" : terminalOpen ? "Show the terminal" : `Open in ${appName()} (terminal)`;
+  terminalView.hidden = !terminalPane;
+  $("main").classList.toggle("in-terminal", Boolean(terminalPane));
+  terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
   statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : "Working";
-  promptEl.disabled = !current;
-  promptEl.placeholder = !current ? "Open or start a session" : running ? "Working… type /btw to ask a side question" : "Ask for something, or type / for commands";
+  promptEl.disabled = !current || terminalOpen;
+  promptEl.placeholder = !current
+    ? "Open or start a session"
+    : terminalOpen
+      ? "This session is open in the terminal. Type there, or end the terminal."
+      : running
+        ? "Working… type /btw to ask a side question"
+        : "Ask for something, or type / for commands";
   sendButton.hidden = running && !promptEl.value.trim();
   stopButton.hidden = !running || Boolean(promptEl.value.trim());
   sendButton.disabled = !current;
   micButton.disabled = !current;
-  accountSelect.disabled = !current || running;
+  accountSelect.disabled = !current || running || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
   accessSelect.disabled = !current;
@@ -674,6 +704,7 @@ function onUiEvent(event: UiEvent): void {
     const finished = running && !event.running;
     current = event.session;
     running = event.running;
+    if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
     renderControls();
     if (finished) void refreshFolder();
@@ -710,15 +741,67 @@ async function refreshFolder(): Promise<void> {
   const data = await api<SessionDetail>(`/api/sessions/${id}`);
   if (current?.id !== id) return;
   folder = data.folder;
+  if (terminalOpen !== data.terminal && !terminalPane) {
+    terminalOpen = data.terminal;
+    renderControls();
+  }
   renderPanel();
+}
+
+function appName(): string {
+  return current ? (VENDOR_APPS[current.vendor] ?? capital(current.vendor)) : "";
+}
+
+function hideTerminal(): void {
+  terminalPane?.dispose();
+  terminalPane = null;
+  terminalHost.replaceChildren();
+  renderControls();
+}
+
+/** Shows the session's terminal, starting the vendor's own app in it when none is running. */
+function showTerminal(): void {
+  if (!current || terminalPane) return;
+  const id = current.id;
+  terminalOpen = true;
+  terminalView.hidden = false;
+  $("main").classList.add("in-terminal");
+  terminalPane = mountTerminal(terminalHost, id, (problem) => {
+    if (current?.id !== id) return;
+    hideTerminal();
+    scroller.scrollTop = scroller.scrollHeight;
+    if (!problem) return;
+    note(problem);
+    void refreshFolder();
+  });
+  renderControls();
+  terminalPane.focus();
+}
+
+function toggleTerminal(): void {
+  if (terminalPane) hideTerminal();
+  else showTerminal();
+}
+
+async function endTerminal(): Promise<void> {
+  if (!current) return;
+  try {
+    await api(`/api/sessions/${current.id}/terminal`, "DELETE", {});
+  } catch (error) {
+    note(errorText(error));
+  }
 }
 
 async function openSession(id: string): Promise<void> {
   source?.close();
   const data = await api<SessionDetail>(`/api/sessions/${id}`);
+  terminalPane?.dispose();
+  terminalPane = null;
+  terminalHost.replaceChildren();
   current = data.session;
   folder = data.folder;
   running = data.running;
+  terminalOpen = data.terminal;
   workingSince = 0;
   liveText = null;
   toolRows.clear();
@@ -745,8 +828,10 @@ async function openSession(id: string): Promise<void> {
   source = new EventSource(`/api/sessions/${id}/events`);
   source.onmessage = (message) => onUiEvent(JSON.parse(message.data) as UiEvent);
   renderSessions();
+  renderControls();
   scroller.scrollTop = scroller.scrollHeight;
-  promptEl.focus();
+  if (terminalOpen) showTerminal();
+  else promptEl.focus();
 }
 
 async function refresh(): Promise<void> {
@@ -791,6 +876,7 @@ function runCommand(text: string): boolean {
   const argument = rest.trim();
   if (name === "btw" && argument) void askOnTheSide(argument);
   else if (name === "fork") void forkCurrent();
+  else if (name === "terminal") showTerminal();
   else if (name === "stop") stopTurn();
   else if (name === "rename") argument ? void patchSession({ title: argument }) : startRename();
   else if (name === "model") void patchSession({ model: argument || null });
@@ -913,6 +999,9 @@ promptEl.addEventListener("keydown", (event) => {
 stopButton.addEventListener("click", stopTurn);
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
+terminalToggle.addEventListener("click", toggleTerminal);
+$("terminal-chat").addEventListener("click", hideTerminal);
+$("terminal-end").addEventListener("click", () => void endTerminal());
 renameButton.addEventListener("click", startRename);
 titleEl.addEventListener("click", startRename);
 titleInput.addEventListener("blur", () => void finishRename(true));

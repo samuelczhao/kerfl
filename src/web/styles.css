@@ -938,3 +938,84 @@ dialog select {
     display: none;
   }
 }
+
+/* Terminal */
+
+#main.in-terminal #scroll,
+#main.in-terminal #dock {
+  display: none;
+}
+
+#terminal-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  background: #1b1a18;
+}
+
+#terminal-view[hidden] {
+  display: none;
+}
+
+#terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 6px 12px 6px 20px;
+  border-bottom: 1px solid #34322e;
+  color: #a3a199;
+  font-size: 12.5px;
+}
+
+#terminal-bar .spacer {
+  flex: 1;
+}
+
+#terminal-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#terminal-bar .button.small {
+  padding: 3px 10px;
+  border-color: #45433e;
+  background: none;
+  color: #edece7;
+  font-size: 12.5px;
+}
+
+#terminal-bar .button.small:hover {
+  background: #2a2926;
+}
+
+#terminal-pad {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  padding: 10px 6px 10px 16px;
+}
+
+#terminal-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.icon-button.active {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.terminal-mark {
+  display: inline-grid;
+  flex: none;
+  color: var(--faint);
+}
+
+.terminal-mark svg {
+  width: 14px;
+  height: 14px;
+}

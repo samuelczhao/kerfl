@@ -62,7 +62,7 @@ export type UiEvent =
   | { kind: "approval"; request: ApprovalRequest }
   | { kind: "approval_resolved"; id: string }
   | { kind: "agent"; event: AgentEvent }
-  | { kind: "state"; running: boolean; session: Session }
+  | { kind: "state"; running: boolean; session: Session; terminal?: boolean }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "accounts"; accounts: AccountStatus[] };
 
@@ -364,7 +364,7 @@ export class Engine {
       });
     } finally {
       this.terminals.delete(sessionId);
-      this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
+      this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId), terminal: false });
       this.changed();
       this.drain(sessionId);
     }

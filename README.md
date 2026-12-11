@@ -25,18 +25,17 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 ## Terminal
 
 Each session can also be opened in its vendor's own interactive app (`claude`, `codex`), which has every
-feature of that app. The server runs it in a pseudo-terminal on the session's account, folder, model, effort
-and access level, and serves it on a WebSocket at `/api/sessions/:id/terminal`.
+feature of that app: the terminal button in the top bar, or `/terminal`. The server runs the app in a
+pseudo-terminal on the session's account, folder, model, effort and access level, and serves it on a
+WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
 
 - Claude resumes the session's own conversation, so the app shows what was said so far. Anything the app has
   not seen (said under another vendor) is given to it as its first prompt.
-- While the terminal is open the session takes no chat messages. The app keeps running when nobody is
-  looking at it and ends with `/exit` or `DELETE /api/sessions/:id/terminal`.
+- While the terminal is open the session takes no chat messages. **Show chat** goes back to the transcript
+  and leaves the app running; it ends with `/exit` or **End terminal**.
 - When it ends, what was typed and answered there is copied into the transcript, and the next chat turn
   resumes the same conversation. Codex's conversation cannot be read back yet; KerfL says so.
 - The socket is refused to any page or host name other than KerfL's own, because it runs commands.
-
-The page has no terminal panel yet: that needs a terminal widget (xterm.js), which is not installed.
 
 ## Sub-sessions
 
@@ -76,7 +75,8 @@ Tool calls are saved with the transcript. Click one to see its result.
 bun start
 ```
 
-Then open http://127.0.0.1:4455. There are no dependencies to install. `bun test` runs the unit tests.
+Then open http://127.0.0.1:4455. Run `bun install` once first; the only dependency is xterm.js, for the
+terminal panel. `bun test` runs the unit tests.
 
 ## Accounts
 
@@ -123,8 +123,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 
 ## Not built yet
 
-- The terminal panel in the page, and moving an open terminal to the next account when one runs out of
-  usage (today: close it, switch, open it again).
+- Moving an open terminal to the next account when one runs out of usage (today: end it, switch, open it
+  again), and showing in the chat what is said in the terminal before it ends.
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.

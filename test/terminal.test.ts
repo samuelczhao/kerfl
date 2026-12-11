@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
 import { claudeTerminalCommand, claudeTurnsSince } from "../src/server/drivers/claude.ts";
 import { codexTerminalCommand } from "../src/server/drivers/codex.ts";
-import { Engine } from "../src/server/engine.ts";
+import { Engine, type UiEvent } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
 import { clampSize, Terminals } from "../src/server/terminal.ts";
 import type { Account, Driver, NativeTurn, TerminalRequest } from "../src/server/types.ts";
@@ -111,6 +111,8 @@ test("what is said in the terminal is copied into the transcript once, and the n
     { role: "assistant", text: "Added README.md." },
   ]);
 
+  const events: UiEvent[] = [];
+  ctx.engine.subscribe(ctx.session.id, (event) => events.push(event));
   const command = ctx.engine.openTerminal(ctx.session.id);
   expect(command.cwd).toBe("/tmp");
   expect(ctx.requests[0]!.catchUp).toBeNull();
@@ -122,6 +124,7 @@ test("what is said in the terminal is copied into the transcript once, and the n
 
   expect(ctx.reads).toHaveLength(1);
   expect(ctx.engine.hasTerminal(ctx.session.id)).toBe(false);
+  expect(events.at(-1)).toMatchObject({ kind: "state", running: false, terminal: false });
   expect(ctx.store.listMessages(ctx.session.id).map((message) => `${message.role}:${message.text}`)).toEqual([
     "user:add a readme",
     "assistant:Added README.md.",

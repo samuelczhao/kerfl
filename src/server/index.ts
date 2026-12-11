@@ -162,7 +162,11 @@ const server = Bun.serve({
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
-          sessions: store.listSessions().map((session) => ({ ...session, activity: engine.activity(session.id) })),
+          sessions: store.listSessions().map((session) => ({
+            ...session,
+            activity: engine.activity(session.id),
+            terminal: engine.hasTerminal(session.id),
+          })),
           home: homedir(),
         });
       }),

@@ -29,10 +29,21 @@
           <input id="title-input" type="text" aria-label="Session name" maxlength="200" hidden />
           <button id="rename" class="icon-button" type="button" title="Rename session" data-icon="pencil" hidden></button>
           <button id="fork" class="icon-button" type="button" title="Fork this session" data-icon="branch" hidden></button>
+          <button id="terminal-toggle" class="icon-button" type="button" title="Open in the terminal" data-icon="terminal" hidden></button>
           <span class="spacer"></span>
           <span id="session-status"></span>
           <button id="toggle-panel" class="icon-button" type="button" title="Show or hide the side panel" data-icon="panel"></button>
         </header>
+
+        <section id="terminal-view" aria-label="Terminal" hidden>
+          <div id="terminal-bar">
+            <span id="terminal-label"></span>
+            <span class="spacer"></span>
+            <button id="terminal-chat" class="button small" type="button">Show chat</button>
+            <button id="terminal-end" class="button small" type="button" title="Ends the app and copies what was said into the chat">End terminal</button>
+          </div>
+          <div id="terminal-pad"><div id="terminal-host"></div></div>
+        </section>
 
         <div id="scroll">
           <div id="transcript" class="column" aria-live="polite"></div>
