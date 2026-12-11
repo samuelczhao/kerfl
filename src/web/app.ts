@@ -1,4 +1,5 @@
 import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
+import type { FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Message, Session, ToolCall } from "../server/types.ts";
 
 interface SessionRow extends Session {
@@ -12,21 +13,75 @@ interface AppState {
   home: string;
 }
 
+interface SessionDetail {
+  session: Session;
+  messages: Message[];
+  toolCalls: ToolCall[];
+  approvals: ApprovalRequest[];
+  running: boolean;
+  folder: FolderStatus | null;
+}
+
+const ICONS: Record<string, string> = {
+  sidebar: '<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/>',
+  panel: '<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/>',
+  plus: '<path d="M10 4v12M4 10h12"/>',
+  search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>',
+  pencil: '<path d="M4 16l1-4 8-8 3 3-8 8-4 1z"/>',
+  mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.5 10a5.5 5.5 0 0011 0M10 15.5V18"/>',
+  "arrow-up": '<path d="M10 16V4M5 9l5-5 5 5"/>',
+  stop: '<rect x="5.5" y="5.5" width="9" height="9" rx="2" fill="currentColor" stroke="none"/>',
+  chevron: '<path d="M7 5l5 5-5 5"/>',
+  folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H8l2 2h5.5A1.5 1.5 0 0117 8.5v6a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 013 14.5z"/>',
+  branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="7" r="2"/><path d="M6 7v6M14 9c0 3-8 1-8 4"/>',
+  computer: '<rect x="3" y="4" width="14" height="9" rx="1.5"/><path d="M2 16h16"/>',
+  clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/>',
+  close: '<path d="M5 5l10 10M15 5L5 15"/>',
+  copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
+  diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
+  task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
+};
+
+const MODELS: Record<string, [string, string][]> = {
+  claude: [
+    ["", "Default model"],
+    ["fable", "Fable"],
+    ["opus", "Opus"],
+    ["sonnet", "Sonnet"],
+    ["haiku", "Haiku"],
+  ],
+  codex: [["", "Default model"]],
+};
+const OTHER_MODEL = "__other__";
+const USAGE_WARNING = 0.75;
+const WINDOW_NAMES: Record<string, string> = { seven_day: "weekly", five_hour: "5-hour", seven_day_opus: "weekly Opus", seven_day_sonnet: "weekly Sonnet" };
+
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+const appEl = $("app");
 const sessionList = $("session-list");
-const accountsPanel = $("accounts");
+const searchInput = $<HTMLInputElement>("search");
+const accountChip = $("account-chip");
 const transcript = $("transcript");
+const scroller = $("scroll");
 const banner = $("banner");
+const usageBanner = $("usage-banner");
 const approvalsEl = $("approvals");
 const titleEl = $("session-title");
-const cwdEl = $("session-cwd");
+const titleInput = $<HTMLInputElement>("title-input");
+const renameButton = $<HTMLButtonElement>("rename");
+const forkButton = $<HTMLButtonElement>("fork");
 const statusEl = $("session-status");
 const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
 const stopButton = $<HTMLButtonElement>("stop");
+const micButton = $<HTMLButtonElement>("mic");
+const footNote = $("foot-note");
 const accountSelect = $<HTMLSelectElement>("account-select");
+const modelSelect = $<HTMLSelectElement>("model-select");
+const effortSelect = $<HTMLSelectElement>("effort-select");
 const accessSelect = $<HTMLSelectElement>("access-select");
+const panel = $("panel");
 const newDialog = $<HTMLDialogElement>("new-dialog");
 const newCwd = $<HTMLInputElement>("new-cwd");
 const newAccount = $<HTMLSelectElement>("new-account");
@@ -34,11 +89,18 @@ const newError = $("new-error");
 
 let app: AppState = { accounts: [], vendors: [], sessions: [], home: "" };
 let current: Session | null = null;
+let folder: FolderStatus | null = null;
 let running = false;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
 let approvals: ApprovalRequest[] = [];
+let workingSince = 0;
+let workingTimer: ReturnType<typeof setInterval> | undefined;
+const workingEl = el("div", "working");
 const toolRows = new Map<string, HTMLElement>();
+const dismissedUsage = new Set<string>();
+const collapsedGroups = storedSet("kerfl.collapsedGroups");
+const collapsedSessions = storedSet("kerfl.collapsedSessions");
 
 async function api<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -58,161 +120,325 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
+function icon(name: string): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = ICONS[name] ?? "";
+  return svg;
+}
+
+function iconButton(name: string, title: string, className = "icon-button"): HTMLButtonElement {
+  const button = el("button", className);
+  button.type = "button";
+  button.title = title;
+  button.append(icon(name));
+  return button;
+}
+
+function storedSet(key: string): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(key) ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+function toggleStored(set: Set<string>, key: string, value: string): void {
+  if (!set.delete(value)) set.add(value);
+  localStorage.setItem(key, JSON.stringify([...set]));
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function capital(text: string): string {
+  return text ? `${text[0]!.toUpperCase()}${text.slice(1)}` : text;
+}
+
+function account(accountId: string | null | undefined): AccountStatus | undefined {
+  return app.accounts.find((candidate) => candidate.id === accountId);
+}
+
 function accountLabel(accountId: string | null): string {
-  return app.accounts.find((account) => account.id === accountId)?.label ?? accountId ?? "";
+  return account(accountId)?.label ?? accountId ?? "";
 }
 
 function shortPath(path: string): string {
   return app.home && path.startsWith(app.home) ? `~${path.slice(app.home.length)}` : path;
 }
 
-function describeAvailability(account: AccountStatus): string {
-  if (account.availability === "logged_out") return "not logged in";
-  if (account.availability === "limited") {
-    return account.limitedUntil ? `out until ${new Date(account.limitedUntil).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}` : "out of usage";
-  }
-  if (account.usage?.utilization != null) return `${Math.round(account.usage.utilization * 100)}% of ${account.usage.window.replaceAll("_", " ")} limit`;
+function baseName(path: string): string {
+  return path.replace(/\/+$/, "").split("/").pop() || path;
+}
+
+function windowName(window: string): string {
+  return WINDOW_NAMES[window] ?? window.replaceAll("_", " ");
+}
+
+function when(ms: number): string {
+  return new Date(ms).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function usageText(status: AccountStatus): string {
+  if (status.availability === "logged_out") return "not logged in";
+  if (status.availability === "limited") return status.limitedUntil ? `out until ${when(status.limitedUntil)}` : "out of usage";
+  if (status.usage?.utilization != null) return `${Math.round(status.usage.utilization * 100)}% of ${windowName(status.usage.window)} limit`;
   return "ready";
 }
 
-function renderAccounts(): void {
-  accountsPanel.replaceChildren(
-    ...app.accounts.map((account) => {
-      const box = el("div", "account");
-      const row = el("div", "account-row");
-      row.append(el("span", undefined, account.label), el("span", `account-state ${account.availability}`, describeAvailability(account)));
-      box.append(row);
-      const used = account.availability === "limited" ? 1 : account.usage?.utilization;
-      if (used != null) {
-        const meter = el("div", "meter");
-        const fill = el("span", used >= 1 ? "full" : used >= 0.8 ? "high" : "");
-        fill.style.width = `${Math.min(100, Math.round(used * 100))}%`;
-        meter.append(fill);
-        box.append(meter);
-      }
-      return box;
-    }),
-  );
-  renderAccountSelect();
+/* Sidebar */
+
+function sessionItem(session: SessionRow, depth: number, children: SessionRow[]): HTMLElement {
+  const item = el("button", "session-item");
+  item.type = "button";
+  item.style.paddingLeft = `${10 + depth * 18}px`;
+  item.setAttribute("aria-current", String(session.id === current?.id));
+  item.append(el("span", "title", session.title));
+  if (children.length > 0) {
+    const twist = el("span", "twist");
+    twist.setAttribute("aria-expanded", String(!collapsedSessions.has(session.id)));
+    twist.title = "Show or hide sub-sessions";
+    twist.append(icon("chevron"));
+    twist.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleStored(collapsedSessions, "kerfl.collapsedSessions", session.id);
+      renderSessions();
+    });
+    item.append(twist);
+  }
+  if (session.activity !== "idle") {
+    const dot = el("span", `dot ${session.activity}`);
+    dot.title = session.activity === "working" ? "Working" : session.activity === "waiting_for_approval" ? "Needs your approval" : "Needs a model choice";
+    item.append(dot);
+  }
+  item.addEventListener("click", () => void openSession(session.id));
+  item.addEventListener("dblclick", () => void openSession(session.id).then(startRename));
+  return item;
 }
 
-function accountOptions(select: HTMLSelectElement, selected: string | null): void {
-  select.replaceChildren(
-    ...app.accounts
-      .filter((account) => app.vendors.includes(account.vendor))
-      .map((account) => {
-        const suffix = account.availability === "ok" ? "" : ` (${describeAvailability(account)})`;
-        const option = el("option", undefined, `${account.label}${suffix}`);
-        option.value = account.id;
-        option.selected = account.id === selected;
-        return option;
-      }),
-  );
+function sessionRows(session: SessionRow, depth: number): HTMLElement[] {
+  const children = app.sessions.filter((candidate) => candidate.parentId === session.id).sort((a, b) => a.createdAt - b.createdAt);
+  const open = !collapsedSessions.has(session.id);
+  return [sessionItem(session, depth, children), ...(open ? children.flatMap((child) => sessionRows(child, depth + 1)) : [])];
 }
 
-function renderAccountSelect(): void {
-  accountOptions(accountSelect, current?.accountId ?? null);
-  accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
-}
-
-const ACTIVITY_LABEL: Record<SessionActivity, string> = {
-  working: "Working",
-  idle: "",
-  waiting_for_model_choice: "Needs a model choice",
-  waiting_for_approval: "Needs your approval",
-};
-
-/** Sessions in sidebar order: each user-started session followed by its sub-sessions, nested by depth. */
-function sessionTree(): { session: SessionRow; depth: number }[] {
-  const ids = new Set(app.sessions.map((session) => session.id));
-  const ordered: { session: SessionRow; depth: number }[] = [];
-  const visit = (session: SessionRow, depth: number) => {
-    ordered.push({ session, depth });
-    app.sessions
-      .filter((candidate) => candidate.parentId === session.id)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .forEach((child) => visit(child, depth + 1));
-  };
-  app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId)).forEach((root) => visit(root, 0));
-  return ordered;
-}
-
+/** Sessions the user started, grouped by working folder; sub-sessions nest under the session that started them. */
 function renderSessions(): void {
+  const query = searchInput.hidden ? "" : searchInput.value.trim().toLowerCase();
   if (app.sessions.length === 0) {
     sessionList.replaceChildren(el("p", "empty", "No sessions yet."));
     return;
   }
-  sessionList.replaceChildren(
-    ...sessionTree().map(({ session, depth }) => {
-      const button = el("button", "session-item");
-      button.type = "button";
-      button.style.paddingLeft = `${10 + depth * 16}px`;
-      button.setAttribute("aria-current", String(session.id === current?.id));
-      const title = el("span", "title");
-      if (session.activity !== "idle") {
-        const dot = el("span", `dot ${session.activity}`);
-        dot.title = ACTIVITY_LABEL[session.activity];
-        title.append(dot);
-      }
-      title.append(session.title);
-      const where = session.branch ?? shortPath(session.cwd);
-      button.append(title, el("span", "meta", `${accountLabel(session.accountId)} · ${where}`));
-      button.addEventListener("click", () => void openSession(session.id));
-      return button;
+  if (query) {
+    const matches = app.sessions.filter((session) => session.title.toLowerCase().includes(query));
+    sessionList.replaceChildren(...(matches.length > 0 ? matches.map((session) => sessionItem(session, 0, [])) : [el("p", "empty", "No matches.")]));
+    return;
+  }
+  const ids = new Set(app.sessions.map((session) => session.id));
+  const groups = new Map<string, SessionRow[]>();
+  for (const root of app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId))) {
+    groups.set(root.cwd, [...(groups.get(root.cwd) ?? []), root]);
+  }
+  const nodes: HTMLElement[] = [];
+  for (const [cwd, roots] of groups) {
+    const open = !collapsedGroups.has(cwd);
+    const head = el("button", "group-head");
+    head.type = "button";
+    head.title = shortPath(cwd);
+    head.setAttribute("aria-expanded", String(open));
+    head.append(el("span", undefined, baseName(cwd)), icon("chevron"));
+    head.addEventListener("click", () => {
+      toggleStored(collapsedGroups, "kerfl.collapsedGroups", cwd);
+      renderSessions();
+    });
+    nodes.push(head);
+    if (open) nodes.push(...roots.flatMap((root) => sessionRows(root, 0)));
+  }
+  sessionList.replaceChildren(...nodes);
+}
+
+function renderAccountChip(): void {
+  const status = account(current?.accountId) ?? app.accounts[0];
+  if (!status) {
+    accountChip.replaceChildren();
+    return;
+  }
+  const who = el("span", "who", status.label);
+  if (status.plan) who.append(el("span", "plan", ` · ${capital(status.plan)}`));
+  accountChip.replaceChildren(el("span", "avatar", status.label[0] ?? "?"), who);
+}
+
+/* Top bar and controls */
+
+function fillSelect(select: HTMLSelectElement, options: [string, string][], selected: string): void {
+  select.replaceChildren(
+    ...options.map(([value, label]) => {
+      const option = el("option", undefined, label);
+      option.value = value;
+      option.selected = value === selected;
+      return option;
     }),
   );
 }
 
-function renderHeader(): void {
-  titleEl.textContent = current?.title ?? "No session open";
-  const parent = current?.parentId ? app.sessions.find((session) => session.id === current?.parentId) : null;
-  cwdEl.textContent = current
-    ? [shortPath(current.cwd), current.branch, parent ? `sub-session of "${parent.title}"` : null].filter(Boolean).join(" · ")
-    : "";
-  statusEl.className = running ? "running" : "";
-  const doing = approvals.length > 0 ? "is waiting for your approval" : "is working";
-  statusEl.textContent = current ? (running ? `${accountLabel(current.accountId)} ${doing}` : accountLabel(current.accountId)) : "";
-  const idle = Boolean(current) && !running;
-  promptEl.disabled = !current;
-  sendButton.disabled = !idle;
-  accountSelect.disabled = !idle;
-  accessSelect.disabled = !idle;
-  stopButton.hidden = !running;
+function accountOptions(select: HTMLSelectElement, selected: string | null): void {
+  const options = app.accounts
+    .filter((status) => app.vendors.includes(status.vendor))
+    .map((status): [string, string] => [status.id, status.availability === "ok" ? status.label : `${status.label} (${usageText(status)})`]);
+  fillSelect(select, options, selected ?? "");
+}
+
+function renderSelects(): void {
+  accountOptions(accountSelect, current?.accountId ?? null);
+  accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
+  const models = [...(MODELS[current?.vendor ?? ""] ?? [["", "Default model"]])] as [string, string][];
+  if (current?.model && !models.some(([value]) => value === current?.model)) models.push([current.model, current.model]);
+  fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
+  effortSelect.value = current?.effort ?? "";
   if (current) accessSelect.value = current.access;
 }
 
-/** Renders fenced code blocks and inline code; everything else stays plain text. */
+function renderControls(): void {
+  titleEl.textContent = current?.title ?? "No session open";
+  renameButton.hidden = !current;
+  forkButton.hidden = !current;
+  statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : "Working";
+  promptEl.disabled = !current;
+  promptEl.placeholder = !current ? "Open or start a session" : running ? "Working… type /btw to ask a side question" : "Ask for something, or type / for commands";
+  sendButton.hidden = running && !promptEl.value.trim();
+  stopButton.hidden = !running || Boolean(promptEl.value.trim());
+  sendButton.disabled = !current;
+  micButton.disabled = !current;
+  accountSelect.disabled = !current || running;
+  modelSelect.disabled = !current;
+  effortSelect.disabled = !current;
+  accessSelect.disabled = !current;
+  renderSelects();
+  renderWorking();
+  renderUsageBanner();
+  renderAccountChip();
+  renderPanel();
+}
+
+function startRename(): void {
+  if (!current) return;
+  titleEl.hidden = true;
+  titleInput.hidden = false;
+  titleInput.value = current.title;
+  titleInput.focus();
+  titleInput.select();
+}
+
+async function finishRename(save: boolean): Promise<void> {
+  if (titleInput.hidden) return;
+  const name = titleInput.value.trim();
+  titleInput.hidden = true;
+  titleEl.hidden = false;
+  if (save && current && name && name !== current.title) await patchSession({ title: name });
+}
+
+async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "effort" | "access">>): Promise<void> {
+  if (!current) return;
+  try {
+    current = await api<Session>(`/api/sessions/${current.id}`, "PATCH", patch);
+  } catch (error) {
+    note(errorText(error));
+  }
+  renderControls();
+}
+
+/* Transcript */
+
+function inline(target: HTMLElement, text: string): void {
+  const pattern = /(`[^`\n]+`)|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    target.append(text.slice(last, match.index));
+    if (match[1]) target.append(el("code", undefined, match[1].slice(1, -1)));
+    else if (match[2]) target.append(el("strong", undefined, match[2]));
+    else {
+      const link = el("a", undefined, match[3] ?? match[5]);
+      link.href = match[4] ?? match[5]!;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      target.append(link);
+    }
+    last = match.index + match[0].length;
+  }
+  target.append(text.slice(last));
+}
+
+function codeBlock(code: string): HTMLElement {
+  const block = el("div", "codeblock");
+  const pre = el("pre");
+  pre.append(el("code", undefined, code));
+  const copy = iconButton("copy", "Copy", "icon-button copy");
+  copy.addEventListener("click", () => void navigator.clipboard.writeText(code));
+  block.append(pre, copy);
+  return block;
+}
+
+/** Renders the Markdown agents use most: code fences, headings, lists, bold, inline code and links. */
 function renderRichText(text: string): DocumentFragment {
   const fragment = document.createDocumentFragment();
   text.split(/```[^\n]*\n?/).forEach((part, index) => {
     if (index % 2 === 1) {
-      const pre = el("pre");
-      pre.append(el("code", undefined, part.replace(/\n$/, "")));
-      fragment.append(pre);
+      fragment.append(codeBlock(part.replace(/\n$/, "")));
       return;
     }
-    for (const paragraph of part.split(/\n{2,}/)) {
-      if (!paragraph.trim()) continue;
-      const p = el("p");
-      paragraph.split(/(`[^`\n]+`)/).forEach((piece) => {
-        if (piece.length > 2 && piece.startsWith("`") && piece.endsWith("`")) p.append(el("code", undefined, piece.slice(1, -1)));
-        else p.append(piece);
-      });
-      fragment.append(p);
+    let paragraph: string[] = [];
+    let list: HTMLElement | null = null;
+    const flush = () => {
+      if (paragraph.length > 0) {
+        const p = el("p");
+        inline(p, paragraph.join("\n"));
+        fragment.append(p);
+        paragraph = [];
+      }
+    };
+    for (const line of part.split("\n")) {
+      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+      const item = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(line);
+      if (item) {
+        flush();
+        const tag = /\d/.test(item[1]!) ? "ol" : "ul";
+        if (!list || list.tagName.toLowerCase() !== tag) {
+          list = el(tag);
+          fragment.append(list);
+        }
+        const li = el("li");
+        inline(li, item[2]!);
+        list.append(li);
+        continue;
+      }
+      list = null;
+      if (heading) {
+        flush();
+        const h = el(heading[1]!.length <= 2 ? "h3" : "h4");
+        inline(h, heading[2]!);
+        fragment.append(h);
+      } else if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
+        flush();
+        fragment.append(el("hr"));
+      } else if (!line.trim()) {
+        flush();
+      } else {
+        paragraph.push(line);
+      }
     }
+    flush();
   });
   return fragment;
 }
 
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
-  if (message.role === "assistant") {
-    node.append(el("div", "who", accountLabel(message.accountId)), renderRichText(message.text));
-  } else if (message.role === "note") {
-    node.append(el("div", "who", "From another session"), renderRichText(message.text));
-  } else {
-    node.textContent = message.text;
-  }
+  if (message.role === "assistant") node.append(renderRichText(message.text));
+  else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
+  else node.textContent = message.text;
+  node.dataset.seq = String(message.seq);
   return node;
 }
 
@@ -229,29 +455,59 @@ function setToolResult(node: HTMLElement, ok: boolean | null, result: string | n
   node.querySelector("pre")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
 }
 
+/** Adds a node at the end of the transcript, above the working line while a turn is running. */
+function addNode(node: HTMLElement): void {
+  if (workingEl.isConnected) transcript.insertBefore(node, workingEl);
+  else transcript.append(node);
+  scroller.scrollTop = scroller.scrollHeight;
+}
+
+function note(text: string): void {
+  addNode(el("div", "msg system", text));
+}
+
+function renderWorking(): void {
+  if (!running) {
+    workingEl.remove();
+    clearInterval(workingTimer);
+    workingTimer = undefined;
+    workingSince = 0;
+    return;
+  }
+  if (!workingSince) workingSince = Date.now();
+  const seconds = Math.floor((Date.now() - workingSince) / 1000);
+  const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const dots = el("span", "dots");
+  dots.append(el("i"), el("i"), el("i"));
+  workingEl.replaceChildren(dots, el("span", undefined, `${approvals.length > 0 ? "Waiting for your approval" : "Working"} · ${elapsed}`));
+  if (!workingEl.isConnected) transcript.append(workingEl);
+  workingTimer ??= setInterval(renderWorking, 1000);
+}
+
+/* Approvals and notices */
+
 function renderApprovals(): void {
   approvalsEl.hidden = approvals.length === 0;
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
       const card = el("div", "approval");
       const question = el("p");
-      question.append(`${accountLabel(current?.accountId ?? null)} wants to use `, el("b", undefined, request.tool));
-      const detail = el("pre", undefined, request.detail);
+      question.append("Allow ", el("b", undefined, request.tool), "?");
       const choices = el("div", "choices");
-      const choice = (label: string, decision: ApprovalDecision, className?: string) => {
+      const choice = (label: string, decision: ApprovalDecision, className: string) => {
         const button = el("button", className, label);
         button.type = "button";
         button.addEventListener("click", () => void answerApproval(request.id, decision));
         choices.append(button);
       };
-      choice("Allow", "allow", "primary");
-      if (request.canAlwaysAllow) choice(`Always allow ${request.tool} here`, "allow_always");
-      choice("Deny", "deny");
-      card.append(question, detail, choices);
+      choice("Allow", "allow", "button primary");
+      if (request.canAlwaysAllow) choice(`Always allow ${request.tool} here`, "allow_always", "button");
+      choice("Deny", "deny", "button");
+      card.append(question, el("pre", undefined, request.detail), choices);
       return card;
     }),
   );
-  renderHeader();
+  renderControls();
 }
 
 async function answerApproval(id: string, decision: ApprovalDecision): Promise<void> {
@@ -259,33 +515,150 @@ async function answerApproval(id: string, decision: ApprovalDecision): Promise<v
   try {
     await api(`/api/sessions/${current.id}/approvals/${id}`, "POST", { decision });
   } catch (error) {
-    transcript.append(el("div", "msg system", String(error instanceof Error ? error.message : error)));
+    note(errorText(error));
   }
 }
 
-function scrollToEnd(): void {
-  transcript.scrollTop = transcript.scrollHeight;
+function showSwitchBanner(detail: string, options: AccountStatus[]): void {
+  const choices = el("div", "choices");
+  if (options.length === 0) choices.append(el("span", "subtle", "No other model is set up yet."));
+  for (const option of options) {
+    const button = el("button", "button primary", `Continue on ${option.label}`);
+    button.type = "button";
+    button.addEventListener("click", () => void switchAccount(option, true));
+    choices.append(button);
+  }
+  banner.replaceChildren(el("p", undefined, detail), choices);
+  banner.hidden = false;
 }
+
+/** Warns above the message box when the session's account is close to, or past, a usage limit. */
+function renderUsageBanner(): void {
+  const status = account(current?.accountId);
+  const used = status?.usage?.utilization ?? null;
+  const limited = status?.availability === "limited";
+  const key = status ? `${status.id}:${status.usage?.window}:${status.usage?.resetsAt}:${limited}` : "";
+  if (!status || dismissedUsage.has(key) || !(limited || (used !== null && used >= USAGE_WARNING))) {
+    usageBanner.hidden = true;
+    return;
+  }
+  const headline = limited
+    ? `${status.label} is out of usage`
+    : `${Math.round(used! * 100)}% of your ${windowName(status.usage!.window)} limit used`;
+  const resets = limited ? status.limitedUntil : status.usage?.resetsAt ? status.usage.resetsAt * 1000 : null;
+  const close = iconButton("close", "Dismiss");
+  close.addEventListener("click", () => {
+    dismissedUsage.add(key);
+    renderUsageBanner();
+  });
+  const detail = [limited ? null : status.label, resets ? `Resets ${when(resets)}` : null].filter(Boolean).join(" · ");
+  usageBanner.replaceChildren(icon("clock"), el("strong", undefined, headline), el("span", undefined, detail), el("span", "spacer"), close);
+  usageBanner.hidden = false;
+}
+
+/* Right panel */
+
+function panelSection(title: string, ...rows: HTMLElement[]): HTMLElement {
+  const section = el("section", "panel-section");
+  section.append(el("h2", undefined, title), ...rows);
+  return section;
+}
+
+function panelRow(iconName: string, text: string, tail?: HTMLElement | string): HTMLElement {
+  const row = el("div", "panel-row");
+  row.append(icon(iconName), el("span", "grow", text));
+  if (tail) row.append(tail);
+  return row;
+}
+
+function accountCard(status: AccountStatus): HTMLElement {
+  const card = el("div", `account${status.id === current?.accountId ? " current" : ""}`);
+  const line = el("div", "line");
+  line.append(
+    el("span", undefined, [capital(status.vendor), status.plan ? capital(status.plan) : null, status.label === status.folder ? null : status.folder].filter(Boolean).join(" · ")),
+    el("span", status.availability, usageText(status)),
+  );
+  card.append(el("div", "name", status.label), line);
+  const used = status.availability === "limited" ? 1 : status.usage?.utilization;
+  if (used != null) {
+    const meter = el("div", "meter");
+    const fill = el("span", used >= 1 ? "full" : used >= USAGE_WARNING ? "high" : "");
+    fill.style.width = `${Math.min(100, Math.round(used * 100))}%`;
+    meter.append(fill);
+    card.append(meter);
+  }
+  return card;
+}
+
+function renderPanel(): void {
+  const sections: HTMLElement[] = [];
+  if (current) {
+    const session = current;
+    const rows = [panelRow("computer", "This computer"), panelRow("folder", shortPath(session.cwd))];
+    const branch = folder?.branch ?? session.branch;
+    if (branch) rows.push(panelRow("branch", branch));
+    const parent = app.sessions.find((candidate) => candidate.id === session.parentId);
+    if (parent) {
+      const link = el("button", "panel-row");
+      link.type = "button";
+      link.append(icon("task"), el("span", "grow", `Sub-session of ${parent.title}`));
+      link.addEventListener("click", () => void openSession(parent.id));
+      rows.push(link);
+    }
+    sections.push(panelSection("Environment", ...rows));
+
+    if (!folder) {
+      sections.push(panelSection("Changes", panelRow("diff", "Not a git repository")));
+    } else if (folder.filesChanged === 0) {
+      sections.push(panelSection("Changes", panelRow("diff", "No uncommitted changes")));
+    } else {
+      const tail = el("span");
+      tail.append(el("span", "added", `+${folder.linesAdded}`), " ", el("span", "removed", `−${folder.linesRemoved}`));
+      sections.push(panelSection("Changes", panelRow("diff", `${folder.filesChanged} file${folder.filesChanged === 1 ? "" : "s"}`, tail)));
+    }
+
+    const children = app.sessions.filter((candidate) => candidate.parentId === session.id);
+    if (children.length > 0) {
+      sections.push(
+        panelSection(
+          "Sub-sessions",
+          ...children.map((child) => {
+            const row = el("button", "panel-row");
+            row.type = "button";
+            row.append(icon("task"), el("span", "grow", child.title));
+            if (child.activity !== "idle") row.append(el("span", `dot ${child.activity}`));
+            row.addEventListener("click", () => void openSession(child.id));
+            return row;
+          }),
+        ),
+      );
+    }
+  }
+  sections.push(panelSection("Accounts", ...app.accounts.map(accountCard)));
+  panel.replaceChildren(...sections);
+}
+
+/* Live events */
 
 function onAgentEvent(event: AgentEvent): void {
   if (event.type === "text") {
     if (!liveText) {
       liveText = el("div", "msg assistant");
-      transcript.append(liveText);
+      addNode(liveText);
     }
     liveText.append(renderRichText(event.text));
+    scroller.scrollTop = scroller.scrollHeight;
   } else if (event.type === "tool") {
     liveText = null;
     const row = toolNode(event.name, event.summary);
     toolRows.set(event.id, row);
-    transcript.append(row);
+    addNode(row);
   } else if (event.type === "tool_result") {
     const row = toolRows.get(event.id);
     if (row) setToolResult(row, event.ok, event.summary);
   } else if (event.type === "notice") {
-    transcript.append(el("div", "msg system", event.text));
+    note(event.text);
   }
-  scrollToEnd();
 }
 
 function onUiEvent(event: UiEvent): void {
@@ -296,19 +669,17 @@ function onUiEvent(event: UiEvent): void {
       transcript.querySelectorAll(".msg.assistant:not([data-seq])").forEach((node) => node.remove());
       liveText = null;
     }
-    const node = messageNode(event.message);
-    node.dataset.seq = String(event.message.seq);
-    transcript.append(node);
-    scrollToEnd();
+    addNode(messageNode(event.message));
   } else if (event.kind === "state") {
+    const finished = running && !event.running;
     current = event.session;
     running = event.running;
     if (running) banner.hidden = true;
-    renderHeader();
-    renderAccountSelect();
+    renderControls();
+    if (finished) void refreshFolder();
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
-    renderAccounts();
+    renderControls();
   } else if (event.kind === "approval") {
     approvals = [...approvals.filter((request) => request.id !== event.request.id), event.request];
     renderApprovals();
@@ -320,41 +691,40 @@ function onUiEvent(event: UiEvent): void {
   }
 }
 
-function showSwitchBanner(detail: string, options: AccountStatus[]): void {
-  const choices = el("div", "choices");
-  if (options.length === 0) choices.append(el("span", "account-state", "No other model is set up yet."));
-  for (const option of options) {
-    const button = el("button", "primary", `Continue on ${option.label}`);
-    button.type = "button";
-    button.addEventListener("click", () => void switchAccount(option, true));
-    choices.append(button);
-  }
-  banner.replaceChildren(el("p", undefined, detail), choices);
-  banner.hidden = false;
-}
+/* Actions */
 
-async function switchAccount(account: Pick<AccountStatus, "id" | "vendor">, pickUp: boolean): Promise<void> {
+async function switchAccount(target: Pick<AccountStatus, "id" | "vendor">, pickUp: boolean): Promise<void> {
   if (!current) return;
   try {
-    await api(`/api/sessions/${current.id}/switch`, "POST", { vendor: account.vendor, accountId: account.id, pickUp });
+    await api(`/api/sessions/${current.id}/switch`, "POST", { vendor: target.vendor, accountId: target.id, pickUp });
     banner.hidden = true;
   } catch (error) {
-    transcript.append(el("div", "msg system", String(error instanceof Error ? error.message : error)));
-    renderAccountSelect();
+    note(errorText(error));
+    renderSelects();
   }
+}
+
+async function refreshFolder(): Promise<void> {
+  if (!current) return;
+  const id = current.id;
+  const data = await api<SessionDetail>(`/api/sessions/${id}`);
+  if (current?.id !== id) return;
+  folder = data.folder;
+  renderPanel();
 }
 
 async function openSession(id: string): Promise<void> {
   source?.close();
-  const data = await api<{ session: Session; messages: Message[]; toolCalls: ToolCall[]; approvals: ApprovalRequest[]; running: boolean }>(
-    `/api/sessions/${id}`,
-  );
+  const data = await api<SessionDetail>(`/api/sessions/${id}`);
   current = data.session;
+  folder = data.folder;
   running = data.running;
+  workingSince = 0;
   liveText = null;
   toolRows.clear();
   banner.hidden = true;
   approvals = data.approvals;
+  void finishRename(false);
   const nodes: HTMLElement[] = [];
   const calls = [...data.toolCalls];
   const addCallsUpTo = (seq: number) => {
@@ -367,57 +737,228 @@ async function openSession(id: string): Promise<void> {
   };
   for (const message of data.messages) {
     addCallsUpTo(message.seq - 1);
-    const node = messageNode(message);
-    node.dataset.seq = String(message.seq);
-    nodes.push(node);
+    nodes.push(messageNode(message));
   }
   addCallsUpTo(Number.POSITIVE_INFINITY);
   transcript.replaceChildren(...nodes);
   renderApprovals();
   source = new EventSource(`/api/sessions/${id}/events`);
   source.onmessage = (message) => onUiEvent(JSON.parse(message.data) as UiEvent);
-  renderHeader();
   renderSessions();
-  renderAccountSelect();
-  scrollToEnd();
+  scroller.scrollTop = scroller.scrollHeight;
   promptEl.focus();
 }
 
 async function refresh(): Promise<void> {
   app = await api<AppState>("/api/state");
-  renderAccounts();
+  const mine = app.sessions.find((session) => session.id === current?.id);
+  if (mine && current && titleInput.hidden) current = { ...current, title: mine.title };
   renderSessions();
+  renderControls();
 }
 
-$("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function forkCurrent(): Promise<void> {
+  if (!current) return;
+  try {
+    const copy = await api<Session>(`/api/sessions/${current.id}/fork`, "POST");
+    await refresh();
+    await openSession(copy.id);
+  } catch (error) {
+    note(errorText(error));
+  }
+}
+
+/** Asks a question on the side: the answer shows in a card and is not added to the session. */
+async function askOnTheSide(question: string): Promise<void> {
+  if (!current) return;
+  const card = el("div", "side-answer");
+  const close = iconButton("close", "Dismiss", "icon-button close");
+  close.addEventListener("click", () => card.remove());
+  const body = el("div", "msg", "Thinking…");
+  card.append(close, el("div", "who", "Side question · not added to the session"), el("p", "question", question), body);
+  addNode(card);
+  try {
+    const reply = await api<{ answer: string }>(`/api/sessions/${current.id}/side-question`, "POST", { text: question });
+    body.replaceChildren(renderRichText(reply.answer));
+  } catch (error) {
+    body.textContent = errorText(error);
+  }
+}
+
+/** Handles the commands KerfL answers itself; returns false for anything that should go to the agent. */
+function runCommand(text: string): boolean {
+  const [, name, rest = ""] = /^\/(\w+)\s*([\s\S]*)$/.exec(text) ?? [];
+  const argument = rest.trim();
+  if (name === "btw" && argument) void askOnTheSide(argument);
+  else if (name === "fork") void forkCurrent();
+  else if (name === "stop") stopTurn();
+  else if (name === "rename") argument ? void patchSession({ title: argument }) : startRename();
+  else if (name === "model") void patchSession({ model: argument || null });
+  else if (name === "effort" && (argument === "" || [...effortSelect.options].some((option) => option.value === argument))) {
+    void patchSession({ effort: (argument || null) as Session["effort"] });
+  } else return false;
+  return true;
+}
+
+function stopTurn(): void {
+  if (current && running) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
+}
+
+function growPrompt(): void {
+  promptEl.style.height = "auto";
+  promptEl.style.height = `${Math.min(promptEl.scrollHeight, 260)}px`;
+}
+
+async function submitPrompt(): Promise<void> {
   const text = promptEl.value.trim();
-  if (!current || running || !text) return;
+  if (!current || !text) return;
+  const handled = runCommand(text);
+  if (!handled && running) {
+    footNote.textContent = "Still working. Stop the turn first, or start with /btw to ask a side question.";
+    return;
+  }
   promptEl.value = "";
+  footNote.textContent = "";
+  growPrompt();
+  renderControls();
+  if (handled) return;
   try {
     await api(`/api/sessions/${current.id}/messages`, "POST", { text });
   } catch (error) {
     promptEl.value = text;
-    transcript.append(el("div", "msg system", String(error instanceof Error ? error.message : error)));
+    note(errorText(error));
   }
+}
+
+/* Dictation */
+
+type Recognizer = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+};
+const speech = window as unknown as { SpeechRecognition?: new () => Recognizer; webkitSpeechRecognition?: new () => Recognizer };
+const NO_DICTATION = "Dictation is not available in this browser. On a Mac, press the microphone key (or Fn twice) to dictate into the box.";
+let recognizer: Recognizer | null = null;
+
+function toggleDictation(): void {
+  if (recognizer) {
+    recognizer.stop();
+    return;
+  }
+  const Recognition = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;
+  if (!Recognition) {
+    footNote.textContent = NO_DICTATION;
+    return;
+  }
+  const before = promptEl.value ? `${promptEl.value.replace(/\s+$/, "")} ` : "";
+  let spoken = "";
+  recognizer = new Recognition();
+  recognizer.continuous = true;
+  recognizer.interimResults = true;
+  recognizer.lang = navigator.language || "en-US";
+  recognizer.onresult = (event) => {
+    let interim = "";
+    for (let index = event.resultIndex; index < event.results.length; index++) {
+      const result = event.results[index]!;
+      if (result.isFinal) spoken += result[0]!.transcript;
+      else interim += result[0]!.transcript;
+    }
+    promptEl.value = before + spoken + interim;
+    growPrompt();
+    renderControls();
+  };
+  recognizer.onerror = (event) => {
+    footNote.textContent =
+      event.error === "not-allowed" ? "Microphone access was refused." : event.error === "no-speech" ? "" : event.error === "aborted" ? "" : NO_DICTATION;
+  };
+  recognizer.onend = () => {
+    recognizer = null;
+    micButton.classList.remove("listening");
+    if (footNote.textContent?.startsWith("Listening")) footNote.textContent = "";
+  };
+  recognizer.start();
+  micButton.classList.add("listening");
+  footNote.textContent = "Listening… click the microphone again to stop.";
+}
+
+/* Wiring */
+
+document.querySelectorAll<HTMLElement>("[data-icon]").forEach((node) => node.prepend(icon(node.dataset.icon!)));
+
+$("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void submitPrompt();
+});
+
+promptEl.addEventListener("input", () => {
+  growPrompt();
+  renderControls();
 });
 
 promptEl.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
-    $<HTMLFormElement>("composer").requestSubmit();
+    void submitPrompt();
+  } else if (event.key === "Escape" && running && !promptEl.value) {
+    stopTurn();
   }
 });
 
-stopButton.addEventListener("click", () => current && void api(`/api/sessions/${current.id}/stop`, "POST"));
-
-accountSelect.addEventListener("change", () => {
-  const account = app.accounts.find((candidate) => candidate.id === accountSelect.value);
-  if (account) void switchAccount(account, false);
+stopButton.addEventListener("click", stopTurn);
+micButton.addEventListener("click", toggleDictation);
+forkButton.addEventListener("click", () => void forkCurrent());
+renameButton.addEventListener("click", startRename);
+titleEl.addEventListener("click", startRename);
+titleInput.addEventListener("blur", () => void finishRename(true));
+titleInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") void finishRename(true);
+  else if (event.key === "Escape") void finishRename(false);
 });
 
-accessSelect.addEventListener("change", async () => {
-  if (current) current = await api<Session>(`/api/sessions/${current.id}`, "PATCH", { access: accessSelect.value });
+accountSelect.addEventListener("change", () => {
+  const target = account(accountSelect.value);
+  if (target) void switchAccount(target, false);
+});
+
+modelSelect.addEventListener("change", () => {
+  if (modelSelect.value !== OTHER_MODEL) return void patchSession({ model: modelSelect.value || null });
+  const name = window.prompt("Model name", current?.model ?? "");
+  if (name === null) renderSelects();
+  else void patchSession({ model: name.trim() || null });
+});
+
+effortSelect.addEventListener("change", () => void patchSession({ effort: (effortSelect.value || null) as Session["effort"] }));
+accessSelect.addEventListener("change", () => void patchSession({ access: accessSelect.value as Session["access"] }));
+
+function setPane(className: "no-sidebar" | "no-panel", hidden: boolean): void {
+  appEl.classList.toggle(className, hidden);
+  localStorage.setItem(`kerfl.${className}`, hidden ? "1" : "");
+  $("show-sidebar").hidden = !appEl.classList.contains("no-sidebar");
+}
+$("hide-sidebar").addEventListener("click", () => setPane("no-sidebar", true));
+$("show-sidebar").addEventListener("click", () => setPane("no-sidebar", false));
+$("toggle-panel").addEventListener("click", () => setPane("no-panel", !appEl.classList.contains("no-panel")));
+accountChip.addEventListener("click", () => setPane("no-panel", false));
+setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
+setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");
+
+$("search-toggle").addEventListener("click", () => {
+  searchInput.hidden = !searchInput.hidden;
+  searchInput.value = "";
+  if (!searchInput.hidden) searchInput.focus();
+  renderSessions();
+});
+searchInput.addEventListener("input", renderSessions);
+searchInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  searchInput.hidden = true;
+  renderSessions();
 });
 
 $("new-session").addEventListener("click", () => {
@@ -428,14 +969,14 @@ $("new-session").addEventListener("click", () => {
 $("new-cancel").addEventListener("click", () => newDialog.close());
 $("new-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const account = app.accounts.find((candidate) => candidate.id === newAccount.value);
+  const start = account(newAccount.value);
   try {
-    const session = await api<Session>("/api/sessions", "POST", { cwd: newCwd.value, vendor: account?.vendor, accountId: account?.id });
+    const session = await api<Session>("/api/sessions", "POST", { cwd: newCwd.value, vendor: start?.vendor, accountId: start?.id });
     newDialog.close();
     await refresh();
     await openSession(session.id);
   } catch (error) {
-    newError.textContent = error instanceof Error ? error.message : String(error);
+    newError.textContent = errorText(error);
     newError.hidden = false;
   }
 });
@@ -443,7 +984,7 @@ $("new-form").addEventListener("submit", async (event) => {
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 new EventSource("/api/events").onmessage = () => {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => void refresh().then(renderHeader), 150);
+  refreshTimer = setTimeout(() => void refresh(), 150);
 };
 
 void refresh().then(() => {

@@ -130,11 +130,15 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
 
 export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } = {
   vendor: "claude",
+  forksNativeSessions: true,
   adoptSession: shareClaudeSession,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissionArgs(request.access, Boolean(request.toolServerUrl))];
+    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
+    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissions];
     if (request.model) cmd.push("--model", request.model);
+    if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
+    if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
     if (request.toolServerUrl) {
       const servers = { mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } };
       cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl");

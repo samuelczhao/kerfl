@@ -8,13 +8,27 @@ export type Vendor = (typeof VENDORS)[number];
 export const ACCESS_LEVELS = ["read", "ask", "edit", "full"] as const;
 export type Access = (typeof ACCESS_LEVELS)[number];
 
-/** One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key. */
+/** How hard the model thinks before it answers; null leaves the vendor's own default. */
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/**
+ * One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key.
+ * `label` names an account that has no login email to show, such as an API key.
+ */
 export interface Account {
   id: string;
   vendor: Vendor;
-  label: string;
+  label?: string;
   configDir?: string;
   env?: Record<string, string>;
+}
+
+/** Who an account is logged in as, as far as its vendor's tooling says; null where it cannot be told. */
+export interface AccountIdentity {
+  email: string | null;
+  plan: string | null;
+  loggedIn: boolean | null;
 }
 
 export type AgentEvent =
@@ -36,7 +50,12 @@ export interface TurnRequest {
   cwd: string;
   account: Account;
   nativeSessionId: string | null;
+  /** Continue from a copy of the native conversation, leaving the original as it was. */
+  forkNative: boolean;
+  /** Answer only: the agent may read but must not change anything, whatever `access` says. */
+  planOnly: boolean;
   model: string | null;
+  effort: Effort | null;
   access: Access;
   /** A tool server (streamable HTTP MCP) to offer the agent for this turn, or null for none. */
   toolServerUrl: string | null;
@@ -53,6 +72,8 @@ export interface TurnResult {
 /** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */
 export interface Driver {
   vendor: Vendor;
+  /** True when `forkNative` is honoured; otherwise a fork starts from the transcript. */
+  forksNativeSessions?: boolean;
   runTurn(request: TurnRequest): Promise<TurnResult>;
 }
 
@@ -76,6 +97,7 @@ export interface Session {
   vendor: Vendor;
   accountId: string;
   model: string | null;
+  effort: Effort | null;
   access: Access;
   /** The session that started this one, or null for a session the user started. */
   parentId: string | null;
@@ -100,4 +122,6 @@ export interface ToolCall {
 export interface VendorCursor {
   nativeSessionId: string | null;
   seenSeq: number;
+  /** The native conversation belongs to the session this one was forked from, so the next turn must fork it. */
+  forkOnResume?: boolean;
 }

@@ -28,3 +28,27 @@ export async function addWorktree(cwd: string, path: string, branch: string): Pr
   const stderr = await new Response(proc.stderr).text();
   if ((await proc.exited) !== 0) throw new Error(`Could not create a worktree: ${stderr.trim().split("\n").at(-1) ?? "git failed"}`);
 }
+
+export interface FolderStatus {
+  branch: string | null;
+  filesChanged: number;
+  linesAdded: number;
+  linesRemoved: number;
+}
+
+/** The branch and uncommitted changes of a working folder, or null when it is not a git repository. */
+export async function folderStatus(cwd: string): Promise<FolderStatus | null> {
+  const branch = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (!branch.ok) return null;
+  const [numstat, untracked] = await Promise.all([
+    git(cwd, ["diff", "--numstat", "HEAD"]),
+    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
+  const rows = numstat.out ? numstat.out.split("\n").map((line) => line.split("\t")) : [];
+  return {
+    branch: branch.out === "HEAD" ? null : branch.out,
+    filesChanged: rows.length + (untracked.out ? untracked.out.split("\n").length : 0),
+    linesAdded: rows.reduce((sum, row) => sum + (Number(row[0]) || 0), 0),
+    linesRemoved: rows.reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
+  };
+}

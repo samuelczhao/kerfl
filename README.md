@@ -3,10 +3,24 @@
 A personal coding harness: one local web app in front of several coding agents, each running in its own
 vendor's CLI. One conversation can move between accounts and between vendors without copying anything by hand.
 
-- **Same vendor, another account** (Claude A → Claude B): automatic when an account runs out of usage or is
+- **Same vendor, another account** (one Claude login → the next): automatic when an account runs out of usage or is
   logged out. The same native conversation is resumed under the next account.
 - **Another vendor** (Claude → Codex): only when you pick it. The new agent is given everything said since it
   last took part, and the working folder is snapshotted to `refs/kerfl/…` first when it is a git repo.
+
+## In a session
+
+- **Rename**: click the title, or type `/rename New name`.
+- **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
+  the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex.
+- **Stop**: the button in the message box, Esc, or `/stop`.
+- **Side question**: `/btw your question`, also while a turn is running. The answer shows in a card and is not
+  added to the session. Claude answers from a fork of its own conversation, in plan mode.
+- **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
+  forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
+- **Dictate**: the microphone button uses the browser's speech recognition. Chrome sends the audio to Google
+  for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
+- Any other `/command` is sent to the agent as it is.
 
 ## Sub-sessions
 
@@ -58,8 +72,8 @@ accounts are tried in.
 {
   "port": 4455,
   "accounts": [
-    { "id": "claude-a", "vendor": "claude", "label": "Claude A" },
-    { "id": "claude-b", "vendor": "claude", "label": "Claude B", "configDir": "/Users/me/.claude-b" },
+    { "id": "claude-a", "vendor": "claude" },
+    { "id": "claude-b", "vendor": "claude", "configDir": "/Users/me/.claude-b" },
     { "id": "claude-key", "vendor": "claude", "label": "Claude API", "env": { "ANTHROPIC_API_KEY": "…" } }
   ]
 }
@@ -68,6 +82,9 @@ accounts are tried in.
 - `configDir` selects an account login. Log in once per folder: `CLAUDE_CONFIG_DIR=~/.claude-b claude`, then
   `/login`. For Codex it is passed as `CODEX_HOME`.
 - `env` is added to the CLI's environment, which is how an API key is supplied. The file is kept `0600`.
+- An account is shown by its login email, read from `claude auth status` and from the ID token in Codex's
+  `auth.json`. `label` names an account that has no email, such as an API key; without one the login folder
+  is shown.
 
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
@@ -93,6 +110,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.
-- Diffs and a file pane.
+- Diffs and a file pane (the side panel shows only the count of changed files and lines).
+- Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
 - Removing a sub-session's worktree when it is done; that is left to you (`git worktree remove`).
 - Account state (out of usage, logged out) is kept in memory and is found again after a restart.

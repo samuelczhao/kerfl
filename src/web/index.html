@@ -8,47 +8,72 @@
   </head>
   <body>
     <div id="app">
-      <aside id="sidebar">
-        <header>
+      <aside id="sidebar" aria-label="Sessions and accounts">
+        <div class="side-top">
+          <button id="hide-sidebar" class="icon-button" type="button" title="Hide sidebar" data-icon="sidebar"></button>
           <span class="brand">KerfL</span>
-          <button id="new-session" class="primary" type="button">New session</button>
-        </header>
+        </div>
+        <div class="side-actions">
+          <button id="new-session" class="side-action" type="button"><span data-icon="plus"></span>New</button>
+          <button id="search-toggle" class="side-action" type="button"><span data-icon="search"></span>Search</button>
+          <input id="search" type="search" placeholder="Search sessions" aria-label="Search sessions" hidden />
+        </div>
         <nav id="session-list" aria-label="Sessions"></nav>
-        <section id="accounts" aria-label="Accounts"></section>
+        <button id="account-chip" class="account-chip" type="button" title="Show accounts"></button>
       </aside>
 
       <main id="main">
-        <header id="session-header">
-          <div>
-            <h1 id="session-title">No session open</h1>
-            <p id="session-cwd"></p>
-          </div>
-          <div id="session-status"></div>
+        <header id="topbar">
+          <button id="show-sidebar" class="icon-button" type="button" title="Show sidebar" data-icon="sidebar" hidden></button>
+          <h1 id="session-title" title="Click to rename">No session open</h1>
+          <input id="title-input" type="text" aria-label="Session name" maxlength="200" hidden />
+          <button id="rename" class="icon-button" type="button" title="Rename session" data-icon="pencil" hidden></button>
+          <button id="fork" class="icon-button" type="button" title="Fork this session" data-icon="branch" hidden></button>
+          <span class="spacer"></span>
+          <span id="session-status"></span>
+          <button id="toggle-panel" class="icon-button" type="button" title="Show or hide the side panel" data-icon="panel"></button>
         </header>
 
-        <div id="transcript" aria-live="polite"></div>
-        <div id="banner" hidden></div>
-        <div id="approvals" hidden></div>
+        <div id="scroll">
+          <div id="transcript" class="column" aria-live="polite"></div>
+        </div>
 
-        <form id="composer">
-          <textarea id="prompt" rows="3" placeholder="Ask for something…" disabled></textarea>
-          <div class="composer-row">
-            <label>Model <select id="account-select" disabled></select></label>
-            <label>
-              Access
-              <select id="access-select" disabled>
-                <option value="read">Read only</option>
-                <option value="ask">Ask before edits and commands</option>
-                <option value="edit">Edit freely, ask before commands</option>
-                <option value="full">Full access</option>
-              </select>
-            </label>
+        <div id="dock" class="column">
+          <div id="approvals" hidden></div>
+          <div id="banner" class="notice" hidden></div>
+          <div id="usage-banner" class="notice usage" hidden></div>
+          <form id="composer">
+            <textarea id="prompt" rows="1" placeholder="Open or start a session" disabled></textarea>
+            <div class="composer-buttons">
+              <button id="mic" class="icon-button" type="button" title="Dictate" data-icon="mic" disabled></button>
+              <button id="stop" class="round-button" type="button" title="Stop (Esc)" data-icon="stop" hidden></button>
+              <button id="send" class="round-button" type="submit" title="Send (Enter)" data-icon="arrow-up" disabled></button>
+            </div>
+          </form>
+          <div class="composer-foot">
+            <span id="foot-note" class="foot-note"></span>
             <span class="spacer"></span>
-            <button id="stop" type="button" hidden>Stop</button>
-            <button id="send" class="primary" type="submit" disabled>Send</button>
+            <select id="account-select" class="quiet" title="Account" aria-label="Account" disabled></select>
+            <select id="model-select" class="quiet" title="Model" aria-label="Model" disabled></select>
+            <select id="effort-select" class="quiet" title="Effort" aria-label="Effort" disabled>
+              <option value="">Default effort</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra high</option>
+              <option value="max">Max</option>
+            </select>
+            <select id="access-select" class="quiet" title="What the agent may do without asking" aria-label="Access" disabled>
+              <option value="read">Read only</option>
+              <option value="ask">Ask first</option>
+              <option value="edit">Edit freely</option>
+              <option value="full">Full access</option>
+            </select>
           </div>
-        </form>
+        </div>
       </main>
+
+      <aside id="panel" aria-label="Session details"></aside>
     </div>
 
     <dialog id="new-dialog">
@@ -58,8 +83,8 @@
         <label>Start with <select id="new-account"></select></label>
         <p id="new-error" class="error" hidden></p>
         <div class="dialog-row">
-          <button type="button" id="new-cancel">Cancel</button>
-          <button type="submit" class="primary">Create</button>
+          <button type="button" id="new-cancel" class="button">Cancel</button>
+          <button type="submit" class="button primary">Create</button>
         </div>
       </form>
     </dialog>

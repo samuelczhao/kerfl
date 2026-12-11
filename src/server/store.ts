@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Access, Message, MessageRole, Session, ToolCall, Vendor, VendorCursor } from "./types.ts";
+import type { Access, Effort, Message, MessageRole, Session, ToolCall, Vendor, VendorCursor } from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -32,6 +32,9 @@ export class Store {
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
     if (!columns.includes("branch")) this.db.exec("ALTER TABLE sessions ADD COLUMN branch TEXT");
+    if (!columns.includes("effort")) this.db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
+    const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
+    if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
   }
 
   createSession(input: {
@@ -40,19 +43,45 @@ export class Store {
     vendor: Vendor;
     accountId: string;
     model: string | null;
+    effort?: Effort | null;
     access: Access;
     parentId?: string | null;
     branch?: string | null;
   }): Session {
     const now = Date.now();
-    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, ...input, createdAt: now, updatedAt: now };
+    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, effort: null, ...input, createdAt: now, updatedAt: now };
     this.db
       .query(
-        `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch, effort)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(session.id, session.title, session.cwd, session.vendor, session.accountId, session.model, session.access, now, now, session.parentId, session.branch);
+      .run(session.id, session.title, session.cwd, session.vendor, session.accountId, session.model, session.access, now, now, session.parentId, session.branch, session.effort);
     return session;
+  }
+
+  /** Creates a session of its own with a copy of another's settings, messages and tool calls. */
+  forkSession(id: string, title: string): Session {
+    const source = this.requireSession(id);
+    const copy = this.createSession({
+      title,
+      cwd: source.cwd,
+      vendor: source.vendor,
+      accountId: source.accountId,
+      model: source.model,
+      effort: source.effort,
+      access: source.access,
+      branch: source.branch,
+    });
+    this.db
+      .query("INSERT INTO messages SELECT ?, seq, role, vendor, account_id, text, created_at FROM messages WHERE session_id = ?")
+      .run(copy.id, id);
+    this.db
+      .query(
+        `INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at)
+         SELECT ?, after_seq, name, summary, result, ok, created_at FROM tool_calls WHERE session_id = ? ORDER BY id`,
+      )
+      .run(copy.id, id);
+    return copy;
   }
 
   listChildren(parentId: string): Session[] {
@@ -72,11 +101,11 @@ export class Store {
     return found;
   }
 
-  updateSession(id: string, patch: Partial<Pick<Session, "title" | "vendor" | "accountId" | "model" | "access">>): Session {
+  updateSession(id: string, patch: Partial<Pick<Session, "title" | "vendor" | "accountId" | "model" | "effort" | "access">>): Session {
     const next = { ...this.requireSession(id), ...patch, updatedAt: Date.now() };
     this.db
-      .query("UPDATE sessions SET title = ?, vendor = ?, account_id = ?, model = ?, access = ?, updated_at = ? WHERE id = ?")
-      .run(next.title, next.vendor, next.accountId, next.model, next.access, next.updatedAt, id);
+      .query("UPDATE sessions SET title = ?, vendor = ?, account_id = ?, model = ?, effort = ?, access = ?, updated_at = ? WHERE id = ?")
+      .run(next.title, next.vendor, next.accountId, next.model, next.effort, next.access, next.updatedAt, id);
     return next;
   }
 
@@ -142,16 +171,19 @@ export class Store {
 
   getCursor(sessionId: string, vendor: Vendor): VendorCursor {
     const row = this.db.query("SELECT * FROM cursors WHERE session_id = ? AND vendor = ?").get(sessionId, vendor) as Record<string, any> | null;
-    return row ? { nativeSessionId: row.native_session_id, seenSeq: row.seen_seq } : { nativeSessionId: null, seenSeq: 0 };
+    return row
+      ? { nativeSessionId: row.native_session_id, seenSeq: row.seen_seq, forkOnResume: Boolean(row.fork_on_resume) }
+      : { nativeSessionId: null, seenSeq: 0, forkOnResume: false };
   }
 
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {
     this.db
       .query(
-        `INSERT INTO cursors VALUES (?, ?, ?, ?)
-         ON CONFLICT (session_id, vendor) DO UPDATE SET native_session_id = excluded.native_session_id, seen_seq = excluded.seen_seq`,
+        `INSERT INTO cursors (session_id, vendor, native_session_id, seen_seq, fork_on_resume) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (session_id, vendor) DO UPDATE SET
+           native_session_id = excluded.native_session_id, seen_seq = excluded.seen_seq, fork_on_resume = excluded.fork_on_resume`,
       )
-      .run(sessionId, vendor, cursor.nativeSessionId, cursor.seenSeq);
+      .run(sessionId, vendor, cursor.nativeSessionId, cursor.seenSeq, Number(Boolean(cursor.forkOnResume)));
   }
 }
 
@@ -163,6 +195,7 @@ function toSession(row: Record<string, any>): Session {
     vendor: row.vendor,
     accountId: row.account_id,
     model: row.model,
+    effort: row.effort ?? null,
     access: row.access,
     parentId: row.parent_id ?? null,
     branch: row.branch ?? null,

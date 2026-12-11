@@ -6,10 +6,11 @@ import { loadConfig, kerflHome } from "./config.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder, folderStatus } from "./git.ts";
+import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { Store } from "./store.ts";
-import { ACCESS_LEVELS, VENDORS, type Access, type Vendor } from "./types.ts";
+import { ACCESS_LEVELS, EFFORTS, VENDORS, type Access, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));
@@ -17,10 +18,12 @@ const drivers = { claude: claudeDriver, codex: codexDriver };
 const port = Number(process.env.PORT ?? config.port);
 const engine = new Engine(store, config, drivers, {
   checkpoint: checkpointWorkingFolder,
-  toolServerUrl: (sessionId) => `http://127.0.0.1:${port}/mcp/${sessionId}`,
+  toolServerUrl: (sessionId, options) => `http://127.0.0.1:${port}/mcp/${sessionId}${options?.refuseCalls ? "?side=1" : ""}`,
   createWorktree: addWorktree,
   worktreeRoot: join(kerflHome(), "worktrees"),
+  identify: readIdentity,
 });
+void engine.refreshIdentities();
 
 class HttpError extends Error {
   constructor(
@@ -52,6 +55,12 @@ async function body(request: Request): Promise<Record<string, unknown>> {
 function asVendor(value: unknown): Vendor {
   if (typeof value === "string" && (VENDORS as readonly string[]).includes(value)) return value as Vendor;
   throw new HttpError(400, "Unknown vendor.");
+}
+
+function asEffort(value: unknown): Effort | null {
+  if (value === null || value === "") return null;
+  if (typeof value === "string" && (EFFORTS as readonly string[]).includes(value)) return value as Effort;
+  throw new HttpError(400, "Unknown effort level.");
 }
 
 function asAccess(value: unknown): Access {
@@ -120,14 +129,15 @@ const server = Bun.serve({
     "/": index,
 
     "/api/state": {
-      GET: handle(() =>
-        json({
+      GET: handle(() => {
+        void engine.refreshIdentities(60_000);
+        return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
           sessions: store.listSessions().map((session) => ({ ...session, activity: engine.activity(session.id) })),
           home: homedir(),
-        }),
-      ),
+        });
+      }),
     },
 
     "/api/sessions": {
@@ -145,6 +155,7 @@ const server = Bun.serve({
             vendor,
             accountId: account.id,
             model: typeof input.model === "string" && input.model ? input.model : null,
+            effort: input.effort === undefined ? null : asEffort(input.effort),
             access: input.access ? asAccess(input.access) : "ask",
           }),
           201,
@@ -153,7 +164,7 @@ const server = Bun.serve({
     },
 
     "/api/sessions/:id": {
-      GET: handle((request) => {
+      GET: handle(async (request) => {
         const session = store.getSession(request.params.id);
         if (!session) throw new HttpError(404, "No such session.");
         return json({
@@ -162,15 +173,19 @@ const server = Bun.serve({
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
           running: engine.isRunning(session.id),
+          folder: await folderStatus(session.cwd),
         });
       }),
       PATCH: handle(async (request) => {
         const input = await body(request);
-        const patch: { access?: Access; model?: string | null; title?: string } = {};
+        const patch: { access?: Access; model?: string | null; effort?: Effort | null; title?: string } = {};
         if (input.access !== undefined) patch.access = asAccess(input.access);
         if (input.model !== undefined) patch.model = typeof input.model === "string" && input.model ? input.model : null;
-        if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim();
-        return json(store.updateSession(request.params.id, patch));
+        if (input.effort !== undefined) patch.effort = asEffort(input.effort);
+        if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim().slice(0, 200);
+        const updated = store.updateSession(request.params.id, patch);
+        engine.notifyChanged();
+        return json(updated);
       }),
     },
 
@@ -217,6 +232,22 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/fork": {
+      POST: handle((request) => {
+        guardWrite(request);
+        return json(engine.fork(request.params.id), 201);
+      }),
+    },
+
+    "/api/sessions/:id/side-question": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const question = String(input.text ?? "").trim();
+        if (!question) throw new HttpError(400, "Empty question.");
+        return json({ question, answer: await engine.sideQuestion(request.params.id, question) });
+      }),
+    },
+
     "/api/sessions/:id/stop": {
       POST: handle(async (request) => {
         guardWrite(request);
@@ -230,16 +261,17 @@ const server = Bun.serve({
         guardWrite(request);
         store.requireSession(request.params.id);
         const message = await request.json();
-        if (waitsOnUser(message)) {
+        const side = new URL(request.url).searchParams.has("side");
+        if (waitsOnUser(message) && !side) {
           const abort = new AbortController();
           request.signal.addEventListener("abort", () => abort.abort(), { once: true });
           return eventStreamReply(handleMcp(engine, store, request.params.id, message, abort.signal), abort);
         }
         if (Array.isArray(message)) {
-          const replies = (await Promise.all(message.map((item) => handleMcp(engine, store, request.params.id, item)))).filter(Boolean);
+          const replies = (await Promise.all(message.map((item) => handleMcp(engine, store, request.params.id, item, undefined, side)))).filter(Boolean);
           return replies.length > 0 ? json(replies) : new Response(null, { status: 202 });
         }
-        const reply = await handleMcp(engine, store, request.params.id, message);
+        const reply = await handleMcp(engine, store, request.params.id, message, undefined, side);
         return reply ? json(reply) : new Response(null, { status: 202 });
       }),
       GET: () => new Response(null, { status: 405, headers: { allow: "POST" } }),

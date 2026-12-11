@@ -15,12 +15,12 @@ export function kerflHome(): string {
 /** Accounts found on this machine: the default Claude and Codex logins, plus any `~/.claude-*` account folders. */
 export function detectAccounts(home = homedir()): Account[] {
   const accounts: Account[] = [];
-  if (existsSync(join(home, ".claude"))) accounts.push({ id: "claude-a", vendor: "claude", label: "Claude A" });
+  if (existsSync(join(home, ".claude"))) accounts.push({ id: "claude-a", vendor: "claude" });
   for (const suffix of ["b", "c", "d"]) {
     const dir = join(home, `.claude-${suffix}`);
-    if (existsSync(dir)) accounts.push({ id: `claude-${suffix}`, vendor: "claude", label: `Claude ${suffix.toUpperCase()}`, configDir: dir });
+    if (existsSync(dir)) accounts.push({ id: `claude-${suffix}`, vendor: "claude", configDir: dir });
   }
-  if (existsSync(join(home, ".codex"))) accounts.push({ id: "codex-a", vendor: "codex", label: "Codex A" });
+  if (existsSync(join(home, ".codex"))) accounts.push({ id: "codex-a", vendor: "codex" });
   return accounts;
 }
 

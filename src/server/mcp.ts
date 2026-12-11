@@ -138,6 +138,7 @@ export async function handleMcp(
   sessionId: string,
   request: RpcRequest,
   signal?: AbortSignal,
+  refuseCalls = false,
 ): Promise<object | null> {
   if (request.id === undefined || request.id === null) return null;
   const reply = (result: object) => ({ jsonrpc: "2.0", id: request.id, result });
@@ -155,6 +156,7 @@ export async function handleMcp(
   if (request.method === "ping") return reply({});
   if (request.method === "tools/list") return reply({ tools: TOOLS });
   if (request.method === "tools/call") {
+    if (refuseCalls) return reply(text("A side question cannot use tools. Answer from what you already know.", true));
     try {
       return reply(await callTool(engine, store, sessionId, String(request.params?.name), request.params?.arguments ?? {}, signal));
     } catch (error) {

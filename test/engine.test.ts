@@ -36,6 +36,7 @@ function setup(claude: Script, codex: Script = () => reply("codex reply", "codex
   const adoptions: string[] = [];
   const claudeDriver: AdoptingDriver = {
     ...fakeDriver("claude", claude, claudeCalls),
+    forksNativeSessions: true,
     async adoptSession(nativeSessionId, from, to) {
       adoptions.push(`${nativeSessionId}:${from.id}->${to.id}`);
       return true;
@@ -255,4 +256,83 @@ test("tool calls are kept with the transcript, placed before the reply they led 
     ["Bash", "a.ts", true, true],
     ["Read", null, null, true],
   ]);
+});
+
+test("accounts are named by their login email, and one found logged out is skipped without spending a turn on it", async () => {
+  const store = new Store(":memory:");
+  const calls: TurnRequest[] = [];
+  const accounts: Config["accounts"] = [
+    { id: "one", vendor: "claude", label: "Spare key" },
+    { id: "two", vendor: "claude", configDir: "/tmp/two" },
+  ];
+  const engine = new Engine(store, { port: 0, accounts }, { claude: fakeDriver("claude", () => reply("done", "native"), calls) }, {
+    identify: async (account) =>
+      account.id === "one" ? { email: null, plan: null, loggedIn: false } : { email: "two@example.com", plan: "max", loggedIn: true },
+  });
+  await engine.refreshIdentities();
+  const session = store.createSession({ title: "New session", cwd: "/tmp", vendor: "claude", accountId: "one", model: null, access: "edit" });
+
+  await engine.send(session.id, "hello");
+
+  expect(engine.accounts().map((account) => [account.label, account.availability])).toEqual([
+    ["Spare key", "logged_out"],
+    ["two@example.com", "ok"],
+  ]);
+  expect(calls.map((call) => call.account.id)).toEqual(["two"]);
+  expect(store.listMessages(session.id).find((message) => message.role === "system")!.text).toBe(
+    "Spare key is not logged in. Continuing on two@example.com.",
+  );
+});
+
+test("a session's effort level reaches the driver, and none is sent when it was never set", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+
+  await ctx.engine.send(ctx.session.id, "first");
+  ctx.store.updateSession(ctx.session.id, { effort: "high" });
+  await ctx.engine.send(ctx.session.id, "second");
+
+  expect(ctx.claudeCalls.map((call) => call.effort)).toEqual([null, "high"]);
+});
+
+test("a fork carries on separately: its first turn forks the native conversation and the original keeps its own", async () => {
+  const ctx = setup((request) => reply("ok", request.forkNative ? "fork-native" : (request.nativeSessionId ?? "claude-native")));
+
+  await ctx.engine.send(ctx.session.id, "first");
+  const fork = ctx.engine.fork(ctx.session.id);
+  await ctx.engine.send(fork.id, "in the fork");
+  await ctx.engine.send(fork.id, "again");
+  await ctx.engine.send(ctx.session.id, "in the original");
+
+  expect(ctx.claudeCalls.map((call) => [call.nativeSessionId, call.forkNative])).toEqual([
+    [null, false],
+    ["claude-native", true],
+    ["fork-native", false],
+    ["claude-native", false],
+  ]);
+  expect(ctx.claudeCalls[1]!.prompt).toBe("in the fork");
+  expect(fork.title).toBe("first (fork)");
+  expect(fork.parentId).toBeNull();
+  expect(ctx.store.listMessages(fork.id).map((message) => message.text)).toEqual([
+    "first",
+    "ok",
+    'Forked from "first".',
+    "in the fork",
+    "ok",
+    "again",
+    "ok",
+  ]);
+});
+
+test("a side question is answered from a fork of the conversation and leaves no trace in the session", async () => {
+  const ctx = setup((request) => reply(request.planOnly ? "side answer" : "ok", request.forkNative ? "side-native" : "claude-native"));
+
+  await ctx.engine.send(ctx.session.id, "first");
+  const answer = await ctx.engine.sideQuestion(ctx.session.id, "what was that?");
+  await ctx.engine.send(ctx.session.id, "second");
+
+  expect(answer).toBe("side answer");
+  expect(ctx.claudeCalls[1]).toMatchObject({ nativeSessionId: "claude-native", forkNative: true, planOnly: true, access: "read" });
+  expect(ctx.claudeCalls[1]!.prompt).toContain("what was that?");
+  expect(ctx.claudeCalls[2]!.nativeSessionId).toBe("claude-native");
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => message.text)).toEqual(["first", "ok", "second", "ok"]);
 });

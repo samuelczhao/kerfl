@@ -1,5 +1,5 @@
 import { childEnv, runLines, truncate } from "../spawn.ts";
-import type { Access, AgentEvent, Driver, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+import type { Access, AgentEvent, Driver, Effort, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
@@ -11,6 +11,9 @@ const SANDBOX_ARGS: Record<Access, string[]> = {
   edit: ["-s", "workspace-write"],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };
+
+/** Codex has no level above `high`. */
+const CODEX_EFFORT: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
 
 /** Folds `codex exec --json` lines into vendor-neutral events and a final outcome. */
 export class CodexStream {
@@ -87,8 +90,9 @@ function toolSummary(item: Record<string, any>): string {
 export const codexDriver: Driver = {
   vendor: "codex",
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.access]];
+    const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.planOnly ? "read" : request.access]];
     if (request.model) cmd.push("-m", request.model);
+    if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
     if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
     if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
     cmd.push("-");
