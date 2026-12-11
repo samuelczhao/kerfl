@@ -1,5 +1,5 @@
 import { childEnv, runLines, truncate } from "../spawn.ts";
-import type { Access, AgentEvent, Driver, Effort, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+import type { Access, AgentEvent, Driver, Effort, TerminalCommand, TerminalRequest, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
@@ -87,8 +87,32 @@ function toolSummary(item: Record<string, any>): string {
   return "";
 }
 
+/** In the interactive app Codex can ask, so `ask` leaves its own approval settings in charge. */
+const TERMINAL_SANDBOX_ARGS: Record<Access, string[]> = {
+  read: ["-s", "read-only"],
+  ask: [],
+  edit: ["-s", "workspace-write"],
+  full: ["--dangerously-bypass-approvals-and-sandbox"],
+};
+
+/** The interactive Codex app. A conversation it starts itself has no id KerfL can learn, so only a known one is resumed. */
+export function codexTerminalCommand(request: TerminalRequest): TerminalCommand {
+  const cmd = ["codex"];
+  if (request.nativeSessionId) cmd.push("resume");
+  cmd.push(...TERMINAL_SANDBOX_ARGS[request.access]);
+  if (request.model) cmd.push("-m", request.model);
+  if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
+  if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
+  if (request.nativeSessionId) cmd.push(request.nativeSessionId);
+  if (request.catchUp) cmd.push(request.catchUp);
+  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
+  if (request.account.configDir) extra.CODEX_HOME = request.account.configDir;
+  return { cmd, env: childEnv(request.account, extra), nativeSessionId: request.nativeSessionId };
+}
+
 export const codexDriver: Driver = {
   vendor: "codex",
+  terminalCommand: codexTerminalCommand,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.planOnly ? "read" : request.access]];
     if (request.model) cmd.push("-m", request.model);

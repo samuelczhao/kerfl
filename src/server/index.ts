@@ -10,6 +10,7 @@ import { addWorktree, checkpointWorkingFolder, folderStatus } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { Store } from "./store.ts";
+import { clampSize, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, EFFORTS, VENDORS, type Access, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
@@ -24,6 +25,13 @@ const engine = new Engine(store, config, drivers, {
   identify: readIdentity,
 });
 void engine.refreshIdentities();
+const terminals = new Terminals();
+
+interface TerminalSocket {
+  sessionId: string;
+  size: TerminalSize;
+  detach?: () => void;
+}
 
 class HttpError extends Error {
   constructor(
@@ -43,6 +51,26 @@ function guardWrite(request: Request): void {
   const origin = request.headers.get("origin");
   if (origin && new URL(origin).host !== new URL(request.url).host) throw new HttpError(403, "Cross-site request refused.");
   if (!request.headers.get("content-type")?.includes("application/json")) throw new HttpError(415, "Send JSON.");
+}
+
+/** A terminal socket runs commands, so it is refused to any page or host name other than this app's own. */
+function guardSocket(request: Request): void {
+  const url = new URL(request.url);
+  if (!["127.0.0.1", "localhost"].includes(url.hostname)) throw new HttpError(403, "Open KerfL at 127.0.0.1.");
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).host !== url.host) throw new HttpError(403, "Cross-site request refused.");
+}
+
+/** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
+function startTerminal(sessionId: string, size: TerminalSize): void {
+  const command = engine.openTerminal(sessionId);
+  const closed = () => void engine.terminalClosed(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
+  try {
+    terminals.open(sessionId, command, size, closed);
+  } catch (error) {
+    closed();
+    throw error;
+  }
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {
@@ -173,6 +201,7 @@ const server = Bun.serve({
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
           running: engine.isRunning(session.id),
+          terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),
         });
       }),
@@ -245,6 +274,26 @@ const server = Bun.serve({
         const question = String(input.text ?? "").trim();
         if (!question) throw new HttpError(400, "Empty question.");
         return json({ question, answer: await engine.sideQuestion(request.params.id, question) });
+      }),
+    },
+
+    "/api/sessions/:id/terminal": {
+      GET: (request: Bun.BunRequest<"/api/sessions/:id/terminal">, server: Bun.Server<TerminalSocket>) => {
+        try {
+          guardSocket(request);
+          store.requireSession(request.params.id);
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : String(error) }, error instanceof HttpError ? error.status : 404);
+        }
+        const query = new URL(request.url).searchParams;
+        const data: TerminalSocket = { sessionId: request.params.id, size: clampSize(query.get("cols"), query.get("rows")) };
+        if (server.upgrade(request, { data })) return undefined as unknown as Response;
+        return json({ error: "Expected a WebSocket." }, 426);
+      },
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        await terminals.close(request.params.id);
+        return json({ ok: true });
       }),
     },
 
@@ -338,6 +387,62 @@ const server = Bun.serve({
       }),
     },
   },
+  websocket: {
+    data: {} as TerminalSocket,
+    open(socket) {
+      const { sessionId, size } = socket.data;
+      try {
+        if (terminals.isOpen(sessionId)) terminals.resize(sessionId, size);
+        else startTerminal(sessionId, size);
+        const attached = terminals.attach(sessionId, {
+          data: (chunk) => void socket.send(chunk),
+          exit: (exitCode) => {
+            socket.send(JSON.stringify({ type: "exit", exitCode }));
+            socket.close(1000);
+          },
+        });
+        if (!attached) throw new Error("The terminal closed as it opened.");
+        socket.data.detach = attached.detach;
+        for (const chunk of attached.replay) socket.send(chunk);
+      } catch (error) {
+        socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : String(error) }));
+        socket.close(1011);
+      }
+    },
+    message(socket, raw) {
+      if (typeof raw !== "string") return;
+      let message: Record<string, unknown>;
+      try {
+        message = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (message.type === "input" && typeof message.data === "string") terminals.write(socket.data.sessionId, message.data);
+      if (message.type === "resize") terminals.resize(socket.data.sessionId, clampSize(message.cols, message.rows));
+    },
+    close(socket) {
+      socket.data.detach?.();
+    },
+  },
 });
+
+let shuttingDown = false;
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.on(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const open = store.listSessions().filter((session) => terminals.isOpen(session.id));
+    const force = setTimeout(() => {
+      terminals.killAll();
+      process.exit(0);
+    }, 5000);
+    void Promise.all(open.map((session) => terminals.close(session.id).then(() => engine.terminalClosed(session.id))))
+      .catch((error) => console.error(error))
+      .finally(() => {
+        clearTimeout(force);
+        process.exit(0);
+      });
+  });
+}
 
 console.log(`KerfL is running at ${server.url}`);

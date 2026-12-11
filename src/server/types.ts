@@ -69,12 +69,40 @@ export interface TurnResult {
   text: string;
 }
 
+export interface TerminalRequest {
+  account: Account;
+  nativeSessionId: string | null;
+  forkNative: boolean;
+  model: string | null;
+  effort: Effort | null;
+  access: Access;
+  /** What the vendor's app has not seen of the shared transcript, sent as its first prompt; null for nothing. */
+  catchUp: string | null;
+  toolServerUrl: string | null;
+}
+
+/** How to start a vendor's own interactive app. `nativeSessionId` is the conversation it will write to, when that is known up front. */
+export interface TerminalCommand {
+  cmd: string[];
+  env: Record<string, string>;
+  nativeSessionId: string | null;
+}
+
+export interface NativeTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
 /** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */
 export interface Driver {
   vendor: Vendor;
   /** True when `forkNative` is honoured; otherwise a fork starts from the transcript. */
   forksNativeSessions?: boolean;
   runTurn(request: TurnRequest): Promise<TurnResult>;
+  /** The command that opens the vendor's own interactive app on this conversation. */
+  terminalCommand?(request: TerminalRequest): TerminalCommand;
+  /** What was said in a native conversation after `sinceMs`, oldest first; null when the conversation does not exist. */
+  turnsSince?(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null>;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */

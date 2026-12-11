@@ -1,8 +1,20 @@
-import { cp, mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { childEnv, runLines, summarizeInput, truncate } from "../spawn.ts";
-import type { Access, Account, AgentEvent, Driver, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+import type {
+  Access,
+  Account,
+  AgentEvent,
+  Driver,
+  NativeTurn,
+  TerminalCommand,
+  TerminalRequest,
+  TurnOutcome,
+  TurnRequest,
+  TurnResult,
+} from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|hit your .{0,24}limit|limit reached|out of (extra )?usage/i;
 const LOGGED_OUT_TEXT = /not logged in|please run \/login|invalid api key|authentication_error/i;
@@ -128,10 +140,78 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
   return false;
 }
 
+const TERMINAL_MODE: Record<Access, string> = { read: "plan", ask: "manual", edit: "acceptEdits", full: "bypassPermissions" };
+const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/;
+
+/**
+ * The interactive Claude Code app on a KerfL session's conversation. A new or forked conversation is
+ * given its id up front so what is said there can be read back afterwards.
+ */
+export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand {
+  const cmd = ["claude", "--permission-mode", TERMINAL_MODE[request.access]];
+  let nativeSessionId = request.nativeSessionId;
+  if (!nativeSessionId || request.forkNative) {
+    const fresh = randomUUID();
+    if (nativeSessionId) cmd.push("--resume", nativeSessionId, "--fork-session");
+    cmd.push("--session-id", fresh);
+    nativeSessionId = fresh;
+  } else {
+    cmd.push("--resume", nativeSessionId);
+  }
+  if (request.model) cmd.push("--model", request.model);
+  if (request.effort) cmd.push("--effort", request.effort);
+  if (request.toolServerUrl) {
+    cmd.push("--mcp-config", JSON.stringify({ mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } }), "--allowedTools", "mcp__kerfl");
+  }
+  if (request.catchUp) cmd.push("--", request.catchUp);
+  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
+  if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
+  return { cmd, env: childEnv(request.account, extra), nativeSessionId };
+}
+
+/** Reads the typed prompts and the replies written to a Claude Code conversation file after `sinceMs`. */
+export async function claudeTurnsSince(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null> {
+  const projects = join(claudeConfigDir(account), "projects");
+  let raw: string | null = null;
+  for (const project of await readdir(projects).catch(() => [])) {
+    raw = await readFile(join(projects, project, `${nativeSessionId}.jsonl`), "utf8").catch(() => null);
+    if (raw !== null) break;
+  }
+  if (raw === null) return null;
+
+  const turns: NativeTurn[] = [];
+  for (const line of raw.split("\n")) {
+    let entry: Record<string, any>;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (entry.isSidechain || entry.isMeta || !(Date.parse(entry.timestamp) > sinceMs)) continue;
+    const content = entry.message?.content;
+    if (entry.type === "user" && typeof content === "string") {
+      if (content.trim() && !LOCAL_COMMAND_TEXT.test(content.trim())) turns.push({ role: "user", text: content.trim() });
+    } else if (entry.type === "assistant" && Array.isArray(content) && entry.message?.model !== "<synthetic>") {
+      const text = content
+        .filter((block) => block?.type === "text" && block.text)
+        .map((block) => String(block.text))
+        .join("\n\n")
+        .trim();
+      if (!text) continue;
+      const last = turns.at(-1);
+      if (last?.role === "assistant") last.text += `\n\n${text}`;
+      else turns.push({ role: "assistant", text });
+    }
+  }
+  return turns;
+}
+
 export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } = {
   vendor: "claude",
   forksNativeSessions: true,
   adoptSession: shareClaudeSession,
+  terminalCommand: claudeTerminalCommand,
+  turnsSince: claudeTurnsSince,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissions];

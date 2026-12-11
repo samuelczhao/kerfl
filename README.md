@@ -22,6 +22,22 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
 - Any other `/command` is sent to the agent as it is.
 
+## Terminal
+
+Each session can also be opened in its vendor's own interactive app (`claude`, `codex`), which has every
+feature of that app. The server runs it in a pseudo-terminal on the session's account, folder, model, effort
+and access level, and serves it on a WebSocket at `/api/sessions/:id/terminal`.
+
+- Claude resumes the session's own conversation, so the app shows what was said so far. Anything the app has
+  not seen (said under another vendor) is given to it as its first prompt.
+- While the terminal is open the session takes no chat messages. The app keeps running when nobody is
+  looking at it and ends with `/exit` or `DELETE /api/sessions/:id/terminal`.
+- When it ends, what was typed and answered there is copied into the transcript, and the next chat turn
+  resumes the same conversation. Codex's conversation cannot be read back yet; KerfL says so.
+- The socket is refused to any page or host name other than KerfL's own, because it runs commands.
+
+The page has no terminal panel yet: that needs a terminal widget (xterm.js), which is not installed.
+
 ## Sub-sessions
 
 An agent can start sub-sessions, each a full session of its own, through four tools KerfL offers it:
@@ -107,6 +123,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 
 ## Not built yet
 
+- The terminal panel in the page, and moving an open terminal to the next account when one runs out of
+  usage (today: close it, switch, open it again).
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.

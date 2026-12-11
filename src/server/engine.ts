@@ -4,7 +4,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AgentEvent, Driver, Message, Session, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AgentEvent, Driver, Message, Session, TerminalCommand, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -71,6 +71,18 @@ export interface AdoptingDriver extends Driver {
   adoptSession(nativeSessionId: string, from: Account, to: Account): Promise<boolean>;
 }
 
+interface OpenTerminal {
+  vendor: Vendor;
+  accountId: string;
+  nativeSessionId: string | null;
+  catchUp: string | null;
+  openedAt: number;
+  closing?: Promise<void>;
+}
+
+const TERMINAL_IS_OPEN = "This session is open in the terminal. Type there, or close the terminal first.";
+const TERMINAL_PICK_UP = "You are now open in a terminal. Say in one line that you are caught up, then wait for the user.";
+
 export interface EngineOptions {
   /** Snapshots a working folder before a change of vendor; returns the ref it saved, or null. */
   checkpoint?: (cwd: string, name: string) => Promise<string | null>;
@@ -122,6 +134,7 @@ export class Engine {
   private readonly running = new Map<string, AbortController>();
   private readonly inbox = new Map<string, string[]>();
   private readonly waiting = new Set<string>();
+  private readonly terminals = new Map<string, OpenTerminal>();
   private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
   private readonly alwaysAllowed = new Map<string, Set<string>>();
   private readonly identities = new Map<string, AccountIdentity>();
@@ -150,6 +163,10 @@ export class Engine {
 
   isRunning(sessionId: string): boolean {
     return this.running.has(sessionId);
+  }
+
+  hasTerminal(sessionId: string): boolean {
+    return this.terminals.has(sessionId);
   }
 
   activity(sessionId: string): SessionActivity {
@@ -206,6 +223,7 @@ export class Engine {
   /** Records the user's message and runs the turn; resolves when the turn has settled. */
   async send(sessionId: string, text: string): Promise<void> {
     if (this.isRunning(sessionId)) throw new Error("This session is already running a turn.");
+    if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     const session = this.store.requireSession(sessionId);
     if (session.title === "New session") this.store.updateSession(sessionId, { title: truncate(text.split("\n")[0] ?? text, 60) });
     const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text });
@@ -216,6 +234,7 @@ export class Engine {
   /** Has the session's current vendor carry on with the last request, without a new user message. */
   async pickUp(sessionId: string): Promise<void> {
     if (this.isRunning(sessionId)) throw new Error("This session is already running a turn.");
+    if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     await this.runTurn(sessionId, PICK_UP_PROMPT, null, this.store.requireSession(sessionId).parentId ? "session" : "user");
   }
 
@@ -231,6 +250,7 @@ export class Engine {
    */
   async switchTo(sessionId: string, vendor: Vendor, accountId?: string): Promise<{ session: Session; moved: Session[] }> {
     if (this.isRunning(sessionId)) throw new Error("Stop the running turn before switching.");
+    if (this.terminals.has(sessionId)) throw new Error("Close the terminal before switching.");
     const session = this.store.requireSession(sessionId);
     if (!this.drivers[vendor]) throw new Error(`${vendor} is not set up yet.`);
     const target = accountId
@@ -260,6 +280,94 @@ export class Engine {
     }
     this.changed();
     return { session: this.store.requireSession(sessionId), moved };
+  }
+
+  /**
+   * Hands the session to its vendor's own interactive app and returns how to start it. No turn runs in
+   * the session until `terminalClosed` is called. Anything the app has not seen of the transcript is
+   * given to it as its first prompt.
+   * @throws {Error} when a turn is running, a terminal is already open, or the vendor has no interactive app.
+   */
+  openTerminal(sessionId: string): TerminalCommand & { cwd: string } {
+    if (this.isRunning(sessionId)) throw new Error("Stop the running turn before opening the terminal.");
+    if (this.terminals.has(sessionId)) throw new Error("A terminal is already open.");
+    const session = this.store.requireSession(sessionId);
+    const driver = this.drivers[session.vendor];
+    if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
+    const cursor = this.store.getCursor(sessionId, session.vendor);
+    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
+    const prompt = withCatchUp(TERMINAL_PICK_UP, unseen);
+    const catchUp = prompt === TERMINAL_PICK_UP ? null : prompt;
+    const command = driver.terminalCommand({
+      account: this.account(session.accountId),
+      nativeSessionId: cursor.nativeSessionId,
+      forkNative: Boolean(cursor.forkOnResume),
+      model: session.model,
+      effort: session.effort,
+      access: session.access,
+      catchUp,
+      toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
+    });
+    this.terminals.set(sessionId, {
+      vendor: session.vendor,
+      accountId: session.accountId,
+      nativeSessionId: command.nativeSessionId,
+      catchUp,
+      openedAt: Date.now(),
+    });
+    this.changed();
+    return { ...command, cwd: session.cwd };
+  }
+
+  /**
+   * Ends the hand-over begun by `openTerminal`: what was typed and answered in the vendor's app is copied
+   * into the transcript, and later turns resume the conversation the app wrote to.
+   */
+  async terminalClosed(sessionId: string): Promise<void> {
+    const open = this.terminals.get(sessionId);
+    if (!open) return;
+    open.closing ??= this.readBackTerminal(sessionId, open);
+    return open.closing;
+  }
+
+  private async readBackTerminal(sessionId: string, open: OpenTerminal): Promise<void> {
+    try {
+      const driver = this.drivers[open.vendor];
+      const turns =
+        open.nativeSessionId && driver?.turnsSince
+          ? await driver.turnsSince(this.account(open.accountId), open.nativeSessionId, open.openedAt)
+          : null;
+      if (!turns) {
+        if (!open.nativeSessionId || !driver?.turnsSince) this.system(sessionId, "Terminal closed. What was said there could not be copied into this transcript.");
+        return;
+      }
+      const catchUp = open.catchUp?.trim() ?? null;
+      const sawCatchUp = catchUp === null || turns.some((turn) => turn.role === "user" && turn.text === catchUp);
+      const before = this.store.getCursor(sessionId, open.vendor);
+      for (const turn of turns) {
+        if (turn.role === "user" && turn.text === catchUp) continue;
+        if (turn.role === "user" && this.store.requireSession(sessionId).title === "New session") {
+          this.store.updateSession(sessionId, { title: truncate(turn.text.split("\n")[0] ?? turn.text, 60) });
+        }
+        const message = this.store.appendMessage(sessionId, {
+          role: turn.role,
+          vendor: turn.role === "assistant" ? open.vendor : null,
+          accountId: turn.role === "assistant" ? open.accountId : null,
+          text: turn.text,
+        });
+        this.emit(sessionId, { kind: "message", message });
+      }
+      this.store.setCursor(sessionId, open.vendor, {
+        nativeSessionId: open.nativeSessionId,
+        seenSeq: sawCatchUp ? this.store.lastSeq(sessionId) : before.seenSeq,
+        forkOnResume: false,
+      });
+    } finally {
+      this.terminals.delete(sessionId);
+      this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
+      this.changed();
+      this.drain(sessionId);
+    }
   }
 
   /**
@@ -443,7 +551,7 @@ export class Engine {
 
   private drain(sessionId: string): void {
     const queue = this.inbox.get(sessionId);
-    if (!queue || queue.length === 0 || this.isRunning(sessionId)) return;
+    if (!queue || queue.length === 0 || this.isRunning(sessionId) || this.terminals.has(sessionId)) return;
     this.inbox.delete(sessionId);
     const text = queue.join("\n\n");
     const message = this.store.appendMessage(sessionId, { role: "note", vendor: null, accountId: null, text });
