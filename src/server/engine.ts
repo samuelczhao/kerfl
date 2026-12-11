@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
-import { truncate } from "./spawn.ts";
+import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import type { Account, AgentEvent, Driver, Message, Session, Vendor } from "./types.ts";
 
@@ -15,11 +15,12 @@ const DEFAULT_LIMIT_MS = 60 * 60 * 1000;
 const MAX_DEPTH = 3;
 const MAX_CHILDREN = 8;
 const REPORT_CHARS = 6000;
+const APPROVAL_DETAIL_CHARS = 4000;
 
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
 
-export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_model_choice"] as const;
+export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_model_choice", "waiting_for_approval"] as const;
 export type SessionActivity = (typeof SESSION_ACTIVITIES)[number];
 
 export interface AccountStatus {
@@ -31,8 +32,27 @@ export interface AccountStatus {
   usage: { window: string; utilization: number | null; resetsAt: number | null } | null;
 }
 
+export const APPROVAL_DECISIONS = ["allow", "allow_always", "deny"] as const;
+export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
+
+/** An action an agent wants to take that is waiting for the user's yes or no. */
+export interface ApprovalRequest {
+  id: string;
+  sessionId: string;
+  tool: string;
+  summary: string;
+  detail: string;
+  /** False for tools too broad to approve once and for all, such as a shell. */
+  canAlwaysAllow: boolean;
+  createdAt: number;
+}
+
+export type ApprovalAnswer = { behavior: "allow" } | { behavior: "deny"; message: string };
+
 export type UiEvent =
   | { kind: "message"; message: Message }
+  | { kind: "approval"; request: ApprovalRequest }
+  | { kind: "approval_resolved"; id: string }
   | { kind: "agent"; event: AgentEvent }
   | { kind: "state"; running: boolean; session: Session }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
@@ -92,6 +112,8 @@ export class Engine {
   private readonly running = new Map<string, AbortController>();
   private readonly inbox = new Map<string, string[]>();
   private readonly waiting = new Set<string>();
+  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
+  private readonly alwaysAllowed = new Map<string, Set<string>>();
 
   constructor(
     private readonly store: Store,
@@ -118,7 +140,7 @@ export class Engine {
   }
 
   activity(sessionId: string): SessionActivity {
-    if (this.running.has(sessionId)) return "working";
+    if (this.running.has(sessionId)) return this.pendingApprovals(sessionId).length > 0 ? "waiting_for_approval" : "working";
     return this.waiting.has(sessionId) ? "waiting_for_model_choice" : "idle";
   }
 
@@ -267,6 +289,58 @@ export class Engine {
     this.deliver(toId, `[Message from the ${role} "${from.title}"]\n${text}`);
   }
 
+  pendingApprovals(sessionId: string): ApprovalRequest[] {
+    return [...this.approvals.values()].map((entry) => entry.request).filter((request) => request.sessionId === sessionId);
+  }
+
+  /**
+   * Asks the user whether the agent in `sessionId` may make one tool call, and resolves with their answer.
+   * Resolves as a denial if the turn ends or `signal` aborts first.
+   */
+  requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
+    const session = this.store.requireSession(sessionId);
+    if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
+    if (session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
+    if (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool)) return Promise.resolve({ behavior: "allow" });
+
+    const request: ApprovalRequest = {
+      id: crypto.randomUUID(),
+      sessionId,
+      tool,
+      summary: summarizeInput(input),
+      detail: truncate(JSON.stringify(input, null, 2) ?? "", APPROVAL_DETAIL_CHARS),
+      canAlwaysAllow: tool !== "Bash",
+      createdAt: Date.now(),
+    };
+    return new Promise((resolve) => {
+      const settle = (answer: ApprovalAnswer) => {
+        if (!this.approvals.delete(request.id)) return;
+        resolve(answer);
+        this.emit(sessionId, { kind: "approval_resolved", id: request.id });
+        this.changed();
+      };
+      this.approvals.set(request.id, { request, settle });
+      signal?.addEventListener("abort", () => settle({ behavior: "deny", message: "The request was cancelled." }), { once: true });
+      this.emit(sessionId, { kind: "approval", request });
+      this.changed();
+    });
+  }
+
+  /**
+   * Records the user's answer to a pending approval. `allow_always` also approves that tool for the rest of the session.
+   * @throws {Error} when the approval is not pending in this session.
+   */
+  resolveApproval(sessionId: string, approvalId: string, decision: ApprovalDecision): void {
+    const entry = this.approvals.get(approvalId);
+    if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
+    if (decision === "allow_always" && entry.request.canAlwaysAllow) {
+      const tools = this.alwaysAllowed.get(sessionId) ?? new Set();
+      tools.add(entry.request.tool);
+      this.alwaysAllowed.set(sessionId, tools);
+    }
+    entry.settle(decision === "deny" ? { behavior: "deny", message: "The user denied this action." } : { behavior: "allow" });
+  }
+
   /** Queues text from another session for `sessionId` and runs it now if the session is idle. */
   private deliver(sessionId: string, text: string): void {
     const queue = this.inbox.get(sessionId) ?? [];
@@ -310,6 +384,9 @@ export class Engine {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running.delete(sessionId);
+      for (const entry of [...this.approvals.values()]) {
+        if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
+      }
       if (end === "waiting_for_model_choice") this.waiting.add(sessionId);
       const session = this.store.requireSession(sessionId);
       this.emit(sessionId, { kind: "state", running: false, session });
@@ -350,6 +427,7 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
 
+    const openTools = new Map<string, { name: string; summary: string }>();
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
       cwd: session.cwd,
@@ -364,9 +442,16 @@ export class Engine {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt };
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
+        if (event.type === "tool") openTools.set(event.id, { name: event.name, summary: event.summary });
+        if (event.type === "tool_result") {
+          const open = openTools.get(event.id);
+          openTools.delete(event.id);
+          if (open) this.store.appendToolCall(sessionId, { ...open, result: event.summary, ok: event.ok });
+        }
         this.emit(sessionId, { kind: "agent", event });
       },
     });
+    for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
 
     const producedOutput = result.text.trim().length > 0;
     let seenSeq = cursor.seenSeq;
@@ -376,7 +461,7 @@ export class Engine {
       replies.push(result.text);
       seenSeq = message.seq;
     } else if (result.outcome.status === "ok") {
-      seenSeq = this.lastSeq(sessionId);
+      seenSeq = this.store.lastSeq(sessionId);
     }
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq });
 
@@ -466,10 +551,6 @@ export class Engine {
 
   private label(accountId: string): string {
     return this.config.accounts.find((candidate) => candidate.id === accountId)?.label ?? accountId;
-  }
-
-  private lastSeq(sessionId: string): number {
-    return this.store.listMessages(sessionId).at(-1)?.seq ?? 0;
   }
 
   private system(sessionId: string, text: string): void {

@@ -69,6 +69,14 @@ export async function runLines(options: {
   return { exitCode, stderrTail: stderr.slice(-2000), aborted };
 }
 
+/** One line describing a tool call's input: its command, path or query when it has one, else its JSON. */
+export function summarizeInput(input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const record = input as Record<string, unknown>;
+  const key = ["command", "file_path", "pattern", "url", "description", "prompt", "query"].find((name) => typeof record[name] === "string");
+  return truncate(key ? String(record[key]) : JSON.stringify(record), 240);
+}
+
 export function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }

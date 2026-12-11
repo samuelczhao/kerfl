@@ -13,7 +13,7 @@ const config: Config = {
   ],
 };
 
-type Script = (request: TurnRequest) => TurnResult;
+type Script = (request: TurnRequest) => TurnResult | Promise<TurnResult>;
 
 function fakeDriver(vendor: Vendor, script: Script, calls: TurnRequest[]): Driver {
   return {
@@ -179,4 +179,80 @@ test("a session can message only its parent and its own sub-sessions", async () 
   ctx.engine.sendBetween(child.id, ctx.session.id, "question for the parent");
   await settle(ctx);
   expect(ctx.claudeCalls.at(-1)!.prompt).toContain(`Message from the sub-session "Side task"`);
+});
+
+test("an approval holds the agent until the user answers, and a denial reaches it as a denial", async () => {
+  const answers: string[] = [];
+  const ctx = setup(async () => {
+    answers.push((await ctx.engine.requestApproval(ctx.session.id, "Bash", { command: "rm -rf build" })).behavior);
+    answers.push((await ctx.engine.requestApproval(ctx.session.id, "Bash", { command: "ls" })).behavior);
+    return reply("done", "claude-native");
+  });
+
+  const turn = ctx.engine.send(ctx.session.id, "clean up");
+  await Bun.sleep(1);
+  const [first] = ctx.engine.pendingApprovals(ctx.session.id);
+  expect(first).toMatchObject({ tool: "Bash", summary: "rm -rf build", canAlwaysAllow: false });
+  expect(ctx.engine.activity(ctx.session.id)).toBe("waiting_for_approval");
+
+  ctx.engine.resolveApproval(ctx.session.id, first!.id, "deny");
+  await Bun.sleep(1);
+  ctx.engine.resolveApproval(ctx.session.id, ctx.engine.pendingApprovals(ctx.session.id)[0]!.id, "allow");
+  await turn;
+
+  expect(answers).toEqual(["deny", "allow"]);
+  expect(ctx.events.filter((event) => event.kind === "approval" || event.kind === "approval_resolved").map((event) => event.kind)).toEqual([
+    "approval",
+    "approval_resolved",
+    "approval",
+    "approval_resolved",
+  ]);
+});
+
+test("always allowing a tool stops the questions for that tool in that session only", async () => {
+  const answers: string[] = [];
+  const ctx = setup(async () => {
+    answers.push((await ctx.engine.requestApproval(ctx.session.id, "Edit", { file_path: "a.ts" })).behavior);
+    answers.push((await ctx.engine.requestApproval(ctx.session.id, "Edit", { file_path: "b.ts" })).behavior);
+    return reply("done", "claude-native");
+  });
+
+  const turn = ctx.engine.send(ctx.session.id, "edit two files");
+  await Bun.sleep(1);
+  ctx.engine.resolveApproval(ctx.session.id, ctx.engine.pendingApprovals(ctx.session.id)[0]!.id, "allow_always");
+  await turn;
+
+  expect(answers).toEqual(["allow", "allow"]);
+  expect(() => ctx.engine.resolveApproval(ctx.session.id, "gone", "allow")).toThrow("no longer waiting");
+});
+
+test("an approval left open when the turn ends is denied, and one asked outside a turn is refused", async () => {
+  let left: Promise<{ behavior: string }> | undefined;
+  const ctx = setup(() => {
+    left = ctx.engine.requestApproval(ctx.session.id, "Bash", { command: "sleep 100" });
+    return reply("done", "claude-native");
+  });
+
+  await ctx.engine.send(ctx.session.id, "go");
+
+  expect((await left!).behavior).toBe("deny");
+  expect(ctx.engine.pendingApprovals(ctx.session.id)).toEqual([]);
+  expect((await ctx.engine.requestApproval(ctx.session.id, "Bash", { command: "ls" })).behavior).toBe("deny");
+});
+
+test("tool calls are kept with the transcript, placed before the reply they led to", async () => {
+  const ctx = setup((request) => {
+    request.onEvent({ type: "tool", id: "t1", name: "Bash", summary: "ls" });
+    request.onEvent({ type: "tool_result", id: "t1", ok: true, summary: "a.ts" });
+    request.onEvent({ type: "tool", id: "t2", name: "Read", summary: "a.ts" });
+    return reply("listed", "claude-native");
+  });
+
+  await ctx.engine.send(ctx.session.id, "list files");
+
+  const reply_ = ctx.store.listMessages(ctx.session.id).find((message) => message.role === "assistant")!;
+  expect(ctx.store.listToolCalls(ctx.session.id).map((call) => [call.name, call.result, call.ok, call.afterSeq < reply_.seq])).toEqual([
+    ["Bash", "a.ts", true, true],
+    ["Read", null, null, true],
+  ]);
 });

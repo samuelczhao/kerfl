@@ -4,8 +4,10 @@ import type { Access, AgentEvent, Driver, TurnOutcome, TurnRequest, TurnResult }
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
 
+/** `codex exec` cannot ask the user mid-turn, so `ask` runs read-only. */
 const SANDBOX_ARGS: Record<Access, string[]> = {
   read: ["-s", "read-only"],
+  ask: ["-s", "read-only"],
   edit: ["-s", "workspace-write"],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };

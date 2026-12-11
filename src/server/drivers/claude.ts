@@ -1,17 +1,21 @@
 import { cp, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnv, runLines, truncate } from "../spawn.ts";
+import { childEnv, runLines, summarizeInput, truncate } from "../spawn.ts";
 import type { Access, Account, AgentEvent, Driver, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|hit your .{0,24}limit|limit reached|out of (extra )?usage/i;
 const LOGGED_OUT_TEXT = /not logged in|please run \/login|invalid api key|authentication_error/i;
 
-const PERMISSION_ARGS: Record<Access, string[]> = {
-  read: ["--permission-mode", "manual", "--permission-prompts", "none"],
-  edit: ["--permission-mode", "acceptEdits", "--permission-prompts", "none"],
-  full: ["--permission-mode", "bypassPermissions"],
-};
+const APPROVAL_TOOL = "mcp__switchboard__approve";
+
+/** With no tool server to carry the question to the user, anything that would ask is refused instead. */
+function permissionArgs(access: Access, canAsk: boolean): string[] {
+  if (access === "full") return ["--permission-mode", "bypassPermissions"];
+  const mode = access === "edit" ? "acceptEdits" : "manual";
+  if (access === "read" || !canAsk) return ["--permission-mode", mode, "--permission-prompts", "none"];
+  return ["--permission-mode", mode, "--permission-prompt-tool", APPROVAL_TOOL];
+}
 
 /** Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. */
 export class ClaudeStream {
@@ -90,13 +94,6 @@ export class ClaudeStream {
   }
 }
 
-function summarizeInput(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  const record = input as Record<string, unknown>;
-  const key = ["command", "file_path", "pattern", "url", "description", "prompt", "query"].find((name) => typeof record[name] === "string");
-  return truncate(key ? String(record[key]) : JSON.stringify(record), 240);
-}
-
 function flattenContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -135,7 +132,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   vendor: "claude",
   adoptSession: shareClaudeSession,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...PERMISSION_ARGS[request.access]];
+    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissionArgs(request.access, Boolean(request.toolServerUrl))];
     if (request.model) cmd.push("--model", request.model);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
     if (request.toolServerUrl) {

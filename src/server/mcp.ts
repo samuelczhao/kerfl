@@ -58,7 +58,22 @@ const TOOLS = [
       required: ["session"],
     },
   },
+  {
+    name: "approve",
+    description: "Used by Switchboard itself to ask the user before an action runs. Not for you to call.",
+    inputSchema: {
+      type: "object",
+      properties: { tool_name: { type: "string" }, input: { type: "object" }, tool_use_id: { type: "string" } },
+      required: ["tool_name"],
+    },
+  },
 ] as const;
+
+/** A tool call that waits on the user and so may take minutes to answer. */
+export function waitsOnUser(request: unknown): boolean {
+  const call = request as RpcRequest | null;
+  return call?.method === "tools/call" && call.params?.name === "approve";
+}
 
 function text(value: string, isError = false) {
   return { content: [{ type: "text", text: value }], ...(isError ? { isError: true } : {}) };
@@ -72,7 +87,10 @@ function resolveTarget(engine: Engine, sessionId: string, target: unknown): stri
   return member.id;
 }
 
-async function callTool(engine: Engine, store: Store, sessionId: string, name: string, args: Record<string, any>) {
+async function callTool(engine: Engine, store: Store, sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal) {
+  if (name === "approve") {
+    return text(JSON.stringify(await engine.requestApproval(sessionId, String(args.tool_name ?? "unknown tool"), args.input ?? {}, signal)));
+  }
   if (name === "start_session") {
     if (typeof args.title !== "string" || typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("title and prompt are required.");
     const child = await engine.startChild(sessionId, {
@@ -114,7 +132,13 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
  * Answers one MCP JSON-RPC message sent by the agent running in `sessionId`. Returns the response
  * object, or null for a notification, which gets no reply.
  */
-export async function handleMcp(engine: Engine, store: Store, sessionId: string, request: RpcRequest): Promise<object | null> {
+export async function handleMcp(
+  engine: Engine,
+  store: Store,
+  sessionId: string,
+  request: RpcRequest,
+  signal?: AbortSignal,
+): Promise<object | null> {
   if (request.id === undefined || request.id === null) return null;
   const reply = (result: object) => ({ jsonrpc: "2.0", id: request.id, result });
 
@@ -132,7 +156,7 @@ export async function handleMcp(engine: Engine, store: Store, sessionId: string,
   if (request.method === "tools/list") return reply({ tools: TOOLS });
   if (request.method === "tools/call") {
     try {
-      return reply(await callTool(engine, store, sessionId, String(request.params?.name), request.params?.arguments ?? {}));
+      return reply(await callTool(engine, store, sessionId, String(request.params?.name), request.params?.arguments ?? {}, signal));
     } catch (error) {
       return reply(text(error instanceof Error ? error.message : String(error), true));
     }

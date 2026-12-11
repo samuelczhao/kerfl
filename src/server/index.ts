@@ -5,9 +5,9 @@ import index from "../web/index.html";
 import { loadConfig, switchboardHome } from "./config.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
-import { Engine, type UiEvent } from "./engine.ts";
+import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
 import { addWorktree, checkpointWorkingFolder } from "./git.ts";
-import { handleMcp } from "./mcp.ts";
+import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { Store } from "./store.ts";
 import { ACCESS_LEVELS, VENDORS, type Access, type Vendor } from "./types.ts";
 
@@ -74,6 +74,39 @@ function handle(handler: (request: Bun.BunRequest<any>) => Promise<Response> | R
   };
 }
 
+/**
+ * Answers a slow tool call as an event stream, so the connection carries a keep-alive while the user decides
+ * and the agent's client does not give up on it. Closing the connection aborts `abort`.
+ */
+function eventStreamReply(reply: Promise<object | null>, abort: AbortController): Response {
+  const encoder = new TextEncoder();
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const write = (chunk: string) => {
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          abort.abort();
+        }
+      };
+      heartbeat = setInterval(() => write(": keep-alive\n\n"), 15_000);
+      reply.then((message) => {
+        clearInterval(heartbeat);
+        if (message) write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+        try {
+          controller.close();
+        } catch {}
+      });
+    },
+    cancel() {
+      clearInterval(heartbeat);
+      abort.abort();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
+}
+
 function background(sessionId: string, work: Promise<void>): void {
   work.catch((error) => console.error(`[${sessionId}]`, error));
 }
@@ -112,7 +145,7 @@ const server = Bun.serve({
             vendor,
             accountId: account.id,
             model: typeof input.model === "string" && input.model ? input.model : null,
-            access: input.access ? asAccess(input.access) : "edit",
+            access: input.access ? asAccess(input.access) : "ask",
           }),
           201,
         );
@@ -123,7 +156,13 @@ const server = Bun.serve({
       GET: handle((request) => {
         const session = store.getSession(request.params.id);
         if (!session) throw new HttpError(404, "No such session.");
-        return json({ session, messages: store.listMessages(session.id), running: engine.isRunning(session.id) });
+        return json({
+          session,
+          messages: store.listMessages(session.id),
+          toolCalls: store.listToolCalls(session.id),
+          approvals: engine.pendingApprovals(session.id),
+          running: engine.isRunning(session.id),
+        });
       }),
       PATCH: handle(async (request) => {
         const input = await body(request);
@@ -168,6 +207,16 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/approvals/:approvalId": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const decision = input.decision;
+        if (typeof decision !== "string" || !(APPROVAL_DECISIONS as readonly string[]).includes(decision)) throw new HttpError(400, "Unknown decision.");
+        engine.resolveApproval(request.params.id, request.params.approvalId, decision as ApprovalDecision);
+        return json({ ok: true });
+      }),
+    },
+
     "/api/sessions/:id/stop": {
       POST: handle(async (request) => {
         guardWrite(request);
@@ -181,6 +230,11 @@ const server = Bun.serve({
         guardWrite(request);
         store.requireSession(request.params.id);
         const message = await request.json();
+        if (waitsOnUser(message)) {
+          const abort = new AbortController();
+          request.signal.addEventListener("abort", () => abort.abort(), { once: true });
+          return eventStreamReply(handleMcp(engine, store, request.params.id, message, abort.signal), abort);
+        }
         if (Array.isArray(message)) {
           const replies = (await Promise.all(message.map((item) => handleMcp(engine, store, request.params.id, item)))).filter(Boolean);
           return replies.length > 0 ? json(replies) : new Response(null, { status: 202 });

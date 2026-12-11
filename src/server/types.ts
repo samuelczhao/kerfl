@@ -1,7 +1,11 @@
 export const VENDORS = ["claude", "codex", "gemini", "open"] as const;
 export type Vendor = (typeof VENDORS)[number];
 
-export const ACCESS_LEVELS = ["read", "edit", "full"] as const;
+/**
+ * `read` refuses anything that changes files or runs commands; `ask` asks the user before each one;
+ * `edit` edits files freely and asks before commands; `full` never asks.
+ */
+export const ACCESS_LEVELS = ["read", "ask", "edit", "full"] as const;
 export type Access = (typeof ACCESS_LEVELS)[number];
 
 /** One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key. */
@@ -79,6 +83,17 @@ export interface Session {
   branch: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+/** One tool call an agent made, kept with the transcript. `afterSeq` is the last message that existed when it ran. */
+export interface ToolCall {
+  id: number;
+  afterSeq: number;
+  name: string;
+  summary: string;
+  result: string | null;
+  ok: boolean | null;
+  createdAt: number;
 }
 
 /** Where one vendor's own harness stands in a session: its native conversation id and the last shared message it has seen. */

@@ -1,5 +1,5 @@
-import type { AccountStatus, SessionActivity, UiEvent } from "../server/engine.ts";
-import type { AgentEvent, Message, Session } from "../server/types.ts";
+import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
+import type { AgentEvent, Message, Session, ToolCall } from "../server/types.ts";
 
 interface SessionRow extends Session {
   activity: SessionActivity;
@@ -18,6 +18,7 @@ const sessionList = $("session-list");
 const accountsPanel = $("accounts");
 const transcript = $("transcript");
 const banner = $("banner");
+const approvalsEl = $("approvals");
 const titleEl = $("session-title");
 const cwdEl = $("session-cwd");
 const statusEl = $("session-status");
@@ -36,6 +37,7 @@ let current: Session | null = null;
 let running = false;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
+let approvals: ApprovalRequest[] = [];
 const toolRows = new Map<string, HTMLElement>();
 
 async function api<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
@@ -117,6 +119,7 @@ const ACTIVITY_LABEL: Record<SessionActivity, string> = {
   working: "Working",
   idle: "",
   waiting_for_model_choice: "Needs a model choice",
+  waiting_for_approval: "Needs your approval",
 };
 
 /** Sessions in sidebar order: each user-started session followed by its sub-sessions, nested by depth. */
@@ -167,7 +170,8 @@ function renderHeader(): void {
     ? [shortPath(current.cwd), current.branch, parent ? `sub-session of "${parent.title}"` : null].filter(Boolean).join(" · ")
     : "";
   statusEl.className = running ? "running" : "";
-  statusEl.textContent = current ? (running ? `${accountLabel(current.accountId)} is working` : accountLabel(current.accountId)) : "";
+  const doing = approvals.length > 0 ? "is waiting for your approval" : "is working";
+  statusEl.textContent = current ? (running ? `${accountLabel(current.accountId)} ${doing}` : accountLabel(current.accountId)) : "";
   const idle = Boolean(current) && !running;
   promptEl.disabled = !current;
   sendButton.disabled = !idle;
@@ -212,6 +216,53 @@ function messageNode(message: Message): HTMLElement {
   return node;
 }
 
+function toolNode(name: string, summary: string): HTMLDetailsElement {
+  const node = el("details", "tool");
+  const head = el("summary");
+  head.append(el("b", undefined, name), ` ${summary}`);
+  node.append(head, el("pre"));
+  return node;
+}
+
+function setToolResult(node: HTMLElement, ok: boolean | null, result: string | null): void {
+  if (ok === false) node.classList.add("failed");
+  node.querySelector("pre")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
+}
+
+function renderApprovals(): void {
+  approvalsEl.hidden = approvals.length === 0;
+  approvalsEl.replaceChildren(
+    ...approvals.map((request) => {
+      const card = el("div", "approval");
+      const question = el("p");
+      question.append(`${accountLabel(current?.accountId ?? null)} wants to use `, el("b", undefined, request.tool));
+      const detail = el("pre", undefined, request.detail);
+      const choices = el("div", "choices");
+      const choice = (label: string, decision: ApprovalDecision, className?: string) => {
+        const button = el("button", className, label);
+        button.type = "button";
+        button.addEventListener("click", () => void answerApproval(request.id, decision));
+        choices.append(button);
+      };
+      choice("Allow", "allow", "primary");
+      if (request.canAlwaysAllow) choice(`Always allow ${request.tool} here`, "allow_always");
+      choice("Deny", "deny");
+      card.append(question, detail, choices);
+      return card;
+    }),
+  );
+  renderHeader();
+}
+
+async function answerApproval(id: string, decision: ApprovalDecision): Promise<void> {
+  if (!current) return;
+  try {
+    await api(`/api/sessions/${current.id}/approvals/${id}`, "POST", { decision });
+  } catch (error) {
+    transcript.append(el("div", "msg system", String(error instanceof Error ? error.message : error)));
+  }
+}
+
 function scrollToEnd(): void {
   transcript.scrollTop = transcript.scrollHeight;
 }
@@ -225,14 +276,12 @@ function onAgentEvent(event: AgentEvent): void {
     liveText.append(renderRichText(event.text));
   } else if (event.type === "tool") {
     liveText = null;
-    const row = el("div", "tool");
-    row.append(el("b", undefined, event.name), ` ${event.summary}`);
+    const row = toolNode(event.name, event.summary);
     toolRows.set(event.id, row);
     transcript.append(row);
   } else if (event.type === "tool_result") {
-    if (!event.ok) toolRows.get(event.id)?.classList.add("failed");
     const row = toolRows.get(event.id);
-    if (row && event.summary) row.title = event.summary;
+    if (row) setToolResult(row, event.ok, event.summary);
   } else if (event.type === "notice") {
     transcript.append(el("div", "msg system", event.text));
   }
@@ -260,6 +309,12 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
     renderAccounts();
+  } else if (event.kind === "approval") {
+    approvals = [...approvals.filter((request) => request.id !== event.request.id), event.request];
+    renderApprovals();
+  } else if (event.kind === "approval_resolved") {
+    approvals = approvals.filter((request) => request.id !== event.id);
+    renderApprovals();
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
   }
@@ -291,19 +346,34 @@ async function switchAccount(account: Pick<AccountStatus, "id" | "vendor">, pick
 
 async function openSession(id: string): Promise<void> {
   source?.close();
-  const data = await api<{ session: Session; messages: Message[]; running: boolean }>(`/api/sessions/${id}`);
+  const data = await api<{ session: Session; messages: Message[]; toolCalls: ToolCall[]; approvals: ApprovalRequest[]; running: boolean }>(
+    `/api/sessions/${id}`,
+  );
   current = data.session;
   running = data.running;
   liveText = null;
   toolRows.clear();
   banner.hidden = true;
-  transcript.replaceChildren(
-    ...data.messages.map((message) => {
-      const node = messageNode(message);
-      node.dataset.seq = String(message.seq);
-      return node;
-    }),
-  );
+  approvals = data.approvals;
+  const nodes: HTMLElement[] = [];
+  const calls = [...data.toolCalls];
+  const addCallsUpTo = (seq: number) => {
+    while (calls.length > 0 && calls[0]!.afterSeq <= seq) {
+      const call = calls.shift()!;
+      const node = toolNode(call.name, call.summary);
+      setToolResult(node, call.ok, call.result);
+      nodes.push(node);
+    }
+  };
+  for (const message of data.messages) {
+    addCallsUpTo(message.seq - 1);
+    const node = messageNode(message);
+    node.dataset.seq = String(message.seq);
+    nodes.push(node);
+  }
+  addCallsUpTo(Number.POSITIVE_INFINITY);
+  transcript.replaceChildren(...nodes);
+  renderApprovals();
   source = new EventSource(`/api/sessions/${id}/events`);
   source.onmessage = (message) => onUiEvent(JSON.parse(message.data) as UiEvent);
   renderHeader();

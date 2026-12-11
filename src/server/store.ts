@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Access, Message, MessageRole, Session, Vendor, VendorCursor } from "./types.ts";
+import type { Access, Message, MessageRole, Session, ToolCall, Vendor, VendorCursor } from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -23,6 +23,11 @@ export class Store {
         session_id TEXT NOT NULL, vendor TEXT NOT NULL, native_session_id TEXT, seen_seq INTEGER NOT NULL,
         PRIMARY KEY (session_id, vendor)
       );
+      CREATE TABLE IF NOT EXISTS tool_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, after_seq INTEGER NOT NULL,
+        name TEXT NOT NULL, summary TEXT NOT NULL, result TEXT, ok INTEGER, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS tool_calls_by_session ON tool_calls (session_id, id);
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -91,8 +96,7 @@ export class Store {
   }
 
   appendMessage(sessionId: string, input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string }): Message {
-    const last = this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number };
-    const message: Message = { seq: last.seq + 1, ...input, createdAt: Date.now() };
+    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...input, createdAt: Date.now() };
     this.db
       .query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(sessionId, message.seq, message.role, message.vendor, message.accountId, message.text, message.createdAt);
@@ -108,6 +112,30 @@ export class Store {
       vendor: row.vendor,
       accountId: row.account_id,
       text: row.text,
+      createdAt: row.created_at,
+    }));
+  }
+
+  lastSeq(sessionId: string): number {
+    return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
+  }
+
+  appendToolCall(sessionId: string, input: Pick<ToolCall, "name" | "summary" | "result" | "ok">): void {
+    const ok = input.ok === null ? null : Number(input.ok);
+    this.db
+      .query("INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(sessionId, this.lastSeq(sessionId), input.name, input.summary, input.result, ok, Date.now());
+  }
+
+  listToolCalls(sessionId: string): ToolCall[] {
+    const rows = this.db.query("SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id").all(sessionId) as Record<string, any>[];
+    return rows.map((row) => ({
+      id: row.id,
+      afterSeq: row.after_seq,
+      name: row.name,
+      summary: row.summary,
+      result: row.result,
+      ok: row.ok === null ? null : Boolean(row.ok),
       createdAt: row.created_at,
     }));
   }
