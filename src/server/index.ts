@@ -1,0 +1,197 @@
+import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import index from "../web/index.html";
+import { loadConfig, switchboardHome } from "./config.ts";
+import { claudeDriver } from "./drivers/claude.ts";
+import { codexDriver } from "./drivers/codex.ts";
+import { Engine, type UiEvent } from "./engine.ts";
+import { checkpointWorkingFolder } from "./git.ts";
+import { Store } from "./store.ts";
+import { ACCESS_LEVELS, VENDORS, type Access, type Vendor } from "./types.ts";
+
+const config = loadConfig();
+const store = new Store(join(switchboardHome(), "switchboard.sqlite"));
+const drivers = { claude: claudeDriver, codex: codexDriver };
+const engine = new Engine(store, config, drivers, checkpointWorkingFolder);
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, { status });
+}
+
+/** Rejects writes that did not come from this app's own page, so another site open in the browser cannot drive an agent. */
+function guardWrite(request: Request): void {
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).host !== new URL(request.url).host) throw new HttpError(403, "Cross-site request refused.");
+  if (!request.headers.get("content-type")?.includes("application/json")) throw new HttpError(415, "Send JSON.");
+}
+
+async function body(request: Request): Promise<Record<string, unknown>> {
+  guardWrite(request);
+  const parsed = await request.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object") throw new HttpError(400, "Body must be a JSON object.");
+  return parsed as Record<string, unknown>;
+}
+
+function asVendor(value: unknown): Vendor {
+  if (typeof value === "string" && (VENDORS as readonly string[]).includes(value)) return value as Vendor;
+  throw new HttpError(400, "Unknown vendor.");
+}
+
+function asAccess(value: unknown): Access {
+  if (typeof value === "string" && (ACCESS_LEVELS as readonly string[]).includes(value)) return value as Access;
+  throw new HttpError(400, "Unknown access level.");
+}
+
+function expandHome(path: string): string {
+  return path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
+}
+
+function handle(handler: (request: Bun.BunRequest<any>) => Promise<Response> | Response) {
+  return async (request: Bun.BunRequest<any>) => {
+    try {
+      return await handler(request);
+    } catch (error) {
+      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      return json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  };
+}
+
+function background(sessionId: string, work: Promise<void>): void {
+  work.catch((error) => console.error(`[${sessionId}]`, error));
+}
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: Number(process.env.PORT ?? config.port),
+  idleTimeout: 0,
+  development: process.env.NODE_ENV !== "production",
+  routes: {
+    "/": index,
+
+    "/api/state": {
+      GET: handle(() =>
+        json({
+          accounts: engine.accounts(),
+          vendors: Object.keys(drivers),
+          sessions: store.listSessions().map((session) => ({ ...session, running: engine.isRunning(session.id) })),
+          home: homedir(),
+        }),
+      ),
+    },
+
+    "/api/sessions": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const cwd = expandHome(String(input.cwd ?? "").trim());
+        if (!cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, `Not a folder: ${cwd || "(empty)"}`);
+        const vendor = input.vendor ? asVendor(input.vendor) : config.accounts[0]!.vendor;
+        const account = config.accounts.find((candidate) => (input.accountId ? candidate.id === input.accountId : candidate.vendor === vendor));
+        if (!account || account.vendor !== vendor) throw new HttpError(400, `No ${vendor} account configured.`);
+        return json(
+          store.createSession({
+            title: "New session",
+            cwd,
+            vendor,
+            accountId: account.id,
+            model: typeof input.model === "string" && input.model ? input.model : null,
+            access: input.access ? asAccess(input.access) : "edit",
+          }),
+          201,
+        );
+      }),
+    },
+
+    "/api/sessions/:id": {
+      GET: handle((request) => {
+        const session = store.getSession(request.params.id);
+        if (!session) throw new HttpError(404, "No such session.");
+        return json({ session, messages: store.listMessages(session.id), running: engine.isRunning(session.id) });
+      }),
+      PATCH: handle(async (request) => {
+        const input = await body(request);
+        const patch: { access?: Access; model?: string | null; title?: string } = {};
+        if (input.access !== undefined) patch.access = asAccess(input.access);
+        if (input.model !== undefined) patch.model = typeof input.model === "string" && input.model ? input.model : null;
+        if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim();
+        return json(store.updateSession(request.params.id, patch));
+      }),
+    },
+
+    "/api/sessions/:id/messages": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const text = String(input.text ?? "").trim();
+        if (!text) throw new HttpError(400, "Empty message.");
+        if (engine.isRunning(request.params.id)) throw new HttpError(409, "This session is already running a turn.");
+        store.requireSession(request.params.id);
+        background(request.params.id, engine.send(request.params.id, text));
+        return json({ ok: true }, 202);
+      }),
+    },
+
+    "/api/sessions/:id/switch": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const session = await engine.switchTo(
+          request.params.id,
+          asVendor(input.vendor),
+          typeof input.accountId === "string" ? input.accountId : undefined,
+        );
+        if (input.pickUp === true) background(session.id, engine.pickUp(session.id));
+        return json(session);
+      }),
+    },
+
+    "/api/sessions/:id/stop": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        engine.stop(request.params.id);
+        return json({ ok: true });
+      }),
+    },
+
+    "/api/sessions/:id/events": {
+      GET: handle((request) => {
+        const sessionId = request.params.id;
+        store.requireSession(sessionId);
+        let unsubscribe = () => {};
+        let heartbeat: ReturnType<typeof setInterval> | undefined;
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const write = (chunk: string) => {
+              try {
+                controller.enqueue(encoder.encode(chunk));
+              } catch {
+                unsubscribe();
+              }
+            };
+            unsubscribe = engine.subscribe(sessionId, (event: UiEvent) => write(`data: ${JSON.stringify(event)}\n\n`));
+            heartbeat = setInterval(() => write(": keep-alive\n\n"), 20_000);
+            write(": connected\n\n");
+          },
+          cancel() {
+            unsubscribe();
+            clearInterval(heartbeat);
+          },
+        });
+        return new Response(stream, {
+          headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+        });
+      }),
+    },
+  },
+});
+
+console.log(`Switchboard is running at ${server.url}`);

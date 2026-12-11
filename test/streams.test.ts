@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { ClaudeStream } from "../src/server/drivers/claude.ts";
+import { CodexStream } from "../src/server/drivers/codex.ts";
+import { nextSameVendorAccount, withCatchUp } from "../src/server/handoff.ts";
+import type { Account, AgentEvent, Message } from "../src/server/types.ts";
+
+const cleanExit = { exitCode: 0, stderrTail: "", aborted: false };
+
+function rateLimit(status: string): string {
+  return JSON.stringify({
+    type: "rate_limit_event",
+    rate_limit_info: { status, resetsAt: 1797123600, rateLimitType: "seven_day", utilization: 0.96 },
+  });
+}
+
+test("Claude: a usage warning is reported but the turn still succeeds", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  stream.push(JSON.stringify({ type: "system", subtype: "init", session_id: "abc" }));
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "pong" }] } }));
+  stream.push(rateLimit("allowed_warning"));
+  stream.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "pong" }));
+
+  expect(stream.outcome(cleanExit)).toEqual({ status: "ok" });
+  expect(stream.nativeSessionId).toBe("abc");
+  expect(stream.text).toBe("pong");
+  expect(events).toContainEqual({ type: "usage", window: "seven_day", utilization: 0.96, resetsAt: 1797123600, status: "allowed_warning" });
+});
+
+test("Claude: a rejected rate limit ends the turn as out of usage with its reset time", () => {
+  const stream = new ClaudeStream(() => {});
+  stream.push(rateLimit("rejected"));
+  stream.push(JSON.stringify({ type: "result", is_error: true, result: "You've hit your weekly limit" }));
+
+  expect(stream.outcome({ ...cleanExit, exitCode: 1 })).toEqual({ status: "limit", resetsAt: 1797123600, detail: "seven_day limit reached" });
+});
+
+test("Claude: a logged-out account is told apart from a failure", () => {
+  const stream = new ClaudeStream(() => {});
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Not logged in · Please run /login" }] } }));
+  stream.push(JSON.stringify({ type: "result", is_error: true, result: "Not logged in · Please run /login" }));
+
+  expect(stream.outcome(cleanExit).status).toBe("logged_out");
+  expect(stream.text).toBe("");
+});
+
+test("Codex: messages, commands and the thread id are read from the event stream", () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+  stream.push(JSON.stringify({ type: "thread.started", thread_id: "t1" }));
+  stream.push(JSON.stringify({ type: "item.started", item: { id: "i1", type: "command_execution", command: "echo hi", status: "in_progress" } }));
+  stream.push(JSON.stringify({ type: "item.completed", item: { id: "i1", type: "command_execution", command: "echo hi", aggregated_output: "hi\n", exit_code: 0, status: "completed" } }));
+  stream.push(JSON.stringify({ type: "item.completed", item: { id: "i2", type: "agent_message", text: "done" } }));
+
+  expect(stream.outcome(cleanExit)).toEqual({ status: "ok" });
+  expect(stream.nativeSessionId).toBe("t1");
+  expect(stream.text).toBe("done");
+  expect(events.map((event) => event.type)).toEqual(["tool", "tool_result", "text"]);
+});
+
+test("Codex: a failed turn that mentions the usage limit counts as out of usage", () => {
+  const stream = new CodexStream(() => {});
+  stream.push(JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again later." } }));
+
+  expect(stream.outcome({ ...cleanExit, exitCode: 1 }).status).toBe("limit");
+});
+
+function message(seq: number, role: Message["role"], text: string): Message {
+  return { seq, role, vendor: role === "assistant" ? "claude" : null, accountId: null, text, createdAt: 0 };
+}
+
+test("catch-up keeps the original ask and the newest messages when the history is too long", () => {
+  const long = "x".repeat(3900);
+  const history = [message(1, "user", "ORIGINAL ASK"), ...Array.from({ length: 12 }, (_, index) => message(index + 2, "assistant", `${index}:${long}`))];
+
+  const prompt = withCatchUp("now do this", history);
+
+  expect(prompt).toContain("User: ORIGINAL ASK");
+  expect(prompt).toContain("11:x");
+  expect(prompt).not.toContain("Assistant (claude): 0:x");
+  expect(prompt).toMatch(/\[\d+ earlier messages left out\]/);
+  expect(prompt.endsWith("now do this")).toBe(true);
+});
+
+test("catch-up leaves the prompt alone when nothing was missed", () => {
+  expect(withCatchUp("hello", [message(1, "system", "Switched.")])).toBe("hello");
+});
+
+test("the next account is chosen within the same vendor only", () => {
+  const accounts: Account[] = [
+    { id: "claude-a", vendor: "claude", label: "A" },
+    { id: "codex-a", vendor: "codex", label: "C" },
+    { id: "claude-b", vendor: "claude", label: "B" },
+  ];
+
+  expect(nextSameVendorAccount(accounts, "claude", "claude-a", () => false)?.id).toBe("claude-b");
+  expect(nextSameVendorAccount(accounts, "claude", "claude-a", (id) => id === "claude-b")).toBeNull();
+  expect(nextSameVendorAccount(accounts, "codex", "codex-a", () => false)).toBeNull();
+});

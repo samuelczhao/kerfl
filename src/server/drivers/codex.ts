@@ -1,0 +1,109 @@
+import { childEnv, runLines, truncate } from "../spawn.ts";
+import type { Access, AgentEvent, Driver, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+
+const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
+const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
+
+const SANDBOX_ARGS: Record<Access, string[]> = {
+  read: ["-s", "read-only"],
+  edit: ["-s", "workspace-write"],
+  full: ["--dangerously-bypass-approvals-and-sandbox"],
+};
+
+/** Folds `codex exec --json` lines into vendor-neutral events and a final outcome. */
+export class CodexStream {
+  nativeSessionId: string | null = null;
+  text = "";
+  private failure: string | null = null;
+
+  constructor(private readonly onEvent: (event: AgentEvent) => void) {}
+
+  push(line: string): void {
+    let event: Record<string, any>;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (event.type === "thread.started" && typeof event.thread_id === "string") {
+      this.nativeSessionId = event.thread_id;
+    } else if (event.type === "item.started" || event.type === "item.completed") {
+      this.item(event.item ?? {}, event.type === "item.completed");
+    } else if (event.type === "turn.failed") {
+      this.failure = String(event.error?.message ?? "turn failed");
+    } else if (event.type === "error") {
+      this.failure = String(event.message ?? "error");
+    }
+  }
+
+  private item(item: Record<string, any>, completed: boolean): void {
+    if (item.type === "agent_message") {
+      if (!completed || !item.text) return;
+      this.text += (this.text ? "\n\n" : "") + item.text;
+      this.onEvent({ type: "text", text: item.text });
+      return;
+    }
+    if (item.type === "reasoning") return;
+    const id = String(item.id ?? "");
+    if (!completed) {
+      this.onEvent({ type: "tool", id, name: toolName(item), summary: toolSummary(item) });
+      return;
+    }
+    if (item.type !== "command_execution") {
+      this.onEvent({ type: "tool", id, name: toolName(item), summary: toolSummary(item) });
+    }
+    const failed = item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
+    this.onEvent({ type: "tool_result", id, ok: !failed, summary: truncate(String(item.aggregated_output ?? item.status ?? ""), 400) });
+  }
+
+  outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
+    if (exit.aborted) return { status: "stopped" };
+    if (!this.failure && exit.exitCode === 0) return { status: "ok" };
+    const detail = this.failure ?? exit.stderrTail ?? `codex exited ${exit.exitCode}`;
+    if (LIMIT_TEXT.test(detail)) return { status: "limit", resetsAt: null, detail: truncate(detail, 300) };
+    if (LOGGED_OUT_TEXT.test(detail)) return { status: "logged_out", detail: truncate(detail, 300) };
+    return { status: "error", detail: truncate(detail, 600) };
+  }
+}
+
+function toolName(item: Record<string, any>): string {
+  if (item.type === "command_execution") return "Shell";
+  if (item.type === "file_change") return "Edit";
+  if (item.type === "mcp_tool_call") return `${item.server ?? "mcp"}.${item.tool ?? "tool"}`;
+  return String(item.type ?? "tool");
+}
+
+function toolSummary(item: Record<string, any>): string {
+  if (item.type === "command_execution") return truncate(String(item.command ?? ""), 240);
+  if (item.type === "file_change" && Array.isArray(item.changes)) {
+    return truncate(item.changes.map((change: any) => `${change.kind ?? "edit"} ${change.path ?? ""}`).join(", "), 240);
+  }
+  if (item.type === "web_search") return truncate(String(item.query ?? ""), 240);
+  return "";
+}
+
+export const codexDriver: Driver = {
+  vendor: "codex",
+  async runTurn(request: TurnRequest): Promise<TurnResult> {
+    const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.access]];
+    if (request.model) cmd.push("-m", request.model);
+    if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
+    cmd.push("-");
+
+    const extra = request.account.configDir ? { CODEX_HOME: request.account.configDir } : undefined;
+    const stream = new CodexStream(request.onEvent);
+    const exit = await runLines({
+      cmd,
+      cwd: request.cwd,
+      env: childEnv(request.account, extra),
+      stdin: request.prompt,
+      signal: request.signal,
+      onLine: (line) => stream.push(line),
+    });
+    return {
+      outcome: stream.outcome(exit),
+      nativeSessionId: stream.nativeSessionId ?? request.nativeSessionId,
+      text: stream.text,
+    };
+  },
+};

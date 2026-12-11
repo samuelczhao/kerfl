@@ -1,0 +1,112 @@
+:root {
+  color-scheme: light dark;
+  --bg: #faf9f5;
+  --panel: #f0eee6;
+  --line: #dedbd0;
+  --text: #1f1e1d;
+  --muted: #6b6a65;
+  --accent: #c96442;
+  --accent-text: #ffffff;
+  --user: #ebe8dc;
+  --code: #f0eee6;
+  --ok: #4d8a57;
+  --warn: #b7791f;
+  --bad: #b3413a;
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #262624;
+    --panel: #1f1e1d;
+    --line: #3a3936;
+    --text: #f0eee6;
+    --muted: #a3a199;
+    --accent: #d97757;
+    --accent-text: #1f1e1d;
+    --user: #33322f;
+    --code: #1a1918;
+    --ok: #7fb98a;
+    --warn: #dcae5c;
+    --bad: #e0776f;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--text); }
+button, select, input, textarea { font: inherit; color: inherit; }
+
+#app { display: grid; grid-template-columns: 270px 1fr; height: 100vh; }
+
+#sidebar { display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--line); min-height: 0; }
+#sidebar header { display: flex; align-items: center; justify-content: space-between; padding: 14px; gap: 8px; }
+.brand { font-weight: 600; letter-spacing: 0.01em; }
+
+#session-list { flex: 1; overflow-y: auto; padding: 0 8px; }
+.session-item { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.session-item:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.session-item[aria-current="true"] { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.session-item .title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-item .meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.empty { color: var(--muted); padding: 10px; }
+
+#accounts { border-top: 1px solid var(--line); padding: 12px 14px; display: grid; gap: 10px; }
+.account { display: grid; gap: 4px; }
+.account-row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.account-state { color: var(--muted); font-size: 12px; }
+.account-state.limited { color: var(--warn); }
+.account-state.logged_out { color: var(--bad); }
+.meter { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--ok); }
+.meter > span.high { background: var(--warn); }
+.meter > span.full { background: var(--bad); }
+
+#main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#session-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 24px; border-bottom: 1px solid var(--line); }
+#session-title { font-size: 15px; font-weight: 600; margin: 0; }
+#session-cwd { margin: 2px 0 0; color: var(--muted); font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
+#session-status { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#session-status.running::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 6px; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+
+#transcript { flex: 1; overflow-y: auto; padding: 24px; }
+#transcript > * { max-width: 780px; margin-left: auto; margin-right: auto; }
+.msg { margin-bottom: 18px; line-height: 1.55; overflow-wrap: anywhere; }
+.msg.user { background: var(--user); border-radius: 12px; padding: 10px 14px; white-space: pre-wrap; }
+.msg.assistant .who { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.msg.system { color: var(--muted); font-size: 13px; text-align: center; border-top: 1px solid var(--line); padding-top: 10px; }
+.msg p { margin: 0 0 10px; white-space: pre-wrap; }
+.msg pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; font-size: 12.5px; }
+.msg code { font-family: ui-monospace, Menlo, monospace; font-size: 0.92em; background: var(--code); border-radius: 4px; padding: 1px 4px; }
+.msg pre code { background: none; padding: 0; }
+.tool { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--muted); border-left: 2px solid var(--line); padding: 2px 10px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool.failed { border-left-color: var(--bad); }
+.tool b { color: var(--text); font-weight: 600; }
+
+#banner { margin: 0 24px 12px; padding: 12px 14px; border: 1px solid var(--warn); border-radius: 10px; background: color-mix(in srgb, var(--warn) 10%, transparent); }
+#banner p { margin: 0 0 10px; }
+#banner .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+
+#composer { border-top: 1px solid var(--line); padding: 12px 24px 16px; }
+#composer > * { max-width: 780px; margin-left: auto; margin-right: auto; }
+#prompt { display: block; width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--bg); outline: none; }
+#prompt:focus { border-color: var(--accent); }
+.composer-row { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.composer-row label { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.spacer { flex: 1; }
+
+select, input[type="text"] { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
+button { border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); padding: 20px; width: min(440px, 90vw); }
+dialog::backdrop { background: rgb(0 0 0 / 0.35); }
+dialog h2 { margin: 0 0 14px; font-size: 16px; }
+dialog label { display: grid; gap: 6px; margin-bottom: 12px; color: var(--muted); font-size: 12px; }
+dialog input, dialog select { font-size: 14px; color: var(--text); }
+.dialog-row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.error { color: var(--bad); margin: 0 0 10px; }

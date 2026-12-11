@@ -1,0 +1,60 @@
+import { truncate } from "./spawn.ts";
+import type { Account, Message, Vendor } from "./types.ts";
+
+const PER_MESSAGE_CHARS = 4000;
+const TOTAL_CHARS = 24000;
+
+/**
+ * The text a harness is given so it can pick up a conversation it has not seen all of: every shared
+ * message since it last took part, oldest first. When the budget is exceeded the first message (the
+ * original ask) and the most recent ones are kept. Returns the prompt unchanged when nothing is unseen.
+ */
+export function withCatchUp(prompt: string, unseen: Message[]): string {
+  const relevant = unseen.filter((message) => message.role !== "system");
+  if (relevant.length === 0) return prompt;
+
+  const lines = relevant.map((message) => `${speaker(message)}: ${truncate(message.text.trim(), PER_MESSAGE_CHARS)}`);
+  const kept: string[] = [];
+  let used = lines[0]!.length;
+  for (let index = lines.length - 1; index >= 1; index--) {
+    if (used + lines[index]!.length > TOTAL_CHARS) break;
+    used += lines[index]!.length;
+    kept.unshift(lines[index]!);
+  }
+  const omitted = lines.length - 1 - kept.length;
+  const body = [lines[0]!, ...(omitted > 0 ? [`[${omitted} earlier messages left out]`] : []), ...kept].join("\n\n");
+
+  return [
+    "[Handoff from Switchboard]",
+    "This conversation has been running in other coding agents in this same working folder.",
+    "Below is what was said while you were not part of it. The files on disk are current: read them",
+    "instead of trusting this summary for code details.",
+    "",
+    body,
+    "",
+    "[End of handoff. The user's message follows.]",
+    "",
+    prompt,
+  ].join("\n");
+}
+
+function speaker(message: Message): string {
+  if (message.role === "user") return "User";
+  return message.vendor ? `Assistant (${message.vendor})` : "Assistant";
+}
+
+/** The next account of the same vendor after `currentId`, in configured order, skipping unavailable ones. */
+export function nextSameVendorAccount(
+  accounts: Account[],
+  vendor: Vendor,
+  currentId: string,
+  isUnavailable: (accountId: string) => boolean,
+): Account | null {
+  const pool = accounts.filter((account) => account.vendor === vendor);
+  const start = pool.findIndex((account) => account.id === currentId);
+  for (let offset = 1; offset < pool.length; offset++) {
+    const candidate = pool[(start + offset) % pool.length]!;
+    if (!isUnavailable(candidate.id)) return candidate;
+  }
+  return null;
+}

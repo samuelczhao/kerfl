@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Switchboard</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <header>
+          <span class="brand">Switchboard</span>
+          <button id="new-session" class="primary" type="button">New session</button>
+        </header>
+        <nav id="session-list" aria-label="Sessions"></nav>
+        <section id="accounts" aria-label="Accounts"></section>
+      </aside>
+
+      <main id="main">
+        <header id="session-header">
+          <div>
+            <h1 id="session-title">No session open</h1>
+            <p id="session-cwd"></p>
+          </div>
+          <div id="session-status"></div>
+        </header>
+
+        <div id="transcript" aria-live="polite"></div>
+        <div id="banner" hidden></div>
+
+        <form id="composer">
+          <textarea id="prompt" rows="3" placeholder="Ask for something…" disabled></textarea>
+          <div class="composer-row">
+            <label>Model <select id="account-select" disabled></select></label>
+            <label>
+              Access
+              <select id="access-select" disabled>
+                <option value="read">Read only</option>
+                <option value="edit">Edit files</option>
+                <option value="full">Full access</option>
+              </select>
+            </label>
+            <span class="spacer"></span>
+            <button id="stop" type="button" hidden>Stop</button>
+            <button id="send" class="primary" type="submit" disabled>Send</button>
+          </div>
+        </form>
+      </main>
+    </div>
+
+    <dialog id="new-dialog">
+      <form method="dialog" id="new-form">
+        <h2>New session</h2>
+        <label>Working folder <input id="new-cwd" type="text" placeholder="~/code/my-project" required /></label>
+        <label>Start with <select id="new-account"></select></label>
+        <p id="new-error" class="error" hidden></p>
+        <div class="dialog-row">
+          <button type="button" id="new-cancel">Cancel</button>
+          <button type="submit" class="primary">Create</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./app.ts"></script>
+  </body>
+</html>

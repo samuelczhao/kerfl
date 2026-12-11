@@ -1,0 +1,81 @@
+export const VENDORS = ["claude", "codex", "gemini", "open"] as const;
+export type Vendor = (typeof VENDORS)[number];
+
+export const ACCESS_LEVELS = ["read", "edit", "full"] as const;
+export type Access = (typeof ACCESS_LEVELS)[number];
+
+/** One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key. */
+export interface Account {
+  id: string;
+  vendor: Vendor;
+  label: string;
+  configDir?: string;
+  env?: Record<string, string>;
+}
+
+export type AgentEvent =
+  | { type: "text"; text: string }
+  | { type: "tool"; id: string; name: string; summary: string }
+  | { type: "tool_result"; id: string; ok: boolean; summary: string }
+  | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
+  | { type: "notice"; text: string };
+
+export type TurnOutcome =
+  | { status: "ok" }
+  | { status: "limit"; resetsAt: number | null; detail: string }
+  | { status: "logged_out"; detail: string }
+  | { status: "error"; detail: string }
+  | { status: "stopped" };
+
+export interface TurnRequest {
+  prompt: string;
+  cwd: string;
+  account: Account;
+  nativeSessionId: string | null;
+  model: string | null;
+  access: Access;
+  signal: AbortSignal;
+  onEvent(event: AgentEvent): void;
+}
+
+export interface TurnResult {
+  outcome: TurnOutcome;
+  nativeSessionId: string | null;
+  text: string;
+}
+
+/** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */
+export interface Driver {
+  vendor: Vendor;
+  runTurn(request: TurnRequest): Promise<TurnResult>;
+}
+
+export const MESSAGE_ROLES = ["user", "assistant", "system"] as const;
+export type MessageRole = (typeof MESSAGE_ROLES)[number];
+
+export interface Message {
+  seq: number;
+  role: MessageRole;
+  vendor: Vendor | null;
+  accountId: string | null;
+  text: string;
+  createdAt: number;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  cwd: string;
+  vendor: Vendor;
+  accountId: string;
+  model: string | null;
+  access: Access;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Where one vendor's own harness stands in a session: its native conversation id and the last shared message it has seen. */
+export interface VendorCursor {
+  nativeSessionId: string | null;
+  seenSeq: number;
+}

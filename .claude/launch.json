@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "switchboard",
+      "runtimeExecutable": "bun",
+      "runtimeArgs": ["src/server/index.ts"],
+      "port": 4455
+    }
+  ]
+}

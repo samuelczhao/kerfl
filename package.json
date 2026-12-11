@@ -1,0 +1,10 @@
+{
+  "name": "switchboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot src/server/index.ts",
+    "start": "bun src/server/index.ts",
+    "test": "bun test"
+  }
+}
