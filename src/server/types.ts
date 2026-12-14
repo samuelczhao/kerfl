@@ -45,6 +45,13 @@ export type TurnOutcome =
   | { status: "error"; detail: string }
   | { status: "stopped" };
 
+/** How much of one plan limit an account has used: `utilization` is 0 to 1, `resetsAt` is epoch seconds. */
+export interface UsageReading {
+  window: string;
+  utilization: number | null;
+  resetsAt: number | null;
+}
+
 /** Why an account can no longer serve a session: out of usage until `resetsAt` (epoch seconds), or logged out. */
 export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_out" }>;
 
@@ -106,6 +113,11 @@ export interface Driver {
   terminalCommand?(request: TerminalRequest): TerminalCommand;
   /** What was said in a native conversation after `sinceMs`, oldest first; null when the conversation does not exist. */
   turnsSince?(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null>;
+  /**
+   * Asks the vendor how much of the account's plan is used, by running one small request on it. `usage` is
+   * null when the vendor reported none.
+   */
+  checkUsage?(account: Account, signal: AbortSignal): Promise<{ outcome: TurnOutcome; usage: UsageReading | null }>;
   /** Whether a native conversation recorded, after `sinceMs`, that its account ran out of usage or was logged out. */
   accountTrouble?(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null>;
 }

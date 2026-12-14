@@ -187,6 +187,13 @@ const server = Bun.serve({
   routes: {
     "/": index,
 
+    "/api/usage": {
+      POST: handle(async () => {
+        await engine.checkUsage();
+        return json({ accounts: engine.accounts() });
+      }),
+    },
+
     "/api/state": {
       GET: handle(() => {
         void engine.refreshIdentities(60_000);

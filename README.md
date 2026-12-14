@@ -22,6 +22,14 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
 - Any other `/command` is sent to the agent as it is.
 
+## Usage
+
+The Accounts panel shows each account's latest usage reading: how much of the plan limit is used, when it
+resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
+takes a fresh one on every logged-in Claude account at once; each costs one small Haiku request on that
+account, so KerfL never does it on its own. Claude Code reports the limit that is closest to running out
+(weekly in practice), not every limit. Codex has no reading yet.
+
 ## Terminal
 
 Each session can also be opened in its vendor's own interactive app (`claude`, `codex`), which has every

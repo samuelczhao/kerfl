@@ -347,3 +347,35 @@ test("swapping the program in a terminal keeps its viewers, who see a notice and
   expect(exits).toBe(1);
   expect(await terminals.swapOut("swap", "again")).toBeNull();
 });
+
+test("checking usage takes a reading on each logged-in account and clears a limit that has lifted", async () => {
+  const store = new Store(":memory:");
+  const asked: string[] = [];
+  const claude: Driver = {
+    vendor: "claude",
+    runTurn: async () => ({ outcome: { status: "ok" }, nativeSessionId: null, text: "" }),
+    async checkUsage(account) {
+      asked.push(account.id);
+      if (account.id === "claude-b") return { outcome: { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + 600, detail: "limit" }, usage: null };
+      return { outcome: { status: "ok" }, usage: { window: "seven_day", utilization: 0.4, resetsAt: 1797728400 } };
+    },
+  };
+  const accounts: Account[] = [...twoClaudes, { id: "claude-c", vendor: "claude", configDir: "/tmp/claude-c" }, { id: "codex-a", vendor: "codex" }];
+  const engine = new Engine(store, { port: 0, accounts }, { claude });
+  const session = store.createSession({ title: "Other", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "ask" });
+  await engine.leaveAccount(session.id, { status: "limit", resetsAt: null, detail: "limit" });
+  await engine.leaveAccount(store.createSession({ title: "Gone", cwd: "/tmp", vendor: "claude", accountId: "claude-c", model: null, access: "ask" }).id, { status: "logged_out", detail: "x" });
+
+  let announced = 0;
+  engine.onChange(() => announced++);
+  await Promise.all([engine.checkUsage(), engine.checkUsage()]);
+
+  expect(asked.sort()).toEqual(["claude-a", "claude-b"]);
+  const byId = Object.fromEntries(engine.accounts().map((status) => [status.id, status]));
+  expect(byId["claude-a"]).toMatchObject({ availability: "ok", usage: { window: "seven_day", utilization: 0.4, resetsAt: 1797728400 } });
+  expect(byId["claude-a"]!.usage!.checkedAt).toBeGreaterThan(Date.now() - 5000);
+  expect(byId["claude-b"]).toMatchObject({ availability: "limited", usage: null });
+  expect(byId["claude-c"]).toMatchObject({ availability: "logged_out", usage: null });
+  expect(byId["codex-a"]!.usage).toBeNull();
+  expect(announced).toBeGreaterThan(0);
+});

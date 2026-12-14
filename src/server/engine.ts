@@ -4,7 +4,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -16,6 +16,7 @@ const SIDE_QUESTION =
   "[Side question from the user. Answer it briefly from what you already know in this conversation. Do not use tools, do not change anything, and do not carry on with the task.]";
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_LIMIT_MS = 60 * 60 * 1000;
+const USAGE_CHECK_TIMEOUT_MS = 90 * 1000;
 const MAX_DEPTH = 3;
 const MAX_CHILDREN = 8;
 const REPORT_CHARS = 6000;
@@ -37,7 +38,8 @@ export interface AccountStatus {
   folder: string | null;
   availability: Availability;
   limitedUntil: number | null;
-  usage: { window: string; utilization: number | null; resetsAt: number | null } | null;
+  /** The latest usage reading for the account, and when it was taken. */
+  usage: (UsageReading & { checkedAt: number }) | null;
 }
 
 export const APPROVAL_DECISIONS = ["allow", "allow_always", "deny"] as const;
@@ -142,6 +144,7 @@ export class Engine {
   private readonly identities = new Map<string, AccountIdentity>();
   private identitiesCheckedAt = 0;
   private identityRefresh: Promise<void> | null = null;
+  private usageCheck: Promise<void> | null = null;
 
   constructor(
     private readonly store: Store,
@@ -193,6 +196,31 @@ export class Engine {
         usage: state?.usage ?? null,
       };
     });
+  }
+
+  /**
+   * Takes a fresh usage reading for every logged-in account whose vendor can give one. Each reading costs
+   * one small request on that account, so this runs only when asked. Calls made while a check is running
+   * share it.
+   */
+  checkUsage(): Promise<void> {
+    this.usageCheck ??= Promise.all(
+      this.config.accounts.map(async (account) => {
+        const check = this.drivers[account.vendor]?.checkUsage;
+        const state = this.state(account.id);
+        if (!check || state.loggedOut) return;
+        const { outcome, usage } = await check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS));
+        if (usage) state.usage = { ...usage, checkedAt: Date.now() };
+        if (outcome.status === "logged_out") state.loggedOut = true;
+        if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+        if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
+      }),
+    )
+      .then(() => this.changed())
+      .finally(() => {
+        this.usageCheck = null;
+      });
+    return this.usageCheck;
   }
 
   /**
@@ -676,7 +704,7 @@ export class Engine {
       signal,
       onEvent: (event) => {
         if (event.type === "usage") {
-          this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt };
+          this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
         if (event.type === "tool") openTools.set(event.id, { name: event.name, summary: event.summary });

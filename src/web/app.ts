@@ -588,10 +588,45 @@ function renderUsageBanner(): void {
 
 /* Right panel */
 
-function panelSection(title: string, ...rows: HTMLElement[]): HTMLElement {
+function panelSection(title: string | HTMLElement, ...rows: HTMLElement[]): HTMLElement {
   const section = el("section", "panel-section");
-  section.append(el("h2", undefined, title), ...rows);
+  section.append(typeof title === "string" ? el("h2", undefined, title) : title, ...rows);
   return section;
+}
+
+function ago(ms: number): string {
+  const minutes = Math.round((Date.now() - ms) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  return minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : when(ms);
+}
+
+let checkingUsage = false;
+
+/** Takes a fresh usage reading on every account; each one costs a single small request on that account. */
+async function checkUsage(): Promise<void> {
+  if (checkingUsage) return;
+  checkingUsage = true;
+  renderPanel();
+  try {
+    app.accounts = (await api<{ accounts: AccountStatus[] }>("/api/usage", "POST")).accounts;
+  } catch (error) {
+    note(error instanceof Error ? error.message : String(error));
+  } finally {
+    checkingUsage = false;
+    renderControls();
+  }
+}
+
+function accountsHeading(): HTMLElement {
+  const heading = el("h2", "with-action", "Accounts");
+  const button = el("button", "link", checkingUsage ? "Checking…" : "Check usage") as HTMLButtonElement;
+  button.type = "button";
+  button.disabled = checkingUsage;
+  button.title = "Reads how much of each account's plan is used. Sends one small request per account.";
+  button.addEventListener("click", () => void checkUsage());
+  heading.append(button);
+  return heading;
 }
 
 function panelRow(iconName: string, text: string, tail?: HTMLElement | string): HTMLElement {
@@ -616,6 +651,10 @@ function accountCard(status: AccountStatus): HTMLElement {
     fill.style.width = `${Math.min(100, Math.round(used * 100))}%`;
     meter.append(fill);
     card.append(meter);
+  }
+  if (status.usage) {
+    const resets = status.usage.resetsAt ? `Resets ${when(status.usage.resetsAt * 1000)}` : null;
+    card.append(el("div", "checked", [resets, `checked ${ago(status.usage.checkedAt)}`].filter(Boolean).join(" · ")));
   }
   return card;
 }
@@ -664,7 +703,7 @@ function renderPanel(): void {
       );
     }
   }
-  sections.push(panelSection("Accounts", ...app.accounts.map(accountCard)));
+  sections.push(panelSection(accountsHeading(), ...app.accounts.map(accountCard)));
   panel.replaceChildren(...sections);
 }
 

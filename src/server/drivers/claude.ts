@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { childEnv, runLines, summarizeInput, truncate } from "../spawn.ts";
 import type {
@@ -15,6 +15,7 @@ import type {
   TurnOutcome,
   TurnRequest,
   TurnResult,
+  UsageReading,
 } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|hit your .{0,24}limit|limit reached|out of (extra )?usage/i;
@@ -75,7 +76,7 @@ export class ClaudeStream {
       this.onEvent({
         type: "usage",
         window: String(info.rateLimitType ?? "unknown"),
-        utilization: typeof info.utilization === "number" ? info.utilization : null,
+        utilization: [info.utilization, info.unifiedWindows?.[info.rateLimitType]?.utilization].find((value) => typeof value === "number") ?? null,
         resetsAt: typeof info.resetsAt === "number" ? info.resetsAt : null,
         status: String(info.status ?? "unknown"),
       });
@@ -250,6 +251,23 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   terminalCommand: claudeTerminalCommand,
   turnsSince: claudeTurnsSince,
   accountTrouble: claudeAccountTrouble,
+  async checkUsage(account, signal) {
+    let usage: UsageReading | null = null;
+    const stream = new ClaudeStream((event) => {
+      if (event.type === "usage") usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt };
+    });
+    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"];
+    cmd.push("--model", "haiku", "--effort", "low", "--tools", "", "--no-session-persistence");
+    const exit = await runLines({
+      cmd,
+      cwd: tmpdir(),
+      env: childEnv(account, account.configDir ? { CLAUDE_CONFIG_DIR: account.configDir } : undefined),
+      stdin: "Reply with only: ok",
+      signal,
+      onLine: (line) => stream.push(line),
+    });
+    return { outcome: stream.outcome(exit), usage };
+  },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissions];
