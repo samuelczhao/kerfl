@@ -35,6 +35,9 @@ export class Store {
     if (!columns.includes("effort")) this.db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
+    const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
+    if (!toolColumns.includes("call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN call_id TEXT");
+    if (!toolColumns.includes("parent_call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN parent_call_id TEXT");
   }
 
   createSession(input: {
@@ -77,8 +80,8 @@ export class Store {
       .run(copy.id, id);
     this.db
       .query(
-        `INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at)
-         SELECT ?, after_seq, name, summary, result, ok, created_at FROM tool_calls WHERE session_id = ? ORDER BY id`,
+        `INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id)
+         SELECT ?, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id FROM tool_calls WHERE session_id = ? ORDER BY id`,
       )
       .run(copy.id, id);
     return copy;
@@ -149,17 +152,21 @@ export class Store {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
 
-  appendToolCall(sessionId: string, input: Pick<ToolCall, "name" | "summary" | "result" | "ok">): void {
+  appendToolCall(sessionId: string, input: Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "result" | "ok">): void {
     const ok = input.ok === null ? null : Number(input.ok);
     this.db
-      .query("INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(sessionId, this.lastSeq(sessionId), input.name, input.summary, input.result, ok, Date.now());
+      .query(
+        "INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(sessionId, this.lastSeq(sessionId), input.name, input.summary, input.result, ok, Date.now(), input.callId, input.parentCallId);
   }
 
   listToolCalls(sessionId: string): ToolCall[] {
     const rows = this.db.query("SELECT * FROM tool_calls WHERE session_id = ? ORDER BY id").all(sessionId) as Record<string, any>[];
     return rows.map((row) => ({
       id: row.id,
+      callId: row.call_id ?? null,
+      parentCallId: row.parent_call_id ?? null,
       afterSeq: row.after_seq,
       name: row.name,
       summary: row.summary,

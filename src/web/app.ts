@@ -21,6 +21,7 @@ interface SessionDetail {
   toolCalls: ToolCall[];
   approvals: ApprovalRequest[];
   running: boolean;
+  queued: string[];
   terminal: boolean;
   folder: FolderStatus | null;
 }
@@ -44,6 +45,10 @@ const ICONS: Record<string, string> = {
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
   task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   terminal: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
+  pull: '<circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="15" r="1.8"/><path d="M6 6.8v6.4M14 13.2V8.5a2 2 0 00-2-2H9.5M11 5l-1.5 1.5L11 8"/>',
+  issue: '<circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.3" fill="currentColor"/>',
+  agent: '<circle cx="10" cy="7" r="3"/><path d="M4.5 16.5a5.5 5.5 0 0111 0"/>',
+  "arrow-down": '<path d="M10 4v12M5 11l5 5 5-5"/>',
 };
 
 const MODELS: Record<string, [string, string][]> = {
@@ -91,6 +96,9 @@ const modelSelect = $<HTMLSelectElement>("model-select");
 const effortSelect = $<HTMLSelectElement>("effort-select");
 const accessSelect = $<HTMLSelectElement>("access-select");
 const panel = $("panel");
+const queueEl = $("queue");
+const jumpButton = $<HTMLButtonElement>("jump");
+const keysDialog = $<HTMLDialogElement>("keys-dialog");
 const newDialog = $<HTMLDialogElement>("new-dialog");
 const newCwd = $<HTMLInputElement>("new-cwd");
 const newAccount = $<HTMLSelectElement>("new-account");
@@ -105,6 +113,7 @@ let terminalPane: TerminalView | null = null;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
 let approvals: ApprovalRequest[] = [];
+let queued: string[] = [];
 let workingSince = 0;
 let workingTimer: ReturnType<typeof setInterval> | undefined;
 const workingEl = el("div", "working");
@@ -335,7 +344,7 @@ function renderControls(): void {
     : terminalOpen
       ? "This session is open in the terminal. Type there, or end the terminal."
       : running
-        ? "Working… type /btw to ask a side question"
+        ? "Working… a message sent now goes after this turn. /btw asks on the side."
         : "Ask for something, or type / for commands";
   sendButton.hidden = running && !promptEl.value.trim();
   stopButton.hidden = !running || Boolean(promptEl.value.trim());
@@ -381,86 +390,214 @@ async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "ef
 
 /* Transcript */
 
+const INLINE = /(`[^`\n]+`)|\*\*(.+?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
+const GITHUB_LINK = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)\/?(?:[?#].*)?$/;
+
+/** Renders inline Markdown: code, bold and italics (which may hold links), links and bare URLs. */
 function inline(target: HTMLElement, text: string): void {
-  const pattern = /(`[^`\n]+`)|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
   let last = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(INLINE)) {
+    const [whole, code, bold, before, italic, label, href, bare] = match;
     target.append(text.slice(last, match.index));
-    if (match[1]) target.append(el("code", undefined, match[1].slice(1, -1)));
-    else if (match[2]) target.append(el("strong", undefined, match[2]));
-    else {
-      const link = el("a", undefined, match[3] ?? match[5]);
-      link.href = match[4] ?? match[5]!;
-      link.target = "_blank";
-      link.rel = "noreferrer";
-      target.append(link);
+    if (code) target.append(el("code", undefined, code.slice(1, -1)));
+    else if (bold !== undefined) {
+      const strong = el("strong");
+      inline(strong, bold);
+      target.append(strong);
+    } else if (italic !== undefined) {
+      const em = el("em");
+      inline(em, italic);
+      target.append(before ?? "", em);
+    } else if (href) target.append(linkNode(label ?? href, href));
+    else if (bare) {
+      const url = bare.replace(/[.,;:!?'"]+$/, "");
+      target.append(linkNode(null, url), bare.slice(url.length));
     }
-    last = match.index + match[0].length;
+    last = match.index + whole.length;
   }
   target.append(text.slice(last));
+}
+
+/** GitHub pull requests and issues become chips, local paths open in VS Code, and web links open in the browser. */
+function linkNode(label: string | null, href: string): HTMLElement {
+  const github = GITHUB_LINK.exec(href);
+  const link = el("a", github ? "gh-chip" : undefined);
+  if (github) {
+    const [, owner, repo, kind, number] = github;
+    link.title = `${owner}/${repo}#${number}`;
+    link.append(icon(kind === "pull" ? "pull" : "issue"));
+    const text = el("span");
+    inline(text, label && label !== href ? label : `${repo}#${number}`);
+    link.append(text);
+  } else inline(link, label ?? href);
+  if (/^[a-z][\w+.-]*:/i.test(href)) {
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+  } else {
+    link.href = fileHref(href);
+    link.title = `Open ${href} in VS Code`;
+  }
+  return link;
+}
+
+/** A vscode:// link for a path the agent wrote, relative to the session's folder, keeping any :line:column. */
+function fileHref(path: string): string {
+  const [, file = path, position = ""] = /^(.*?)((?::\d+){0,2})$/.exec(path) ?? [];
+  const home = app.home.replace(/\/$/, "");
+  const absolute = file.startsWith("/")
+    ? file
+    : file.startsWith("~/")
+      ? `${home}/${file.slice(2)}`
+      : `${(current?.cwd ?? home).replace(/^~(?=\/|$)/, home).replace(/\/$/, "")}/${file.replace(/^\.\//, "")}`;
+  return `vscode://file${encodeURI(absolute)}${position}`;
+}
+
+function copyButton(text: () => string, title: string, className: string): HTMLButtonElement {
+  const button = iconButton("copy", title, className);
+  button.addEventListener("click", () => {
+    void navigator.clipboard.writeText(text()).then(() => {
+      button.classList.add("copied");
+      button.title = "Copied";
+      setTimeout(() => {
+        button.classList.remove("copied");
+        button.title = title;
+      }, 1200);
+    });
+  });
+  return button;
 }
 
 function codeBlock(code: string): HTMLElement {
   const block = el("div", "codeblock");
   const pre = el("pre");
   pre.append(el("code", undefined, code));
-  const copy = iconButton("copy", "Copy", "icon-button copy");
-  copy.addEventListener("click", () => void navigator.clipboard.writeText(code));
-  block.append(pre, copy);
+  block.append(pre, copyButton(() => code, "Copy", "icon-button copy"));
   return block;
 }
 
-/** Renders the Markdown agents use most: code fences, headings, lists, bold, inline code and links. */
+/** Renders the Markdown agents use most: code fences, headings, nested lists, tables, quotes, bold, italics, inline code and links. */
 function renderRichText(text: string): DocumentFragment {
   const fragment = document.createDocumentFragment();
   text.split(/```[^\n]*\n?/).forEach((part, index) => {
-    if (index % 2 === 1) {
-      fragment.append(codeBlock(part.replace(/\n$/, "")));
-      return;
-    }
-    let paragraph: string[] = [];
-    let list: HTMLElement | null = null;
-    const flush = () => {
-      if (paragraph.length > 0) {
-        const p = el("p");
-        inline(p, paragraph.join("\n"));
-        fragment.append(p);
-        paragraph = [];
-      }
-    };
-    for (const line of part.split("\n")) {
-      const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-      const item = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(line);
-      if (item) {
-        flush();
-        const tag = /\d/.test(item[1]!) ? "ol" : "ul";
-        if (!list || list.tagName.toLowerCase() !== tag) {
-          list = el(tag);
-          fragment.append(list);
-        }
-        const li = el("li");
-        inline(li, item[2]!);
-        list.append(li);
-        continue;
-      }
-      list = null;
-      if (heading) {
-        flush();
-        const h = el(heading[1]!.length <= 2 ? "h3" : "h4");
-        inline(h, heading[2]!);
-        fragment.append(h);
-      } else if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
-        flush();
-        fragment.append(el("hr"));
-      } else if (!line.trim()) {
-        flush();
-      } else {
-        paragraph.push(line);
-      }
-    }
-    flush();
+    if (index % 2 === 1) fragment.append(codeBlock(part.replace(/\n$/, "")));
+    else renderBlocks(fragment, part.split("\n"));
   });
   return fragment;
+}
+
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+function tableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .replace(/\\\|/g, "\u0000")
+    .split("|")
+    .map((cell) => cell.replace(/\u0000/g, "|").trim());
+}
+
+function tableNode(header: string, rule: string, rows: string[]): HTMLElement {
+  const aligns = tableCells(rule).map((cell) => (/^:-+:$/.test(cell) ? "center" : /-:$/.test(cell) ? "right" : ""));
+  const row = (line: string, tag: "th" | "td") => {
+    const tr = el("tr");
+    tableCells(line).forEach((cell, index) => {
+      const node = el(tag);
+      if (aligns[index]) node.style.textAlign = aligns[index]!;
+      inline(node, cell);
+      tr.append(node);
+    });
+    return tr;
+  };
+  const head = el("thead");
+  head.append(row(header, "th"));
+  const body = el("tbody");
+  body.append(...rows.map((line) => row(line, "td")));
+  const table = el("table");
+  table.append(head, body);
+  const wrap = el("div", "table-wrap");
+  wrap.append(table);
+  return wrap;
+}
+
+function renderBlocks(target: ParentNode, lines: string[]): void {
+  let paragraph: string[] = [];
+  let lists: { node: HTMLElement; indent: number }[] = [];
+  const flush = () => {
+    if (paragraph.length === 0) return;
+    const p = el("p");
+    inline(p, paragraph.join("\n"));
+    target.append(p);
+    paragraph = [];
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    if (TABLE_ROW.test(line) && TABLE_RULE.test(lines[index + 1] ?? "")) {
+      flush();
+      lists = [];
+      let end = index + 2;
+      while (end < lines.length && TABLE_ROW.test(lines[end]!)) end++;
+      target.append(tableNode(line, lines[index + 1]!, lines.slice(index + 2, end)));
+      index = end - 1;
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      flush();
+      lists = [];
+      let end = index;
+      while (end < lines.length && /^\s*>/.test(lines[end]!)) end++;
+      const quote = el("blockquote");
+      renderBlocks(quote, lines.slice(index, end).map((quoted) => quoted.replace(/^\s*>\s?/, "")));
+      target.append(quote);
+      index = end - 1;
+      continue;
+    }
+    const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    if (item && !/^\s*(-{3,}|\*{3,})\s*$/.test(line)) {
+      flush();
+      const indent = item[1]!.length;
+      const tag = /\d/.test(item[2]!) ? "ol" : "ul";
+      while (lists.length > 0 && lists.at(-1)!.indent > indent) lists.pop();
+      const top = lists.at(-1);
+      if (!top || indent > top.indent || top.node.tagName.toLowerCase() !== tag) {
+        if (top && indent <= top.indent) lists.pop();
+        const list = el(tag);
+        const holder = lists.at(-1)?.node.lastElementChild ?? lists.at(-1)?.node;
+        (holder ?? target).append(list);
+        lists.push({ node: list, indent });
+      }
+      const li = el("li");
+      inline(li, item[3]!);
+      lists.at(-1)!.node.append(li);
+      continue;
+    }
+    const lastItem = lists.at(-1)?.node.lastElementChild as HTMLElement | null | undefined;
+    if (lastItem && /^\s+\S/.test(line)) {
+      lastItem.append(el("br"));
+      inline(lastItem, line.trim());
+      continue;
+    }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      flush();
+      lists = [];
+      const h = el(heading[1]!.length <= 2 ? "h3" : "h4");
+      inline(h, heading[2]!);
+      target.append(h);
+    } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flush();
+      lists = [];
+      target.append(el("hr"));
+    } else if (!line.trim()) {
+      flush();
+    } else {
+      lists = [];
+      paragraph.push(line);
+    }
+  }
+  flush();
 }
 
 function messageNode(message: Message): HTMLElement {
@@ -469,27 +606,157 @@ function messageNode(message: Message): HTMLElement {
   else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
   else node.textContent = message.text;
   node.dataset.seq = String(message.seq);
+  const at = new Date(message.createdAt);
+  if (message.role === "assistant" || message.role === "note") {
+    const bar = el("div", "msg-actions");
+    const time = el("span", "msg-time", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+    time.title = at.toLocaleString();
+    bar.append(copyButton(() => message.text, "Copy reply", "icon-button small"), time);
+    node.append(bar);
+  } else node.title = at.toLocaleString();
   return node;
 }
 
+const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
+
 function toolNode(name: string, summary: string): HTMLDetailsElement {
+  if (SUBAGENT_TOOLS.has(name)) return agentNode(summary);
   const node = el("details", "tool");
+  node.dataset.tool = name;
   const head = el("summary");
   head.append(el("b", undefined, name), ` ${summary}`);
   node.append(head, el("pre"));
   return node;
 }
 
+/** A subagent's card: its steps and words go inside, its final report at the bottom. */
+function agentNode(summary: string): HTMLDetailsElement {
+  const node = el("details", "tool agent running");
+  node.dataset.tool = "Task";
+  const head = el("summary");
+  head.append(icon("agent"), el("b", undefined, "Subagent"), el("span", "agent-title", summary), el("span", "agent-status"));
+  node.append(head, el("div", "steps"), el("pre"));
+  refreshAgent(node);
+  return node;
+}
+
+function refreshAgent(card: HTMLElement): void {
+  const steps = card.querySelectorAll(":scope > .steps .tool:not(.tool-group)").length;
+  const state = card.classList.contains("running")
+    ? "Working"
+    : card.classList.contains("failed")
+      ? "Failed"
+      : card.classList.contains("unfinished")
+        ? "Unfinished"
+        : "Done";
+  card.querySelector(":scope > summary > .agent-status")!.textContent = steps > 0 ? `${state} · ${steps} step${steps === 1 ? "" : "s"}` : state;
+}
+
+const STEP_KINDS: [RegExp, string, string][] = [
+  [/^Bash$/, "ran", "command"],
+  [/^Read$/, "read", "file"],
+  [/^(Edit|MultiEdit|Write|NotebookEdit)$/, "edited", "file"],
+  [/^(Grep|Glob|ToolSearch|LS)$/, "searched", "time"],
+  [/^(WebSearch|WebFetch)$/, "searched the web", "time"],
+];
+
+/** "Ran 3 commands, read 2 files": what a run of tool calls did, in the order the kinds first appear. */
+function groupSummary(rows: HTMLElement[]): string {
+  const counts = new Map<string, [string, number]>();
+  for (const row of rows) {
+    const kind = STEP_KINDS.find(([pattern]) => pattern.test(row.dataset.tool ?? ""));
+    const key = kind ? `${kind[1]}|${kind[2]}` : "used|other tool";
+    const [, count] = counts.get(key) ?? [key, 0];
+    counts.set(key, [key, count + 1]);
+  }
+  return [...counts.values()]
+    .map(([key, count]) => {
+      const [verb, noun] = key.split("|") as [string, string];
+      return `${verb} ${count} ${noun}${count === 1 ? "" : "s"}`;
+    })
+    .join(", ");
+}
+
+function toolGroup(): HTMLDetailsElement {
+  const group = el("details", "tool tool-group");
+  const head = el("summary");
+  head.append(el("b"), el("span", "latest"));
+  group.append(head, el("div", "steps"));
+  return group;
+}
+
+function refreshGroup(group: HTMLElement): void {
+  const rows = [...group.querySelectorAll<HTMLElement>(":scope > .steps > .tool")];
+  const failed = rows.filter((row) => row.classList.contains("failed")).length;
+  group.querySelector(":scope > summary > b")!.textContent = capital(groupSummary(rows)) + (failed > 0 ? ` · ${failed} failed` : "");
+  const latest = rows.at(-1)?.querySelector("summary")?.textContent ?? "";
+  group.querySelector(":scope > summary > .latest")!.textContent = latest ? ` · ${latest}` : "";
+}
+
 function setToolResult(node: HTMLElement, ok: boolean | null, result: string | null): void {
+  node.classList.remove("running");
   if (ok === false) node.classList.add("failed");
-  node.querySelector("pre")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
+  if (ok === null) node.classList.add("unfinished");
+  node.querySelector(":scope > pre")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
+  if (node.classList.contains("agent")) refreshAgent(node);
+  const group = node.parentElement?.closest<HTMLElement>(".tool-group");
+  if (group) refreshGroup(group);
+}
+
+/** The last element of `container`, not counting the working line. */
+function tailOf(container: HTMLElement): HTMLElement | null {
+  return (container === transcript && workingEl.isConnected ? workingEl.previousElementSibling : container.lastElementChild) as HTMLElement | null;
+}
+
+function placeIn(container: HTMLElement, node: HTMLElement): void {
+  if (container === transcript) addNode(node);
+  else {
+    container.append(node);
+    followIfPinned();
+  }
+}
+
+/** Adds a tool row to `container`, folding it into one collapsed group with the tool rows right before it. */
+function appendTool(container: HTMLElement, row: HTMLElement): void {
+  const tail = tailOf(container);
+  if (tail && !row.classList.contains("agent") && tail.matches(".tool:not(.agent)")) {
+    let group = tail;
+    if (!tail.classList.contains("tool-group")) {
+      group = toolGroup();
+      tail.replaceWith(group);
+      group.querySelector(":scope > .steps")!.append(tail);
+    }
+    group.querySelector(":scope > .steps")!.append(row);
+    refreshGroup(group);
+    followIfPinned();
+  } else placeIn(container, row);
+  const card = container.closest<HTMLElement>(".agent");
+  if (card) refreshAgent(card);
+}
+
+/** Where a subagent's events go: inside its card, or the transcript when the card is not on screen. */
+function containerFor(parent: string | undefined): HTMLElement {
+  return (parent && toolRows.get(parent)?.querySelector<HTMLElement>(":scope > .steps")) || transcript;
+}
+
+let pinned = true;
+
+/** Keeps the newest output in view, unless the user has scrolled up to read. */
+function followIfPinned(): void {
+  if (pinned) scroller.scrollTop = scroller.scrollHeight;
+}
+
+function toBottom(): void {
+  pinned = true;
+  scroller.scrollTop = scroller.scrollHeight;
+  jumpButton.hidden = true;
 }
 
 /** Adds a node at the end of the transcript, above the working line while a turn is running. */
 function addNode(node: HTMLElement): void {
   if (workingEl.isConnected) transcript.insertBefore(node, workingEl);
   else transcript.append(node);
-  scroller.scrollTop = scroller.scrollHeight;
+  followIfPinned();
 }
 
 function note(text: string): void {
@@ -710,18 +977,22 @@ function renderPanel(): void {
 /* Live events */
 
 function onAgentEvent(event: AgentEvent): void {
-  if (event.type === "text") {
+  if (event.type === "text" && event.parent) {
+    const words = el("div", "agent-text");
+    words.append(renderRichText(event.text));
+    placeIn(containerFor(event.parent), words);
+  } else if (event.type === "text") {
     if (!liveText) {
       liveText = el("div", "msg assistant");
       addNode(liveText);
     }
     liveText.append(renderRichText(event.text));
-    scroller.scrollTop = scroller.scrollHeight;
+    followIfPinned();
   } else if (event.type === "tool") {
-    liveText = null;
+    if (!event.parent) liveText = null;
     const row = toolNode(event.name, event.summary);
     toolRows.set(event.id, row);
-    addNode(row);
+    appendTool(containerFor(event.parent), row);
   } else if (event.type === "tool_result") {
     const row = toolRows.get(event.id);
     if (row) setToolResult(row, event.ok, event.summary);
@@ -746,7 +1017,10 @@ function onUiEvent(event: UiEvent): void {
     if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
     renderControls();
-    if (finished) void refreshFolder();
+    if (finished) {
+      void refreshFolder();
+      notifyFinished();
+    }
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
     renderControls();
@@ -758,7 +1032,32 @@ function onUiEvent(event: UiEvent): void {
     renderApprovals();
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
+  } else if (event.kind === "queue") {
+    queued = event.texts;
+    renderQueue();
   }
+}
+
+function renderQueue(): void {
+  queueEl.hidden = queued.length === 0;
+  queueEl.replaceChildren(
+    ...queued.map((text, index) => {
+      const row = el("div", "queued");
+      row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
+      const remove = iconButton("close", "Don't send this", "icon-button small");
+      remove.addEventListener("click", () => {
+        if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));
+      });
+      row.append(remove);
+      return row;
+    }),
+  );
+}
+
+/** Tells the user a turn finished when KerfL is in the background, if they allowed notifications. */
+function notifyFinished(): void {
+  if (!current || !document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
+  new Notification(current.title, { body: "Finished its turn.", tag: current.id });
 }
 
 /* Actions */
@@ -846,29 +1145,32 @@ async function openSession(id: string): Promise<void> {
   toolRows.clear();
   banner.hidden = true;
   approvals = data.approvals;
+  queued = data.queued ?? [];
   void finishRename(false);
-  const nodes: HTMLElement[] = [];
-  const calls = [...data.toolCalls];
+  const staging = el("div");
+  const built = data.toolCalls.map((call) => ({ call, node: toolNode(call.name, call.summary) }));
+  const byCallId = new Map(built.filter(({ call }) => call.callId).map(({ call, node }) => [call.callId!, node]));
   const addCallsUpTo = (seq: number) => {
-    while (calls.length > 0 && calls[0]!.afterSeq <= seq) {
-      const call = calls.shift()!;
-      const node = toolNode(call.name, call.summary);
+    while (built.length > 0 && built[0]!.call.afterSeq <= seq) {
+      const { call, node } = built.shift()!;
+      const card = call.parentCallId ? byCallId.get(call.parentCallId) : undefined;
+      appendTool(card?.querySelector<HTMLElement>(":scope > .steps") ?? staging, node);
       setToolResult(node, call.ok, call.result);
-      nodes.push(node);
     }
   };
   for (const message of data.messages) {
     addCallsUpTo(message.seq - 1);
-    nodes.push(messageNode(message));
+    staging.append(messageNode(message));
   }
   addCallsUpTo(Number.POSITIVE_INFINITY);
-  transcript.replaceChildren(...nodes);
+  transcript.replaceChildren(...staging.children);
   renderApprovals();
+  renderQueue();
   source = new EventSource(`/api/sessions/${id}/events`);
   source.onmessage = (message) => onUiEvent(JSON.parse(message.data) as UiEvent);
   renderSessions();
   renderControls();
-  scroller.scrollTop = scroller.scrollHeight;
+  toBottom();
   if (terminalOpen) showTerminal();
   else promptEl.focus();
 }
@@ -938,15 +1240,13 @@ async function submitPrompt(): Promise<void> {
   const text = promptEl.value.trim();
   if (!current || !text) return;
   const handled = runCommand(text);
-  if (!handled && running) {
-    footNote.textContent = "Still working. Stop the turn first, or start with /btw to ask a side question.";
-    return;
-  }
+  if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
   promptEl.value = "";
   footNote.textContent = "";
   growPrompt();
   renderControls();
   if (handled) return;
+  toBottom();
   try {
     await api(`/api/sessions/${current.id}/messages`, "POST", { text });
   } catch (error) {
@@ -962,25 +1262,18 @@ type Recognizer = {
   interimResults: boolean;
   lang: string;
   onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  onerror: ((event: { error: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start(): void;
   stop(): void;
 };
 const speech = window as unknown as { SpeechRecognition?: new () => Recognizer; webkitSpeechRecognition?: new () => Recognizer };
-/** Set by the KerfL Mac app, whose window hands dictation to macOS instead of the browser's speech service. */
-const nativeApp = (window as unknown as { kerflApp?: { dictate(): void } }).kerflApp;
 const NO_DICTATION = "Dictation is not available in this browser. On a Mac, press the microphone key (or Fn twice) to dictate into the box.";
 let recognizer: Recognizer | null = null;
 
 function toggleDictation(): void {
   if (recognizer) {
     recognizer.stop();
-    return;
-  }
-  if (nativeApp) {
-    promptEl.focus();
-    nativeApp.dictate();
     return;
   }
   const Recognition = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;
@@ -1007,7 +1300,8 @@ function toggleDictation(): void {
   };
   recognizer.onerror = (event) => {
     footNote.textContent =
-      event.error === "not-allowed" ? "Microphone access was refused." : event.error === "no-speech" ? "" : event.error === "aborted" ? "" : NO_DICTATION;
+      event.message ??
+      (event.error === "not-allowed" ? "Microphone access was refused." : event.error === "no-speech" ? "" : event.error === "aborted" ? "" : NO_DICTATION);
   };
   recognizer.onend = () => {
     recognizer = null;
@@ -1043,6 +1337,52 @@ promptEl.addEventListener("keydown", (event) => {
 });
 
 stopButton.addEventListener("click", stopTurn);
+scroller.addEventListener("scroll", () => {
+  pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  jumpButton.hidden = pinned;
+});
+jumpButton.addEventListener("click", toBottom);
+$("keys-close").addEventListener("click", () => keysDialog.close());
+
+/** Opens the next (1) or previous (-1) session in the sidebar's order. */
+function stepSession(direction: 1 | -1): void {
+  const items = [...document.querySelectorAll<HTMLButtonElement>("#session-list .session-item")];
+  const at = items.findIndex((item) => item.getAttribute("aria-current") === "true");
+  items[(at + direction + items.length) % items.length]?.click();
+}
+
+document.addEventListener(
+  "keydown",
+  (event) => {
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    let handled = true;
+    if (event.ctrlKey && event.code === "Backquote") {
+      if (current) toggleTerminal();
+    } else if (mod && event.shiftKey && (event.code === "BracketRight" || event.code === "BracketLeft")) {
+      stepSession(event.code === "BracketRight" ? 1 : -1);
+    } else if (mod && event.shiftKey) {
+      handled = false;
+    } else if (mod && key === "n") {
+      $("new-session").click();
+    } else if (mod && key === "k") {
+      if (searchInput.hidden) $("search-toggle").click();
+      else searchInput.focus();
+    } else if (mod && key === "b") {
+      setPane("no-sidebar", !appEl.classList.contains("no-sidebar"));
+    } else if (mod && event.key === "\\") {
+      setPane("no-panel", !appEl.classList.contains("no-panel"));
+    } else if (mod && event.key === "/") {
+      if (keysDialog.open) keysDialog.close();
+      else keysDialog.showModal();
+    } else handled = false;
+    if (handled) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  },
+  true,
+);
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);

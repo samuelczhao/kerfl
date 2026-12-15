@@ -97,3 +97,24 @@ test("the next account is chosen within the same vendor only", () => {
   expect(nextSameVendorAccount(accounts, "claude", "claude-a", (id) => id === "claude-b")).toBeNull();
   expect(nextSameVendorAccount(accounts, "codex", "codex-a", () => false)).toBeNull();
 });
+
+test("Claude: a subagent's steps carry its call id and its words stay out of the reply", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "task1", name: "Task", input: { description: "Find the bug" } }] } }));
+  stream.push(JSON.stringify({ type: "assistant", parent_tool_use_id: "task1", message: { content: [{ type: "text", text: "Looking in src" }] } }));
+  stream.push(JSON.stringify({ type: "assistant", parent_tool_use_id: "task1", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: "a.ts" } }] } }));
+  stream.push(JSON.stringify({ type: "user", parent_tool_use_id: "task1", message: { content: [{ type: "tool_result", tool_use_id: "r1", content: "code" }] } }));
+  stream.push(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "task1", content: "Found it" }] } }));
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Fixed." }] } }));
+
+  expect(stream.text).toBe("Fixed.");
+  expect(events).toEqual([
+    { type: "tool", id: "task1", name: "Task", summary: "Find the bug" },
+    { type: "text", text: "Looking in src", parent: "task1" },
+    { type: "tool", id: "r1", name: "Read", summary: "a.ts", parent: "task1" },
+    { type: "tool_result", id: "r1", ok: true, summary: "code", parent: "task1" },
+    { type: "tool_result", id: "task1", ok: true, summary: "Found it" },
+    { type: "text", text: "Fixed." },
+  ]);
+});

@@ -100,12 +100,42 @@ setInterval(() => {
   awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns());
 }, TERMINAL_WATCH_MS);
 
+const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
+const ACCOUNT_QUESTION = "belongstoanotheraccount";
+const ACCOUNT_QUESTION_WATCH_MS = 120_000;
+
+/**
+ * Watches a freshly opened terminal for Claude Code asking which account a resumed conversation belongs to,
+ * which it does after the conversation moves between accounts, and says in the chat what to answer. Spaces
+ * are dropped before matching because the app often draws them as cursor moves.
+ */
+function watchForAccountQuestion(sessionId: string): void {
+  const decoder = new TextDecoder();
+  let seen = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const attached = terminals.attach(sessionId, {
+    data(chunk) {
+      seen = (seen + decoder.decode(chunk, { stream: true }).replace(ANSI, "").replace(/\s+/g, "")).slice(-2000);
+      if (!seen.includes(ACCOUNT_QUESTION)) return;
+      stop();
+      engine.noteAccountQuestion(sessionId);
+    },
+    exit: () => stop(),
+  });
+  const stop = () => {
+    clearTimeout(timer);
+    attached?.detach();
+  };
+  timer = setTimeout(stop, ACCOUNT_QUESTION_WATCH_MS);
+}
+
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
 function startTerminal(sessionId: string, size: TerminalSize, options: { continueLastRequest?: boolean } = {}): void {
   const command = engine.openTerminal(sessionId, options);
   const closed = () => void engine.terminalClosed(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
   try {
     terminals.open(sessionId, command, size, closed);
+    watchForAccountQuestion(sessionId);
   } catch (error) {
     closed();
     throw error;
@@ -251,6 +281,7 @@ const server = Bun.serve({
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
           running: engine.isRunning(session.id),
+          queued: engine.queuedTexts(session.id),
           terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),
         });
@@ -273,10 +304,18 @@ const server = Bun.serve({
         const input = await body(request);
         const text = String(input.text ?? "").trim();
         if (!text) throw new HttpError(400, "Empty message.");
-        if (engine.isRunning(request.params.id)) throw new HttpError(409, "This session is already running a turn.");
         store.requireSession(request.params.id);
+        const queued = engine.isRunning(request.params.id);
         background(request.params.id, engine.send(request.params.id, text));
-        return json({ ok: true }, 202);
+        return json({ ok: true, queued }, 202);
+      }),
+    },
+
+    "/api/sessions/:id/queue/:index": {
+      DELETE: handle(async (request) => {
+        store.requireSession(request.params.id);
+        engine.unqueue(request.params.id, Number(request.params.index));
+        return json({ ok: true });
       }),
     },
 

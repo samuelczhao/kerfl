@@ -31,10 +31,11 @@ export interface AccountIdentity {
   loggedIn: boolean | null;
 }
 
+/** `parent` is the id of the subagent call an event happened inside, when it came from a subagent. */
 export type AgentEvent =
-  | { type: "text"; text: string }
-  | { type: "tool"; id: string; name: string; summary: string }
-  | { type: "tool_result"; id: string; ok: boolean; summary: string }
+  | { type: "text"; text: string; parent?: string }
+  | { type: "tool"; id: string; name: string; summary: string; parent?: string }
+  | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
   | { type: "notice"; text: string };
 
@@ -155,6 +156,9 @@ export interface Session {
 /** One tool call an agent made, kept with the transcript. `afterSeq` is the last message that existed when it ran. */
 export interface ToolCall {
   id: number;
+  /** The vendor's id for the call, and the subagent call it ran inside; null for calls recorded before they were kept. */
+  callId: string | null;
+  parentCallId: string | null;
   afterSeq: number;
   name: string;
   summary: string;

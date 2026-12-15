@@ -336,3 +336,49 @@ test("a side question is answered from a fork of the conversation and leaves no 
   expect(ctx.claudeCalls[2]!.nativeSessionId).toBe("claude-native");
   expect(ctx.store.listMessages(ctx.session.id).map((message) => message.text)).toEqual(["first", "ok", "second", "ok"]);
 });
+
+test("a subagent's tool calls are kept with the call they ran inside", async () => {
+  const ctx = setup((request) => {
+    request.onEvent({ type: "tool", id: "task1", name: "Task", summary: "Find the bug" });
+    request.onEvent({ type: "tool", id: "r1", name: "Read", summary: "a.ts", parent: "task1" });
+    request.onEvent({ type: "tool_result", id: "r1", ok: true, summary: "code", parent: "task1" });
+    request.onEvent({ type: "tool_result", id: "task1", ok: true, summary: "Found it" });
+    return reply("fixed", "claude-native");
+  });
+
+  await ctx.engine.send(ctx.session.id, "fix it");
+
+  expect(ctx.store.listToolCalls(ctx.session.id).map((call) => [call.name, call.callId, call.parentCallId])).toEqual([
+    ["Read", "r1", "task1"],
+    ["Task", "task1", null],
+  ]);
+});
+
+test("messages sent during a turn wait, then go out together as the next turn", async () => {
+  let release!: () => void;
+  const ctx = setup(async (request) => {
+    if (request.prompt.includes("first")) await new Promise<void>((resolve) => (release = resolve));
+    return reply(`done: ${request.prompt}`, "claude-native");
+  });
+
+  const first = ctx.engine.send(ctx.session.id, "first");
+  await ctx.engine.send(ctx.session.id, "also this");
+  await ctx.engine.send(ctx.session.id, "drop me");
+  await ctx.engine.send(ctx.session.id, "and this");
+  ctx.engine.unqueue(ctx.session.id, 1);
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["also this", "and this"]);
+  expect(ctx.claudeCalls).toHaveLength(1);
+
+  release();
+  await first;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  while (ctx.engine.isRunning(ctx.session.id)) await new Promise((resolve) => setTimeout(resolve, 5));
+
+  expect(ctx.claudeCalls.map((call) => call.prompt)).toEqual(["first", "also this\n\nand this"]);
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+  expect(ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user").map((message) => message.text)).toEqual([
+    "first",
+    "also this\n\nand this",
+  ]);
+  expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toEqual({ kind: "queue", texts: [] });
+});

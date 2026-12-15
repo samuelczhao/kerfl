@@ -48,15 +48,16 @@ export class ClaudeStream {
       return;
     }
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
+    const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
     if (event.type === "assistant") {
       if (event.message?.model === "<synthetic>") return;
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
-          this.text += (this.text ? "\n\n" : "") + block.text;
-          this.onEvent({ type: "text", text: block.text });
+          if (!parent.parent) this.text += (this.text ? "\n\n" : "") + block.text;
+          this.onEvent({ type: "text", text: block.text, ...parent });
         } else if (block.type === "tool_use") {
-          this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input) });
+          this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...parent });
         }
       }
     } else if (event.type === "user") {
@@ -68,6 +69,7 @@ export class ClaudeStream {
             id: block.tool_use_id,
             ok: !block.is_error,
             summary: truncate(flattenContent(block.content), 400),
+            ...parent,
           });
         }
       }

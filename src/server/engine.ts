@@ -4,7 +4,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, UsageReading, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, ToolCall, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -66,6 +66,7 @@ export type UiEvent =
   | { kind: "agent"; event: AgentEvent }
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
+  | { kind: "queue"; texts: string[] }
   | { kind: "accounts"; accounts: AccountStatus[] };
 
 /** A driver that can make a conversation begun under one account resumable under another of the same vendor. */
@@ -137,6 +138,8 @@ export class Engine {
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
   private readonly inbox = new Map<string, string[]>();
+  /** Messages the user sent while a turn was running, sent together as the next turn. */
+  private readonly queued = new Map<string, string[]>();
   private readonly waiting = new Set<string>();
   private readonly terminals = new Map<string, OpenTerminal>();
   private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
@@ -257,10 +260,17 @@ export class Engine {
     return this.identityRefresh;
   }
 
-  /** Records the user's message and runs the turn; resolves when the turn has settled. */
+  /**
+   * Records the user's message and runs the turn; resolves when the turn has settled. While a turn is running
+   * the message waits in the queue instead and goes out when that turn ends.
+   */
   async send(sessionId: string, text: string): Promise<void> {
-    if (this.isRunning(sessionId)) throw new Error("This session is already running a turn.");
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
+    if (this.isRunning(sessionId)) {
+      this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
+      this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+      return;
+    }
     const session = this.store.requireSession(sessionId);
     if (session.title === "New session") this.store.updateSession(sessionId, { title: truncate(text.split("\n")[0] ?? text, 60) });
     const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text });
@@ -277,6 +287,27 @@ export class Engine {
 
   stop(sessionId: string): void {
     this.running.get(sessionId)?.abort();
+  }
+
+  queuedTexts(sessionId: string): string[] {
+    return this.queued.get(sessionId) ?? [];
+  }
+
+  /** Takes one waiting message out of the queue before it is sent. */
+  unqueue(sessionId: string, index: number): void {
+    const texts = this.queuedTexts(sessionId).filter((_, position) => position !== index);
+    if (texts.length > 0) this.queued.set(sessionId, texts);
+    else this.queued.delete(sessionId);
+    this.emit(sessionId, { kind: "queue", texts });
+  }
+
+  /** Sends what the user queued during the turn that just ended, unless the session is waiting on a model choice. */
+  private sendQueued(sessionId: string, end: AttemptEnd): void {
+    const texts = this.queuedTexts(sessionId);
+    if (texts.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
+    this.queued.delete(sessionId);
+    this.emit(sessionId, { kind: "queue", texts: [] });
+    this.send(sessionId, texts.join("\n\n")).catch((error) => console.error(`[${sessionId}]`, error));
   }
 
   /**
@@ -661,6 +692,7 @@ export class Engine {
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
       if (origin === "session" && session.parentId) this.report(session, end, replies);
+      this.sendQueued(sessionId, end);
       this.drain(sessionId);
     }
   }
@@ -696,7 +728,7 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
 
-    const openTools = new Map<string, { name: string; summary: string }>();
+    const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary">>();
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
       cwd: session.cwd,
@@ -714,7 +746,9 @@ export class Engine {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
-        if (event.type === "tool") openTools.set(event.id, { name: event.name, summary: event.summary });
+        if (event.type === "tool") {
+          openTools.set(event.id, { callId: event.id, parentCallId: event.parent ?? null, name: event.name, summary: event.summary });
+        }
         if (event.type === "tool_result") {
           const open = openTools.get(event.id);
           openTools.delete(event.id);
@@ -833,6 +867,18 @@ export class Engine {
 
   private plainLabel(account: Account): string {
     return this.identities.get(account.id)?.email ?? account.label ?? accountFolder(account) ?? account.id;
+  }
+
+  /**
+   * Tells the session that Claude Code stopped to ask whether the conversation may carry on under the account
+   * it is now on, and which answer keeps it going.
+   */
+  noteAccountQuestion(sessionId: string): void {
+    const label = this.plainLabel(this.account(this.store.requireSession(sessionId).accountId));
+    this.system(
+      sessionId,
+      `Claude Code is asking whether this conversation may continue on ${label}. In the terminal, choose “Continue, and don't ask again”. It asks this once for each pair of accounts.`,
+    );
   }
 
   private system(sessionId: string, text: string): void {
