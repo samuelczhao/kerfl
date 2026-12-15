@@ -18,8 +18,9 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   added to the session. Claude answers from a fork of its own conversation, in plan mode.
 - **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
   forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
-- **Dictate**: the microphone button uses the browser's speech recognition. Chrome sends the audio to Google
-  for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
+- **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where
+  the language allows. In a browser it uses the browser's speech recognition; Chrome sends the audio to
+  Google for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
 - Any other `/command` is sent to the agent as it is.
 
 ## Usage
@@ -49,6 +50,9 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
   conversation, telling it to carry on. This takes a few seconds and the panel stays open. KerfL notices by
   reading the entry Claude Code writes to its conversation file when a limit rejects a request; Codex has no
   such check yet. With no other account left, the terminal closes and you are asked to pick another model.
+- The first time a conversation moves from one Claude login to another in the terminal, Claude Code stops to
+  ask which account it belongs to. KerfL says so in the chat; choose “Continue, and don't ask again”. Claude
+  asks once for each pair of accounts. Chat turns do not ask.
 - The socket is refused to any page or host name other than KerfL's own, because it runs commands.
 
 ## Sub-sessions
@@ -104,7 +108,9 @@ two parts:
 While a turn is running or a terminal is open, the engine holds `caffeinate -i`, so the Mac does not fall
 asleep on its own. Closing a laptop's lid still sleeps it.
 
-In the app, the microphone button starts macOS dictation, and copy buttons use the Mac's clipboard.
+In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's
+clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone. It
+may ask again after a rebuild, because each build is signed afresh.
 
 Rebuilding (`bun run app`) replaces the app; the engine keeps the old build until you restart it.
 

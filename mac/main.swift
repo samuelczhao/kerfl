@@ -1,4 +1,6 @@
+import AVFoundation
 import Cocoa
+import Speech
 import WebKit
 
 let agentLabel = "app.kerfl.engine"
@@ -111,12 +113,32 @@ let sideColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colorFromHex(0x181716) : colorFromHex(0xf3f2ef)
 }
 
-/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard and
-/// dictation through macOS.
+/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, and a
+/// `SpeechRecognition` that listens through macOS, shaped like the browser's so the page's dictation code runs
+/// unchanged. The app reports each transcript as a single result holding everything heard so far.
 let bridgeScript = """
 (() => {
   const post = (message) => window.webkit.messageHandlers.kerfl.postMessage(message);
-  window.kerflApp = { dictate: () => post({ type: "dictate" }) };
+  let active = null;
+  class MacSpeechRecognition {
+    constructor() { this.continuous = false; this.interimResults = false; this.lang = ""; this.onresult = null; this.onerror = null; this.onend = null; }
+    start() { active = this; post({ type: "speech-start", lang: this.lang || navigator.language }); }
+    stop() { post({ type: "speech-stop" }); }
+    abort() { post({ type: "speech-stop" }); }
+  }
+  window.SpeechRecognition = MacSpeechRecognition;
+  window.webkitSpeechRecognition = MacSpeechRecognition;
+  window.__kerflSpeech = (update) => {
+    const recognition = active;
+    if (!recognition) return;
+    if (typeof update.text === "string") {
+      const result = [{ transcript: update.text }];
+      result.isFinal = Boolean(update.final);
+      recognition.onresult?.({ resultIndex: 0, results: [result] });
+    }
+    if (update.error) recognition.onerror?.({ error: update.error, message: update.message });
+    if (update.end) { active = null; recognition.onend?.(); }
+  };
   const writeText = (text) => { post({ type: "copy", text: String(text) }); return Promise.resolve(); };
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = writeText;
@@ -137,12 +159,146 @@ func waitingPage(_ title: String, _ detail: String) -> String {
     """
 }
 
+/// Copies microphone audio into the request. Built outside the main actor because the audio engine calls it on
+/// its own thread.
+func feeding(_ request: SFSpeechAudioBufferRecognitionRequest) -> AVAudioNodeTapBlock {
+    { buffer, _ in request.append(buffer) }
+}
+
+/// Hands each recognizer callback to `handle` on the main queue. Built outside the main actor because the
+/// recognizer calls it on a queue of its own.
+func onMainQueue(_ handle: @escaping @MainActor (String?, Bool, NSError?) -> Void) -> (SFSpeechRecognitionResult?, Error?) -> Void {
+    { result, error in
+        let text = result?.bestTranscription.formattedString
+        let isFinal = result?.isFinal ?? false
+        let failure = error as NSError?
+        DispatchQueue.main.async { MainActor.assumeIsolated { handle(text, isFinal, failure) } }
+    }
+}
+
+/// Listens through the microphone and turns speech into text with macOS's recognizer, on the Mac itself where
+/// the language allows. Each update carries the whole transcript so far; `end` comes last, once.
+@MainActor
+final class Dictation {
+    struct Update: Encodable {
+        var text: String?
+        var final = false
+        var error: String?
+        var message: String?
+        var end = false
+    }
+
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var lastText = ""
+    private let send: (Update) -> Void
+
+    init(send: @escaping (Update) -> Void) { self.send = send }
+
+    func start(language: String) {
+        if task != nil { return }
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                guard status == .authorized else {
+                    return self.fail("not-allowed", "Speech recognition is off for KerfL. Turn it on in System Settings → Privacy & Security → Speech Recognition, then try again.")
+                }
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    DispatchQueue.main.async {
+                        guard granted else {
+                            return self.fail("not-allowed", "KerfL can't use the microphone. Turn it on in System Settings → Privacy & Security → Microphone, then try again.")
+                        }
+                        self.listen(language: language)
+                    }
+                }
+            }
+        }
+    }
+
+    func stop() {
+        guard task != nil else { return }
+        stopAudio()
+        request?.endAudio()
+    }
+
+    private func listen(language: String) {
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)) ?? SFSpeechRecognizer()
+        guard let recognizer, recognizer.isAvailable else {
+            return fail("service-not-allowed", "Speech recognition isn't available for this language right now.")
+        }
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            return fail("audio-capture", "No microphone was found.")
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: feeding(request))
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            return fail("audio-capture", "The microphone would not start: \(error.localizedDescription)")
+        }
+        self.request = request
+        lastText = ""
+        task = recognizer.recognitionTask(with: request, resultHandler: onMainQueue { [weak self] text, isFinal, failure in
+            self?.heard(text, isFinal: isFinal, error: failure)
+        })
+    }
+
+    private func heard(_ text: String?, isFinal: Bool, error: NSError?) {
+        guard task != nil else { return }
+        if let text {
+            lastText = text
+            send(Update(text: text, final: isFinal))
+        }
+        guard isFinal || error != nil else { return }
+        if let error, !isFinal {
+            if lastText.isEmpty {
+                send(Update(error: "no-speech"))
+            } else {
+                send(Update(text: lastText, final: true))
+                note("speech ended: \(error.domain) \(error.code) \(error.localizedDescription)")
+            }
+        }
+        finish()
+    }
+
+    private func fail(_ code: String, _ message: String) {
+        note("dictation: \(message)")
+        send(Update(error: code, message: message))
+        finish()
+    }
+
+    private func stopAudio() {
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+    }
+
+    private func finish() {
+        stopAudio()
+        task?.cancel()
+        task = nil
+        request = nil
+        send(Update(end: true))
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     var window: NSWindow!
     var webView: WKWebView!
     let base = URL(string: "http://127.0.0.1:\(enginePort())/")!
     var waiting = false
+    lazy var dictation = Dictation { [weak self] update in self?.sendSpeech(update) }
+
+    func sendSpeech(_ update: Dictation.Update) {
+        guard let data = try? JSONEncoder().encode(update), let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__kerflSpeech?.(\(json))")
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
@@ -332,10 +488,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case "copy":
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(body["text"] as? String ?? "", forType: .string)
-        case "dictate":
-            window.makeFirstResponder(webView)
-            let started = NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
-            note("dictation started: \(started)")
+        case "speech-start":
+            dictation.start(language: body["lang"] as? String ?? Locale.current.identifier)
+        case "speech-stop":
+            dictation.stop()
         default:
             break
         }
@@ -359,7 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     /// With KERFL_APP_DEBUG set, prints what the page sees and saves a picture of it beside the engine log.
     func debugProbe() {
-        let probe = "JSON.stringify({ speech: typeof (window.SpeechRecognition || window.webkitSpeechRecognition), bridge: typeof window.kerflApp, clipboard: typeof navigator.clipboard?.writeText, sessions: document.getElementById('session-list')?.childElementCount, accounts: document.querySelectorAll('#panel .account').length })"
+        let probe = "JSON.stringify({ speech: window.SpeechRecognition?.name, bridge: typeof window.__kerflSpeech, clipboard: typeof navigator.clipboard?.writeText, sessions: document.getElementById('session-list')?.childElementCount, accounts: document.querySelectorAll('#panel .account').length })"
         webView.evaluateJavaScript(probe) { result, error in note("page: \(result ?? error ?? "nothing")") }
         webView.takeSnapshot(with: nil) { image, error in
             guard let image, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
