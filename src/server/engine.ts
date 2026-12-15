@@ -170,6 +170,10 @@ export class Engine {
     return this.running.has(sessionId);
   }
 
+  hasRunningTurns(): boolean {
+    return this.running.size > 0;
+  }
+
   hasTerminal(sessionId: string): boolean {
     return this.terminals.has(sessionId);
   }
@@ -199,23 +203,26 @@ export class Engine {
   }
 
   /**
-   * Takes a fresh usage reading for every logged-in account whose vendor can give one. Each reading costs
-   * one small request on that account, so this runs only when asked. Calls made while a check is running
-   * share it.
+   * Re-reads who each account is logged in as, then takes a fresh usage reading for every logged-in account
+   * whose vendor can give one. Each reading costs one small request on that account, so this runs only when
+   * asked. Calls made while a check is running share it.
    */
   checkUsage(): Promise<void> {
-    this.usageCheck ??= Promise.all(
-      this.config.accounts.map(async (account) => {
-        const check = this.drivers[account.vendor]?.checkUsage;
-        const state = this.state(account.id);
-        if (!check || state.loggedOut) return;
-        const { outcome, usage } = await check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS));
-        if (usage) state.usage = { ...usage, checkedAt: Date.now() };
-        if (outcome.status === "logged_out") state.loggedOut = true;
-        if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
-        if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
-      }),
-    )
+    this.usageCheck ??= this.refreshIdentities()
+      .then(() =>
+        Promise.all(
+          this.config.accounts.map(async (account) => {
+            const check = this.drivers[account.vendor]?.checkUsage;
+            const state = this.state(account.id);
+            if (!check || state.loggedOut) return;
+            const { outcome, usage } = await check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS));
+            if (usage) state.usage = { ...usage, checkedAt: Date.now() };
+            if (outcome.status === "logged_out") state.loggedOut = true;
+            if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+            if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
+          }),
+        ),
+      )
       .then(() => this.changed())
       .finally(() => {
         this.usageCheck = null;

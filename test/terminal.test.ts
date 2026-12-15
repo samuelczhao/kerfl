@@ -379,3 +379,34 @@ test("checking usage takes a reading on each logged-in account and clears a limi
   expect(byId["codex-a"]!.usage).toBeNull();
   expect(announced).toBeGreaterThan(0);
 });
+
+test("checking usage first re-reads who each account is, so a new login shows and gets a reading", async () => {
+  const store = new Store(":memory:");
+  const asked: string[] = [];
+  const claude: Driver = {
+    vendor: "claude",
+    runTurn: async () => ({ outcome: { status: "ok" }, nativeSessionId: null, text: "" }),
+    async checkUsage(account) {
+      asked.push(account.id);
+      return { outcome: { status: "ok" }, usage: { window: "seven_day", utilization: 0.1, resetsAt: null } };
+    },
+  };
+  const logins: Record<string, { email: string; loggedIn: boolean }> = {
+    "claude-a": { email: "one@example.com", loggedIn: true },
+    "claude-b": { email: "one@example.com", loggedIn: false },
+  };
+  const engine = new Engine(store, { port: 0, accounts: twoClaudes }, { claude }, {
+    identify: async (account) => ({ ...logins[account.id]!, plan: "max" }),
+  });
+  await engine.refreshIdentities();
+  expect(engine.accounts().map((status) => status.availability)).toEqual(["ok", "logged_out"]);
+
+  logins["claude-b"] = { email: "two@example.com", loggedIn: true };
+  await engine.checkUsage();
+
+  expect(asked.sort()).toEqual(["claude-a", "claude-b"]);
+  expect(engine.accounts().map((status) => [status.email, status.availability])).toEqual([
+    ["one@example.com", "ok"],
+    ["two@example.com", "ok"],
+  ]);
+});
