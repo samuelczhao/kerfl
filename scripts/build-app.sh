@@ -15,10 +15,10 @@ echo "Compiling the engine"
 bun build --compile --minify src/server/index.ts --outfile "$app/Contents/Resources/kerfl-engine" >/dev/null
 
 echo "Compiling the window app"
-swiftc -O -swift-version 5 -o "$app/Contents/MacOS/KerfL" mac/main.swift
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$app/Contents/MacOS/KerfL" mac/main.swift
 
 echo "Drawing the icon"
-swiftc -O -swift-version 5 -o "$build/make-icon" mac/make-icon.swift
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$build/make-icon" mac/make-icon.swift
 "$build/make-icon" "$build/KerfL.iconset"
 iconutil -c icns -o "$app/Contents/Resources/KerfL.icns" "$build/KerfL.iconset"
 
