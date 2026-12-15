@@ -98,17 +98,20 @@ svg {
 }
 
 #app {
+  --sidebar-w: 300px;
+  --panel-w: 330px;
+  position: relative;
   display: grid;
-  grid-template-columns: 300px minmax(0, 1fr) 330px;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
   height: 100%;
 }
 
 #app.no-sidebar {
-  grid-template-columns: 0 minmax(0, 1fr) 330px;
+  grid-template-columns: 0 minmax(0, 1fr) var(--panel-w);
 }
 
 #app.no-panel {
-  grid-template-columns: 300px minmax(0, 1fr) 0;
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0;
 }
 
 #app.no-sidebar.no-panel {
@@ -118,6 +121,60 @@ svg {
 #app.no-sidebar #sidebar,
 #app.no-panel #panel {
   display: none;
+}
+
+.resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s ease 0.08s;
+}
+
+.resizer:hover::after,
+.resizer:focus-visible::after,
+.resizer.dragging::after {
+  left: 3px;
+  width: 3px;
+  background: var(--blue);
+}
+
+#sidebar-resizer {
+  left: calc(var(--sidebar-w) - 5px);
+}
+
+#panel-resizer {
+  right: calc(var(--panel-w) - 5px);
+}
+
+#app.no-sidebar #sidebar-resizer,
+#app.no-panel #panel-resizer {
+  display: none;
+}
+
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body.resizing #main,
+body.resizing #sidebar,
+body.resizing #panel {
+  pointer-events: none;
 }
 
 .icon-button {
@@ -927,14 +984,15 @@ dialog select {
 @media (max-width: 1100px) {
   #app,
   #app.no-sidebar {
-    grid-template-columns: 300px minmax(0, 1fr) 0;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0;
   }
 
   #app.no-sidebar {
     grid-template-columns: 0 minmax(0, 1fr) 0;
   }
 
-  #panel {
+  #panel,
+  #panel-resizer {
     display: none;
   }
 }

@@ -1076,6 +1076,70 @@ function setPane(className: "no-sidebar" | "no-panel", hidden: boolean): void {
   localStorage.setItem(`kerfl.${className}`, hidden ? "1" : "");
   $("show-sidebar").hidden = !appEl.classList.contains("no-sidebar");
 }
+const PANE_WIDTHS = {
+  sidebar: { min: 200, max: 560, initial: 300 },
+  panel: { min: 260, max: 720, initial: 330 },
+} as const;
+const MAIN_MIN_WIDTH = 420;
+type ResizablePane = keyof typeof PANE_WIDTHS;
+
+function paneWidth(pane: ResizablePane): number {
+  const saved = Number(localStorage.getItem(`kerfl.${pane}-width`));
+  return saved > 0 ? saved : PANE_WIDTHS[pane].initial;
+}
+
+/** Sets a side pane's width, kept within its limits and leaving the conversation at least MAIN_MIN_WIDTH wide. */
+function setPaneWidth(pane: ResizablePane, width: number, save = true): void {
+  const other: ResizablePane = pane === "sidebar" ? "panel" : "sidebar";
+  const room = appEl.clientWidth - $(other).offsetWidth - MAIN_MIN_WIDTH;
+  const { min, max } = PANE_WIDTHS[pane];
+  const next = Math.round(Math.max(min, Math.min(max, room, width)));
+  appEl.style.setProperty(`--${pane}-w`, `${next}px`);
+  if (save) localStorage.setItem(`kerfl.${pane}-width`, String(next));
+}
+
+function makeResizable(handle: HTMLElement, pane: ResizablePane): void {
+  const widthAt = (clientX: number) => {
+    const box = appEl.getBoundingClientRect();
+    return pane === "sidebar" ? clientX - box.left : box.right - clientX;
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add("dragging");
+    document.body.classList.add("resizing");
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (handle.hasPointerCapture(event.pointerId)) setPaneWidth(pane, widthAt(event.clientX), false);
+  });
+  const finish = (event: PointerEvent) => {
+    if (!handle.hasPointerCapture(event.pointerId)) return;
+    handle.releasePointerCapture(event.pointerId);
+    handle.classList.remove("dragging");
+    document.body.classList.remove("resizing");
+    setPaneWidth(pane, widthAt(event.clientX));
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  handle.addEventListener("dblclick", () => setPaneWidth(pane, PANE_WIDTHS[pane].initial));
+  handle.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const step = (event.key === "ArrowRight" ? 16 : -16) * (pane === "sidebar" ? 1 : -1);
+    setPaneWidth(pane, paneWidth(pane) + step);
+  });
+}
+
+makeResizable($("sidebar-resizer"), "sidebar");
+makeResizable($("panel-resizer"), "panel");
+setPaneWidth("sidebar", paneWidth("sidebar"), false);
+setPaneWidth("panel", paneWidth("panel"), false);
+window.addEventListener("resize", () => {
+  setPaneWidth("sidebar", paneWidth("sidebar"), false);
+  setPaneWidth("panel", paneWidth("panel"), false);
+});
+
 $("hide-sidebar").addEventListener("click", () => setPane("no-sidebar", true));
 $("show-sidebar").addEventListener("click", () => setPane("no-sidebar", false));
 $("toggle-panel").addEventListener("click", () => setPane("no-panel", !appEl.classList.contains("no-panel")));
