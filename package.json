@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "bun --hot src/server/index.ts",
     "start": "bun src/server/index.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "app": "bash scripts/build-app.sh"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",

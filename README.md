@@ -26,8 +26,9 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 
 The Accounts panel shows each account's latest usage reading: how much of the plan limit is used, when it
 resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
-takes a fresh one on every logged-in Claude account at once; each costs one small Haiku request on that
-account, so KerfL never does it on its own. Claude Code reports the limit that is closest to running out
+first re-reads which email each account folder is logged into, so a new `/login` shows up, then takes a fresh
+reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
+KerfL never does it on its own. Claude Code reports the limit that is closest to running out
 (weekly in practice), not every limit. Codex has no reading yet.
 
 ## Terminal
@@ -82,14 +83,40 @@ What needs a question is decided by Claude Code, so your own Claude settings app
 
 Tool calls are saved with the transcript. Click one to see its result.
 
-## Run
+## Mac app
+
+```bash
+bun install
+bun run app
+```
+
+This builds `KerfL.app` and installs it in `~/Applications`; open it from there or from Spotlight. The app is
+two parts:
+
+- **The engine** runs the sessions. The app registers it with macOS as a background service
+  (`~/Library/LaunchAgents/app.kerfl.engine.plist`), so it starts at login, keeps running when the window is
+  closed or the app quits, and comes back if it crashes. It starts through your login shell, so agents find
+  the same programs a Terminal tab does. Its log is `~/.kerfl/engine.log`.
+- **The window** shows the engine's page. Closing it leaves KerfL in the Dock. **Quit KerfL** (⌘Q) leaves
+  the engine running; **Quit KerfL and Stop Engine** (⌥⌘Q) stops it too. **Restart Engine** picks up a new
+  build; it ends open terminals, and what was said in them is copied into the chat first.
+
+While a turn is running or a terminal is open, the engine holds `caffeinate -i`, so the Mac does not fall
+asleep on its own. Closing a laptop's lid still sleeps it.
+
+In the app, the microphone button starts macOS dictation, and copy buttons use the Mac's clipboard.
+
+Rebuilding (`bun run app`) replaces the app; the engine keeps the old build until you restart it.
+
+## Run without the app
 
 ```bash
 bun start
 ```
 
-Then open http://127.0.0.1:4455. Run `bun install` once first; the only dependency is xterm.js, for the
-terminal panel. `bun test` runs the unit tests.
+Then open http://127.0.0.1:4455. If the app's engine is already running, this one stops and says so; use
+another port and home (`PORT=4466 KERFL_HOME=/tmp/kerfl bun start`) for a second copy. `bun test` runs the
+unit tests.
 
 ## Accounts
 
@@ -129,7 +156,9 @@ never reaches another.
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
+| Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |
+| Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
 
 KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
 and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.

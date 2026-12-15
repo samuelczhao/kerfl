@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Builds KerfL.app and installs it in ~/Applications (or $KERFL_APP_DIR). Run it with `bun run app`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+build=dist
+app="$build/KerfL.app"
+dest="${KERFL_APP_DIR:-$HOME/Applications}/KerfL.app"
+label=app.kerfl.engine
+
+rm -rf "$app" "$build/KerfL.iconset"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+
+echo "Compiling the engine"
+bun build --compile --minify src/server/index.ts --outfile "$app/Contents/Resources/kerfl-engine" >/dev/null
+
+echo "Compiling the window app"
+swiftc -O -swift-version 5 -o "$app/Contents/MacOS/KerfL" mac/main.swift
+
+echo "Drawing the icon"
+swiftc -O -swift-version 5 -o "$build/make-icon" mac/make-icon.swift
+"$build/make-icon" "$build/KerfL.iconset"
+iconutil -c icns -o "$app/Contents/Resources/KerfL.icns" "$build/KerfL.iconset"
+
+version="0.1.$(git rev-list --count HEAD)"
+sed "s/__VERSION__/$version/g" mac/Info.plist > "$app/Contents/Info.plist"
+codesign --force --sign - "$app/Contents/Resources/kerfl-engine"
+codesign --force --sign - "$app"
+
+mkdir -p "$(dirname "$dest")"
+rm -rf "$dest"
+ditto "$app" "$dest"
+echo "Installed $dest ($version)"
+
+if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
+  echo "The engine is still running the previous build. Use KerfL → Restart Engine when no session is working."
+fi

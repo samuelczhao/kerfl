@@ -968,12 +968,19 @@ type Recognizer = {
   stop(): void;
 };
 const speech = window as unknown as { SpeechRecognition?: new () => Recognizer; webkitSpeechRecognition?: new () => Recognizer };
+/** Set by the KerfL Mac app, whose window hands dictation to macOS instead of the browser's speech service. */
+const nativeApp = (window as unknown as { kerflApp?: { dictate(): void } }).kerflApp;
 const NO_DICTATION = "Dictation is not available in this browser. On a Mac, press the microphone key (or Fn twice) to dictate into the box.";
 let recognizer: Recognizer | null = null;
 
 function toggleDictation(): void {
   if (recognizer) {
     recognizer.stop();
+    return;
+  }
+  if (nativeApp) {
+    promptEl.focus();
+    nativeApp.dictate();
     return;
   }
   const Recognition = speech.SpeechRecognition ?? speech.webkitSpeechRecognition;

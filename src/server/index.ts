@@ -2,6 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
+import { KeepAwake } from "./awake.ts";
 import { loadConfig, kerflHome } from "./config.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
@@ -17,6 +18,10 @@ const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));
 const drivers = { claude: claudeDriver, codex: codexDriver };
 const port = Number(process.env.PORT ?? config.port);
+if (await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.timeout(1000) }).then((reply) => reply.ok, () => false)) {
+  console.error(`Another KerfL is already running on port ${port}, so this one is stopping.`);
+  process.exit(0);
+}
 const engine = new Engine(store, config, drivers, {
   checkpoint: checkpointWorkingFolder,
   toolServerUrl: (sessionId, options) => `http://127.0.0.1:${port}/mcp/${sessionId}${options?.refuseCalls ? "?side=1" : ""}`,
@@ -88,8 +93,11 @@ async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
   }
 }
 
+const awake = new KeepAwake();
+
 setInterval(() => {
   for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
+  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns());
 }, TERMINAL_WATCH_MS);
 
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
