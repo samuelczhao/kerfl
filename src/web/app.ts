@@ -1419,20 +1419,45 @@ async function forkCurrent(): Promise<void> {
   }
 }
 
-/** Asks a question on the side: the answer shows in a card and is not added to the session. */
+const sideThreads = new Map<string, HTMLElement>();
+
+/** The Side questions tab of a session: each question with its answer, and a box to ask another. */
+function sideThread(sessionId: string): HTMLElement {
+  const existing = sideThreads.get(sessionId);
+  if (existing) return existing;
+  const thread = el("div", "panel-doc side-thread");
+  const form = el("form", "side-ask");
+  const input = el("input");
+  input.placeholder = "Ask another side question";
+  input.setAttribute("aria-label", "Side question");
+  form.append(input);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const question = input.value.trim();
+    input.value = "";
+    if (question) void askOnTheSide(question);
+  });
+  thread.append(el("p", "panel-empty", "Answered from this session's context. Not added to the session."), form);
+  sideThreads.set(sessionId, thread);
+  return thread;
+}
+
+/** Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. */
 async function askOnTheSide(question: string): Promise<void> {
   if (!current) return;
-  const card = el("div", "side-answer");
-  const close = iconButton("close", "Dismiss", "icon-button close");
-  close.addEventListener("click", () => card.remove());
-  const body = el("div", "msg", "Thinking…");
-  card.append(close, el("div", "who", "Side question · not added to the session"), el("p", "question", question), body);
-  addNode(card);
+  const sessionId = current.id;
+  const thread = sideThread(sessionId);
+  const entry = el("div", "side-entry");
+  const answer = el("div", "answer", "Thinking…");
+  entry.append(el("p", "question", question), answer);
+  thread.insertBefore(entry, thread.querySelector(".side-ask"));
+  openPanelTab({ id: "side", title: "Side questions", body: thread });
+  entry.scrollIntoView({ block: "nearest" });
   try {
-    const reply = await api<{ answer: string }>(`/api/sessions/${current.id}/side-question`, "POST", { text: question });
-    body.replaceChildren(renderRichText(reply.answer));
+    const reply = await api<{ answer: string }>(`/api/sessions/${sessionId}/side-question`, "POST", { text: question });
+    answer.replaceChildren(renderRichText(reply.answer));
   } catch (error) {
-    body.textContent = errorText(error);
+    answer.textContent = errorText(error);
   }
 }
 

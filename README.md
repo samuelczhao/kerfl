@@ -16,8 +16,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   A new Claude session starts on Fable at extra high, and a sub-session on Opus at extra high; both names
   follow that family's newest model. Codex sessions keep Codex's own defaults.
 - **Stop**: the button in the message box, Esc, or `/stop`.
-- **Side question**: `/btw your question`, also while a turn is running. The answer shows in a card and is not
-  added to the session. Claude answers from a fork of its own conversation, in plan mode.
+- **Side question**: `/btw your question`, also while a turn is running. The answer opens in the side panel's
+  Side questions tab, where you can ask the next one, and is not added to the session. Claude answers from a fork of its own conversation, in plan mode.
 - **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
   forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where

@@ -564,34 +564,16 @@ body.resizing #panel {
   font-size: 13px;
 }
 
-.msg.note,
-.side-answer {
+.msg.note {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
 }
 
-.msg .who,
-.side-answer .who {
+.msg .who {
   margin-bottom: 4px;
   color: var(--muted);
   font-size: 12px;
-}
-
-.side-answer {
-  position: relative;
-  background: var(--code);
-}
-
-.side-answer .close {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-}
-
-.side-answer .question {
-  margin: 0 28px 8px 0;
-  font-weight: 500;
 }
 
 code {
@@ -1692,4 +1674,35 @@ dialog select {
 .accounts-popover .panel-section {
   margin-bottom: 0;
   border-bottom: 0;
+}
+
+.side-thread .panel-empty {
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+
+.side-entry {
+  padding: 10px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.side-entry .question {
+  margin: 0 0 6px;
+  font-weight: 500;
+}
+
+.side-entry .answer > :first-child {
+  margin-top: 0;
+}
+
+.side-ask input {
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
 }
