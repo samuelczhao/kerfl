@@ -100,8 +100,9 @@ export function survivingFolder(cwd: string): string {
 
 /**
  * Opens each Claude app session in KerfL with its whole conversation. The KerfL copy resumes from the app's
- * conversation as a fork, so the app's own copy is never written to. Running it again brings over turns the
- * app added since, for copies that have not yet run a turn of their own in KerfL.
+ * conversation as a fork, so the app's own copy is never written to. Running it again rebuilds the transcript
+ * from the app's conversation, bringing over turns said there since, for copies that have not yet run a turn
+ * of their own in KerfL; KerfL's own notes in them are kept.
  */
 export async function importClaudeAppSessions(
   store: Store,
@@ -186,13 +187,20 @@ async function catchUp(
 ): Promise<boolean> {
   const cursor = store.getCursor(existing.session.id, "claude");
   if (!cursor.forkOnResume || isRunning(existing.session.id)) return false;
-  const turns = parseClaudeTurns(found.raw, existing.until);
-  if (!turns.length && cursor.nativeSessionId === app.nativeSessionId) return false;
+  const turns = parseClaudeTurns(found.raw, 0);
+  const current = store.listMessages(existing.session.id);
+  const said = current.filter((message) => message.role !== "system");
+  const unchanged = said.length === turns.length && said.every((message, index) => message.role === turns[index]!.role && message.text === turns[index]!.text);
+  if (unchanged && cursor.nativeSessionId === app.nativeSessionId) return false;
+
   await placeConversation(found.path, account, existing.session.cwd, app.nativeSessionId);
-  for (const turn of turns) {
-    store.appendMessage(existing.session.id, { role: turn.role, vendor: turn.role === "assistant" ? "claude" : null, accountId: turn.role === "assistant" ? existing.session.accountId : null, text: turn.text, createdAt: turn.at });
-  }
-  store.setCursor(existing.session.id, "claude", { nativeSessionId: app.nativeSessionId, seenSeq: store.lastSeq(existing.session.id), forkOnResume: true });
+  const notes = current.filter((message) => message.role === "system");
+  const rebuilt = [
+    ...turns.map((turn) => ({ role: turn.role, vendor: turn.role === "assistant" ? ("claude" as const) : null, accountId: turn.role === "assistant" ? found.account.id : null, text: turn.text, createdAt: turn.at ?? 0 })),
+    ...notes,
+  ].sort((a, b) => a.createdAt - b.createdAt);
+  store.replaceMessages(existing.session.id, rebuilt);
+  store.setCursor(existing.session.id, "claude", { nativeSessionId: app.nativeSessionId, seenSeq: rebuilt.length, forkOnResume: true });
   store.markImported(existing.session.id, app.appId, turns.at(-1)?.at ?? existing.until, app.lastActivityAt);
-  return turns.length > 0;
+  return !unchanged;
 }

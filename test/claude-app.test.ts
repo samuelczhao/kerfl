@@ -100,6 +100,43 @@ test("an imported session sits in the list where the Claude app last had activit
   ]);
 });
 
+test("the Claude app's own notices are left out, while a sub-session's brief, messages from other sessions and pastes are kept", () => {
+  const raw =
+    said("user", "Background (from the session that started this one): check the install", "2026-12-01T10:00:00Z", { turnOrigin: "host_synthetic" }) +
+    said("user", "<side-sessions-event>None of the sessions you started is working now.</side-sessions-event>", "2026-12-01T10:01:00Z", { turnOrigin: "sdk" }) +
+    said("user", "<ci-monitor-event>checks failed</ci-monitor-event>", "2026-12-01T10:02:00Z", { turnOrigin: "auto_continuation" }) +
+    said("user", "Scheduled nudge from the app", "2026-12-01T10:03:00Z", { turnOrigin: "host_synthetic" }) +
+    said("user", "Another Claude session sent this: rebase first", "2026-12-01T10:04:00Z", { turnOrigin: "peer", origin: { kind: "peer" } }) +
+    said("user", '<pasted_content id="ab12">\nthe log\n</pasted_content> what broke?', "2026-12-01T10:05:00Z", { turnOrigin: "human", origin: { kind: "human" } });
+  expect(parseClaudeTurns(raw, 0).map((turn) => turn.text)).toEqual([
+    "Background (from the session that started this one): check the install",
+    "Another Claude session sent this: rebase first",
+    "the log\n what broke?",
+  ]);
+});
+
+test("bringing a session over again rebuilds its transcript from the app's conversation and keeps KerfL's own notes", async () => {
+  const { app, parentFile, accounts } = fixture();
+  const store = new Store(":memory:");
+  const sessions = await listClaudeAppSessions(app);
+  await importClaudeAppSessions(store, accounts, sessions, () => false);
+  const parent = store.findImported("local_parent")!.session;
+  store.appendMessage(parent.id, { role: "system", vendor: null, accountId: null, text: "Switched accounts.", createdAt: Date.parse("2026-12-01T10:01:30Z") });
+  store.replaceMessages(parent.id, [{ role: "user", vendor: null, accountId: null, text: "stale copy", createdAt: 1 }, ...store.listMessages(parent.id)]);
+  appendFileSync(parentFile, said("assistant", "Released.", "2026-12-01T10:03:00Z"));
+
+  expect((await importClaudeAppSessions(store, accounts, sessions, () => false)).updated).toBe(1);
+  expect(store.listMessages(parent.id).map((message) => `${message.seq}:${message.role}:${message.text}`)).toEqual([
+    "1:user:plan the release",
+    "2:assistant:Here is the plan.",
+    "3:system:Switched accounts.",
+    "4:user:go",
+    "5:assistant:Released.",
+  ]);
+  expect(store.getCursor(parent.id, "claude")).toMatchObject({ seenSeq: 5, forkOnResume: true });
+  expect((await importClaudeAppSessions(store, accounts, sessions, () => false)).updated).toBe(0);
+});
+
 test("skips a session whose conversation file is in no account folder", async () => {
   const { app } = fixture();
   const store = new Store(":memory:");

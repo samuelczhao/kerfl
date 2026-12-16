@@ -253,10 +253,15 @@ export async function claudeTurnsSince(account: Account, nativeSessionId: string
 }
 
 const SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+const PASTED_TAG = /<\/?pasted_content[^>]*>/g;
+const APP_NOTICE_ORIGINS = new Set(["host_synthetic", "auto_continuation", "system", "task_notification"]);
+const APP_NOTICE_TEXT = /^(<(side-sessions-event|ci-monitor-event|artifact-content-authored)|\[Cross-session idle notice|This session is being continued from a previous conversation|The app was quit while you)/;
+const SUB_SESSION_BRIEF = /^(Background|Task) \(from the session that started this one/;
 
 /**
  * The words said in a Claude Code conversation file after `sinceMs`: what the user typed and the agent's text,
- * without tool traffic, summaries, system reminders or local command echoes.
+ * without tool traffic, summaries, system reminders, local command echoes, or the notices the Claude app sends
+ * its agent on its own. A sub-session's brief and messages from other sessions are kept.
  */
 export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
   const turns: NativeTurn[] = [];
@@ -271,8 +276,9 @@ export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
     if (entry.isSidechain || entry.isMeta || entry.isCompactSummary || !(at > sinceMs)) continue;
     const content = entry.message?.content;
     if (entry.type === "user" && typeof content === "string") {
-      const text = content.replace(SYSTEM_REMINDER, "").trim();
-      if (text && !LOCAL_COMMAND_TEXT.test(text)) turns.push({ role: "user", text, at });
+      const text = content.replace(SYSTEM_REMINDER, "").replace(PASTED_TAG, "").trim();
+      const notice = APP_NOTICE_TEXT.test(text) || (APP_NOTICE_ORIGINS.has(entry.turnOrigin) && !SUB_SESSION_BRIEF.test(text));
+      if (text && !notice && !LOCAL_COMMAND_TEXT.test(text)) turns.push({ role: "user", text, at });
     } else if (entry.type === "assistant" && Array.isArray(content) && entry.message?.model !== "<synthetic>") {
       const text = content
         .filter((block) => block?.type === "text" && block.text)
