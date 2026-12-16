@@ -625,9 +625,24 @@ body.resizing #panel {
 .msg p,
 .msg ul,
 .msg ol,
+.msg h2,
 .msg h3,
-.msg h4 {
+.msg h4,
+.msg h5 {
   margin: 0 0 10px;
+}
+
+.msg * + h2,
+.msg * + h3,
+.msg * + h4,
+.msg * + h5,
+.file-view .file-body * + h2,
+.file-view .file-body * + h3,
+.file-view .file-body * + h4,
+.plan * + h2,
+.plan * + h3,
+.plan * + h4 {
+  margin-top: 18px;
 }
 
 .msg p {
@@ -639,12 +654,44 @@ body.resizing #panel {
   margin-bottom: 0;
 }
 
-.msg h3 {
-  font-size: 16px;
+.msg h2,
+.file-view .file-body h2,
+.plan h2 {
+  font-size: 20px;
+  line-height: 1.3;
 }
 
-.msg h4 {
+.msg h3,
+.file-view .file-body h3,
+.plan h3 {
+  font-size: 17px;
+}
+
+.msg h4,
+.file-view .file-body h4,
+.plan h4 {
   font-size: 15px;
+}
+
+.msg h5,
+.file-view .file-body h5,
+.plan h5 {
+  font-size: 14px;
+}
+
+li.task {
+  list-style: none;
+  margin-left: -20px;
+}
+
+li.task > input {
+  margin: 0 7px 0 0;
+  vertical-align: -1px;
+  accent-color: var(--green);
+}
+
+del {
+  color: var(--muted);
 }
 
 .msg ul,

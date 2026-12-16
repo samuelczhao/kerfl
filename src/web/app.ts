@@ -456,7 +456,7 @@ async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "ef
 
 /* Transcript */
 
-const INLINE = /(`[^`\n]+`)|\*\*(.+?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
+const INLINE = /(`[^`\n]+`)|\*\*(.+?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>)\]]+)|~~([^~\n]+?)~~/g;
 const GITHUB_LINK = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)\/?(?:[?#].*)?$/;
 
 /**
@@ -466,9 +466,14 @@ const GITHUB_LINK = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)
 function inline(target: HTMLElement, text: string, links = true): void {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
-    const [whole, code, bold, before, italic, label, href, bare] = match;
+    const [whole, code, bold, before, italic, label, href, bare, struck] = match;
     target.append(text.slice(last, match.index));
     if (code) target.append(el("code", undefined, code.slice(1, -1)));
+    else if (struck !== undefined) {
+      const del = el("del");
+      inline(del, struck, links);
+      target.append(del);
+    }
     else if (bold !== undefined) {
       const strong = el("strong");
       inline(strong, bold, links);
@@ -670,7 +675,16 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
         lists.push({ node: list, indent });
       }
       const li = el("li");
-      inline(li, item[3]!);
+      const task = /^\[([ xX])\]\s+(.*)$/.exec(item[3]!);
+      if (task) {
+        const box = el("input") as HTMLInputElement;
+        box.type = "checkbox";
+        box.checked = task[1] !== " ";
+        box.disabled = true;
+        li.className = "task";
+        li.append(box);
+        inline(li, task[2]!);
+      } else inline(li, item[3]!);
       lists.at(-1)!.node.append(li);
       continue;
     }
@@ -684,7 +698,7 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
     if (heading) {
       flush();
       lists = [];
-      const h = el(heading[1]!.length <= 2 ? "h3" : "h4");
+      const h = el(`h${Math.min(heading[1]!.length + 1, 5)}`);
       inline(h, heading[2]!);
       target.append(h);
     } else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
