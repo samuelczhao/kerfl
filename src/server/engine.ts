@@ -5,7 +5,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -19,6 +19,8 @@ const SIDE_QUESTION_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_LIMIT_MS = 60 * 60 * 1000;
 const USAGE_CHECK_TIMEOUT_MS = 90 * 1000;
 const MAX_DEPTH = 3;
+const COMMAND_LIST_TTL_MS = 10 * 60 * 1000;
+const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
 const MAX_CHILDREN = 8;
 const REPORT_CHARS = 6000;
 const APPROVAL_DETAIL_CHARS = 4000;
@@ -142,6 +144,7 @@ type AttemptResult = { retry: { producedOutput: boolean } } | { end: AttemptEnd 
  */
 export class Engine {
   private readonly accountState = new Map<string, AccountState>();
+  private readonly commandLists = new Map<string, { at: number; list: Promise<SlashCommand[]> }>();
   private readonly subscribers = new Map<string, Set<(event: UiEvent) => void>>();
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
@@ -529,6 +532,25 @@ export class Engine {
    * native conversation, so it can be asked while a turn is running.
    * @throws {Error} when the vendor is not set up or the answer could not be produced.
    */
+  /**
+   * The commands the session's vendor app offers after "/", for the session's account and folder. A list is
+   * kept for ten minutes per account and folder; one that came back empty is asked for again next time.
+   */
+  async slashCommands(sessionId: string): Promise<SlashCommand[]> {
+    const session = this.store.requireSession(sessionId);
+    const driver = this.drivers[session.vendor];
+    if (!driver?.listCommands) return [];
+    const account = this.account(session.accountId);
+    const key = `${account.id}\n${session.cwd}`;
+    const kept = this.commandLists.get(key);
+    if (kept && Date.now() - kept.at < COMMAND_LIST_TTL_MS) return kept.list;
+    const list = driver.listCommands(account, session.cwd, AbortSignal.timeout(COMMAND_LIST_TIMEOUT_MS)).catch(() => []);
+    this.commandLists.set(key, { at: Date.now(), list });
+    const commands = await list;
+    if (!commands.length) this.commandLists.delete(key);
+    return commands;
+  }
+
   async sideQuestion(sessionId: string, question: string): Promise<string> {
     const session = this.store.requireSession(sessionId);
     const driver = this.drivers[session.vendor];

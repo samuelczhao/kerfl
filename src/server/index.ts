@@ -442,6 +442,10 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/commands": {
+      GET: handle(async (request) => json(await engine.slashCommands(request.params.id))),
+    },
+
     "/api/sessions/:id/side-question": {
       POST: handle(async (request) => {
         const input = await body(request);

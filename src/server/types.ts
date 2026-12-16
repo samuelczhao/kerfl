@@ -111,6 +111,19 @@ export interface NativeTurn {
 }
 
 /** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */
+/** A command the vendor's own app accepts after "/", as that app's menu describes it. */
+export interface SlashCommand {
+  /** What follows the "/" when the command is typed. */
+  name: string;
+  /** The name the vendor's menu shows, when it differs from what is typed. */
+  label?: string;
+  description: string;
+  argumentHint: string;
+  /** Where the command comes from, such as "user", "project" or a plugin name; empty for the app's own. */
+  source: string;
+  builtin: boolean;
+}
+
 export interface Driver {
   vendor: Vendor;
   /** True when `forkNative` is honoured; otherwise a fork starts from the transcript. */
@@ -127,6 +140,8 @@ export interface Driver {
   checkUsage?(account: Account, signal: AbortSignal): Promise<{ outcome: TurnOutcome; usage: UsageReading | null }>;
   /** Whether a native conversation recorded, after `sinceMs`, that its account ran out of usage or was logged out. */
   accountTrouble?(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null>;
+  /** The commands the vendor's app offers after "/" for this account in this folder, without running a model. */
+  listCommands?(account: Account, cwd: string, signal: AbortSignal): Promise<SlashCommand[]>;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */

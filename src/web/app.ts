@@ -1,6 +1,6 @@
 import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Message, Session, TodoItem, ToolCall } from "../server/types.ts";
+import type { AgentEvent, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -1595,7 +1595,7 @@ async function askOnTheSide(question: string): Promise<void> {
 
 /** Handles the commands KerfL answers itself; returns false for anything that should go to the agent. */
 function runCommand(text: string): boolean {
-  const [, name, rest = ""] = /^\/(\w+)\s*([\s\S]*)$/.exec(text) ?? [];
+  const [, name, rest = ""] = /^\/([\w:-]+)(?:\s+([\s\S]*))?$/.exec(text) ?? [];
   const argument = rest.trim();
   if (name === "btw" && argument) void askOnTheSide(argument);
   else if (name === "fork") void forkCurrent();
@@ -1611,6 +1611,143 @@ function runCommand(text: string): boolean {
 
 function stopTurn(): void {
   if (current && running) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
+}
+
+/* The / menu */
+
+interface MenuCommand {
+  name: string;
+  label: string;
+  description: string;
+  argumentHint: string;
+  source: string;
+}
+
+const KERFL_COMMANDS: MenuCommand[] = [
+  { name: "btw", argumentHint: "<question>", description: "Ask a side question; the answer stays out of the conversation" },
+  { name: "fork", argumentHint: "", description: "Copy this session into a new one" },
+  { name: "terminal", argumentHint: "", description: "Open this session in the app's own terminal view" },
+  { name: "rename", argumentHint: "[title]", description: "Rename this session" },
+  { name: "model", argumentHint: "<model>", description: "Change this session's model" },
+  { name: "effort", argumentHint: "<low | medium | high | xhigh | max>", description: "Change this session's effort" },
+  { name: "stop", argumentHint: "", description: "Stop the turn that is running" },
+].map((command) => ({ ...command, label: command.name, source: "KerfL" }));
+const KERFL_COMMAND_NAMES = new Set(KERFL_COMMANDS.map((command) => command.name));
+const COMMAND_RETRY_MS = 30 * 1000;
+
+const commandMenu = $("command-menu");
+const vendorCommands = new Map<string, { at: number; items: MenuCommand[] | null }>();
+let menuItems: MenuCommand[] = [];
+let menuIndex = 0;
+let menuLoading = false;
+let menuDismissedAt: string | null = null;
+
+/** The app's own commands for this session's account and folder, or null while KerfL is still asking for them. */
+function appCommands(session: Session): MenuCommand[] | null {
+  const key = `${session.id}\n${session.accountId}\n${session.cwd}`;
+  const kept = vendorCommands.get(key);
+  if (kept && (kept.items === null || kept.items.length || Date.now() - kept.at < COMMAND_RETRY_MS)) return kept.items;
+  vendorCommands.set(key, { at: Date.now(), items: null });
+  api<SlashCommand[]>(`/api/sessions/${session.id}/commands`)
+    .catch(() => [])
+    .then((commands) => {
+      const items = commands
+        .filter((command) => !KERFL_COMMAND_NAMES.has(command.name))
+        .map((command) => ({ name: command.name, label: command.label ?? command.name, description: command.description, argumentHint: command.argumentHint, source: command.source }));
+      vendorCommands.set(key, { at: Date.now(), items });
+      if (current?.id === session.id) updateCommandMenu();
+    });
+  return null;
+}
+
+/** Commands whose name starts with the query come first, then those whose name contains it, then those whose description does. */
+function rankCommands(commands: MenuCommand[], query: string): MenuCommand[] {
+  const wanted = query.toLowerCase();
+  const rank = (command: MenuCommand): number => {
+    const names = [command.name, command.label].map((name) => name.toLowerCase());
+    if (names.some((name) => name.startsWith(wanted) || name.slice(name.indexOf(":") + 1).startsWith(wanted))) return 0;
+    if (names.some((name) => name.includes(wanted))) return 1;
+    return command.description.toLowerCase().includes(wanted) ? 2 : 3;
+  };
+  return commands
+    .map((command) => ({ command, rank: rank(command) }))
+    .filter((entry) => entry.rank < 3)
+    .sort((a, b) => a.rank - b.rank)
+    .map((entry) => entry.command);
+}
+
+function hideCommandMenu(): void {
+  commandMenu.hidden = true;
+  menuItems = [];
+}
+
+function updateCommandMenu(): void {
+  const match = current && !promptEl.disabled && document.activeElement === promptEl ? /^\/(\S*)$/.exec(promptEl.value) : null;
+  if (!current || !match || promptEl.value === menuDismissedAt) return hideCommandMenu();
+  const fromApp = appCommands(current);
+  const chosen = menuItems[menuIndex]?.name;
+  menuItems = rankCommands([...KERFL_COMMANDS, ...(fromApp ?? [])], match[1]!);
+  menuIndex = Math.max(0, menuItems.findIndex((command) => command.name === chosen));
+  menuLoading = fromApp === null;
+  renderCommandMenu();
+}
+
+function renderCommandMenu(): void {
+  commandMenu.replaceChildren();
+  menuItems.forEach((command, index) => {
+    const row = el("div", index === menuIndex ? "command-item active" : "command-item");
+    row.setAttribute("role", "option");
+    const name = el("span", "command-name", `/${command.label}`);
+    if (command.argumentHint) name.append(el("span", "command-hint", ` ${command.argumentHint}`));
+    row.append(name, el("span", "command-description", command.description), el("span", "command-source", command.source));
+    row.title = command.description;
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      pickCommand(command, false);
+    });
+    row.addEventListener("mousemove", () => {
+      if (menuIndex === index) return;
+      menuIndex = index;
+      commandMenu.querySelectorAll(".command-item").forEach((item, at) => item.classList.toggle("active", at === index));
+    });
+    commandMenu.append(row);
+  });
+  if (menuLoading) commandMenu.append(el("div", "command-empty", `Getting ${appName()}'s commands…`));
+  else if (!menuItems.length) commandMenu.append(el("div", "command-empty", "No command matches. Enter sends it as typed."));
+  commandMenu.hidden = false;
+  commandMenu.querySelector(".command-item.active")?.scrollIntoView({ block: "nearest" });
+}
+
+/** Fills the command in; with `run`, also sends it when it needs nothing more after its name. */
+function pickCommand(command: MenuCommand, run: boolean): void {
+  promptEl.value = `/${command.name} `;
+  hideCommandMenu();
+  growPrompt();
+  renderControls();
+  promptEl.focus();
+  const needsMore = /^</.test(command.argumentHint.trim());
+  if (run && !needsMore) void submitPrompt();
+}
+
+/** Handles a key while the menu is open; true when the key was used. */
+function commandMenuKey(event: KeyboardEvent): boolean {
+  if (commandMenu.hidden) return false;
+  if (event.key === "Escape") {
+    menuDismissedAt = promptEl.value;
+    hideCommandMenu();
+    return true;
+  }
+  if (!menuItems.length) return false;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    menuIndex = (menuIndex + (event.key === "ArrowDown" ? 1 : menuItems.length - 1)) % menuItems.length;
+    renderCommandMenu();
+    return true;
+  }
+  if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.isComposing)) {
+    pickCommand(menuItems[menuIndex]!, event.key === "Enter");
+    return true;
+  }
+  return false;
 }
 
 function growPrompt(): void {
@@ -1715,10 +1852,15 @@ $("composer").addEventListener("submit", (event) => {
 promptEl.addEventListener("input", () => {
   growPrompt();
   renderControls();
+  updateCommandMenu();
 });
+promptEl.addEventListener("focus", updateCommandMenu);
+promptEl.addEventListener("blur", hideCommandMenu);
 
 promptEl.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+  if (commandMenuKey(event)) {
+    event.preventDefault();
+  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     void submitPrompt();
   } else if (event.key === "Escape" && running && !promptEl.value) {

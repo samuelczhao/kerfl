@@ -455,3 +455,23 @@ test("an account whose saved login was issued for another account names the acco
     ["me@example.com", null],
   ]);
 });
+
+test("the / menu asks the vendor once per account and folder, asks again after an empty answer, and is empty for a vendor without one", async () => {
+  const ctx = setup(() => reply("ok", "claude-native"));
+  const asked: string[] = [];
+  let answer = [] as { name: string; description: string; argumentHint: string; source: string; builtin: boolean }[];
+  const claude = (ctx.engine as unknown as { drivers: Record<string, Driver> }).drivers.claude!;
+  claude.listCommands = async (account, cwd) => {
+    asked.push(`${account.id}:${cwd}`);
+    return answer;
+  };
+
+  expect(await ctx.engine.slashCommands(ctx.session.id)).toEqual([]);
+  answer = [{ name: "haiku", description: "Turns a text into a haiku", argumentHint: "[file]", source: "user", builtin: false }];
+  expect((await ctx.engine.slashCommands(ctx.session.id)).map((command) => command.name)).toEqual(["haiku"]);
+  await ctx.engine.slashCommands(ctx.session.id);
+  expect(asked).toEqual(["claude-a:/tmp", "claude-a:/tmp"]);
+
+  const codex = ctx.store.createSession({ title: "Codex", cwd: "/tmp", vendor: "codex", accountId: "codex-a", model: null, access: "edit" });
+  expect(await ctx.engine.slashCommands(codex.id)).toEqual([]);
+});

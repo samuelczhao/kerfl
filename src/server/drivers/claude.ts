@@ -10,6 +10,7 @@ import type {
   AgentEvent,
   Driver,
   NativeTurn,
+  SlashCommand,
   TerminalCommand,
   TerminalRequest,
   TurnOutcome,
@@ -296,6 +297,42 @@ export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
   return turns;
 }
 
+const COMMANDS_REQUEST_ID = "kerfl-commands";
+const COMMANDS_REQUEST = JSON.stringify({ type: "control_request", request_id: COMMANDS_REQUEST_ID, request: { subtype: "initialize" } });
+const MCP_PROMPT_LABEL = /^([^:\s]+):(\S+) \(MCP\)$/;
+
+/**
+ * Reads the commands out of Claude Code's answer to its startup handshake; null for any other line. An MCP
+ * server's prompt is listed as "server:prompt (MCP)" but typed as "mcp__server__prompt".
+ */
+export function parseClaudeCommands(line: string): SlashCommand[] | null {
+  let event: { type?: string; response?: { request_id?: string; response?: { commands?: unknown } } };
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (event.type !== "control_response" || event.response?.request_id !== COMMANDS_REQUEST_ID) return null;
+  const commands = event.response.response?.commands;
+  if (!Array.isArray(commands)) return [];
+  return commands
+    .filter((command): command is Record<string, unknown> => typeof command?.name === "string" && !command.name.startsWith("_"))
+    .map((command) => {
+      const shown = String(command.name);
+      const mcp = MCP_PROMPT_LABEL.exec(shown);
+      const ending = String(command.descriptionEnding ?? "");
+      const description = String(command.menuDescription || command.description || "");
+      return {
+        name: mcp ? `mcp__${mcp[1]}__${mcp[2]}` : shown,
+        ...(mcp ? { label: shown } : {}),
+        description: ending && description.endsWith(ending) ? description.slice(0, -ending.length) : description,
+        argumentHint: String(command.argumentHint ?? ""),
+        source: mcp ? "MCP" : ending.replace(/^\s*\(|\)\s*$/g, ""),
+        builtin: command.builtin === true,
+      };
+    });
+}
+
 export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } = {
   vendor: "claude",
   forksNativeSessions: true,
@@ -319,6 +356,25 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       onLine: (line) => stream.push(line),
     });
     return { outcome: stream.outcome(exit), usage };
+  },
+  async listCommands(account, cwd, signal) {
+    let commands: SlashCommand[] | null = null;
+    const answered = new AbortController();
+    const stop = () => answered.abort();
+    signal.addEventListener("abort", stop, { once: true });
+    await runLines({
+      cmd: ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence"],
+      cwd,
+      env: childEnv(account, account.configDir ? { CLAUDE_CONFIG_DIR: account.configDir } : undefined),
+      stdin: `${COMMANDS_REQUEST}\n`,
+      signal: answered.signal,
+      onLine: (line) => {
+        commands ??= parseClaudeCommands(line);
+        if (commands) answered.abort();
+      },
+    });
+    signal.removeEventListener("abort", stop);
+    return commands ?? [];
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ClaudeStream } from "../src/server/drivers/claude.ts";
+import { ClaudeStream, parseClaudeCommands } from "../src/server/drivers/claude.ts";
 import { CodexStream } from "../src/server/drivers/codex.ts";
 import { nextSameVendorAccount, withCatchUp } from "../src/server/handoff.ts";
 import type { Account, AgentEvent, Message } from "../src/server/types.ts";
@@ -116,5 +116,33 @@ test("Claude: a subagent's steps carry its call id and its words stay out of the
     { type: "tool_result", id: "r1", ok: true, summary: "code", parent: "task1" },
     { type: "tool_result", id: "task1", ok: true, summary: "Found it" },
     { type: "text", text: "Fixed." },
+  ]);
+});
+
+test("Claude Code's handshake answer becomes the / menu, with MCP prompts typed the way the app expects", () => {
+  const answer = JSON.stringify({
+    type: "control_response",
+    response: {
+      subtype: "success",
+      request_id: "kerfl-commands",
+      response: {
+        commands: [
+          { name: "haiku", description: "Turns a text into a haiku", argumentHint: "[file]", descriptionEnding: " (user)" },
+          { name: "compact", description: "Free up context", argumentHint: "<instructions>", builtin: true },
+          { name: "code-review", description: "A long description", menuDescription: "Review the current diff", argumentHint: "" },
+          { name: "spell-check", description: "Checks the spelling (project)", argumentHint: "", descriptionEnding: " (project)" },
+          { name: "weather:today (MCP)", description: "Today's weather", argumentHint: "" },
+          { name: "__remote-workflow", description: "internal", argumentHint: "" },
+        ],
+      },
+    },
+  });
+  expect(parseClaudeCommands('{"type":"system","subtype":"hook_started"}')).toBeNull();
+  expect(parseClaudeCommands(answer)).toEqual([
+    { name: "haiku", description: "Turns a text into a haiku", argumentHint: "[file]", source: "user", builtin: false },
+    { name: "compact", description: "Free up context", argumentHint: "<instructions>", source: "", builtin: true },
+    { name: "code-review", description: "Review the current diff", argumentHint: "", source: "", builtin: false },
+    { name: "spell-check", description: "Checks the spelling", argumentHint: "", source: "project", builtin: false },
+    { name: "mcp__weather__today", label: "weather:today (MCP)", description: "Today's weather", argumentHint: "", source: "MCP", builtin: false },
   ]);
 });

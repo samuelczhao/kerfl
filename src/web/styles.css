@@ -770,6 +770,7 @@ code {
 }
 
 #composer {
+  position: relative;
   display: flex;
   align-items: flex-end;
   gap: 8px;
@@ -793,6 +794,66 @@ code {
   background: none;
   outline: none;
   resize: none;
+}
+
+.command-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+
+.command-item {
+  display: grid;
+  grid-template-columns: minmax(170px, 34%) minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: baseline;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.command-item.active {
+  background: var(--hover);
+}
+
+.command-name,
+.command-description {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.command-name {
+  font-weight: 500;
+}
+
+.command-hint,
+.command-source {
+  color: var(--faint);
+  font-weight: 400;
+}
+
+.command-description {
+  color: var(--muted);
+}
+
+.command-source {
+  font-size: 12px;
+}
+
+.command-empty {
+  padding: 6px 10px;
+  color: var(--faint);
 }
 
 .composer-buttons {
