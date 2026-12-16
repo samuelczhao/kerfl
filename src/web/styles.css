@@ -1758,3 +1758,26 @@ dialog select {
   max-width: 100%;
   border-radius: 8px;
 }
+
+.wrong-login {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+  font-size: 12px;
+}
+
+.wrong-login p {
+  margin: 0 0 6px;
+}
+
+.wrong-login .command {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wrong-login code {
+  flex: 1;
+  overflow-wrap: anywhere;
+}

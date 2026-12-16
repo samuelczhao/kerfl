@@ -43,6 +43,8 @@ async function claudeIdentity(account: Account): Promise<AccountIdentity> {
     email: typeof status.email === "string" ? status.email : null,
     plan: typeof status.subscriptionType === "string" ? status.subscriptionType : null,
     loggedIn: typeof status.loggedIn === "boolean" ? status.loggedIn : null,
+    org: typeof status.orgId === "string" ? status.orgId : null,
+    loginOrg: typeof status.storedLoginOrganizationUuid === "string" ? status.storedLoginOrganizationUuid : null,
   };
 }
 

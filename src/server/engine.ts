@@ -41,6 +41,12 @@ export interface AccountStatus {
   limitedUntil: number | null;
   /** The latest usage reading for the account, and when it was taken. */
   usage: (UsageReading & { checkedAt: number }) | null;
+  /**
+   * Set when the folder's saved login was issued for a different account than the email it shows, so turns
+   * and usage readings belong to that other account: its email when another configured account has it,
+   * else "another account".
+   */
+  runsAs: string | null;
 }
 
 export const APPROVAL_DECISIONS = ["allow", "allow_always", "deny"] as const;
@@ -219,8 +225,16 @@ export class Engine {
         availability: state?.loggedOut ? "logged_out" : limited ? "limited" : "ok",
         limitedUntil: limited ? state!.limitedUntil : null,
         usage: state?.usage ?? null,
+        runsAs: this.runsAs(account.id),
       };
     });
+  }
+
+  private runsAs(accountId: string): string | null {
+    const identity = this.identities.get(accountId);
+    if (!identity?.org || !identity.loginOrg || identity.org === identity.loginOrg) return null;
+    const owner = [...this.identities.values()].find((other) => other.org === identity.loginOrg && other.loginOrg === identity.loginOrg);
+    return owner?.email ?? "another account";
   }
 
   /**

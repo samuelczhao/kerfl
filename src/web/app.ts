@@ -1036,7 +1036,31 @@ function accountCard(status: AccountStatus): HTMLElement {
     const resets = status.usage.resetsAt ? `Resets ${when(status.usage.resetsAt * 1000)}` : null;
     card.append(el("div", "checked", [resets, `checked ${ago(status.usage.checkedAt)}`].filter(Boolean).join(" · ")));
   }
+  if (status.runsAs) card.append(wrongLogin(status));
   return card;
+}
+
+/** Warns that a folder's saved login belongs to another account, and gives the command that logs it in again. */
+function wrongLogin(status: AccountStatus): HTMLElement {
+  const box = el("div", "wrong-login");
+  box.append(
+    el(
+      "p",
+      undefined,
+      `This folder's saved login is for ${status.runsAs}, so turns and usage here are ${status.runsAs === "another account" ? "that account's" : "theirs"}. In a terminal, log it in again as ${status.email ?? "the right account"}:`,
+    ),
+  );
+  const command = [
+    status.folder && status.folder !== "~/.claude" ? `CLAUDE_CONFIG_DIR=${status.folder}` : null,
+    "claude auth login",
+    status.email ? `--email ${status.email}` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const line = el("div", "command");
+  line.append(el("code", undefined, command), copyButton(() => command, "Copy command", "icon-button"));
+  box.append(line);
+  return box;
 }
 
 interface AttentionItem {

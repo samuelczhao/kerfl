@@ -46,6 +46,10 @@ reading on every logged-in Claude account at once; each costs one small Haiku re
 KerfL never does it on its own. Claude Code reports the limit that is closest to running out
 (weekly in practice), not every limit. Codex has no reading yet.
 
+If a folder's saved login was issued for a different account than the email it shows, its card says which
+account turns there really run on and gives the `claude auth login` command that fixes it. Until then, that
+folder's usage is the other account's.
+
 ## Terminal
 
 Each session can also be opened in its vendor's own interactive app (`claude`, `codex`), which has every

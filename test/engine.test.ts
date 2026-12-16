@@ -435,3 +435,23 @@ test("a failed turn marks the session failed until its next turn starts", async 
   expect(ctx.engine.activity(ctx.session.id)).toBe("idle");
   expect(ctx.engine.failedAt(ctx.session.id)).toBeNull();
 });
+
+test("an account whose saved login was issued for another account names the account its turns run on", async () => {
+  const accounts: Config["accounts"] = [
+    { id: "a", vendor: "claude" },
+    { id: "c", vendor: "claude", configDir: "/tmp/c" },
+  ];
+  const engine = new Engine(new Store(":memory:"), { port: 0, accounts }, { claude: fakeDriver("claude", () => reply("done", "native"), []) }, {
+    identify: async (account) =>
+      account.id === "a"
+        ? { email: "boss@example.com", plan: "max", loggedIn: true, org: "org-boss", loginOrg: "org-me" }
+        : { email: "me@example.com", plan: "max", loggedIn: true, org: "org-me", loginOrg: "org-me" },
+  });
+
+  await engine.refreshIdentities();
+
+  expect(engine.accounts().map((account) => [account.label, account.runsAs])).toEqual([
+    ["boss@example.com", "me@example.com"],
+    ["me@example.com", null],
+  ]);
+});

@@ -29,6 +29,10 @@ export interface AccountIdentity {
   email: string | null;
   plan: string | null;
   loggedIn: boolean | null;
+  /** The organization `email` belongs to. */
+  org?: string | null;
+  /** The organization the saved login token was issued for. Turns run on this one when it differs from `org`. */
+  loginOrg?: string | null;
 }
 
 /** `parent` is the id of the subagent call an event happened inside, when it came from a subagent. */
