@@ -704,6 +704,11 @@ function stepWords(name: string, summary: string, title: string | null): { verb:
   if (name === "TodoWrite") return { verb: "Updated the to-do list" };
   if (name === "AskUserQuestion") return { verb: "Asked", object: summary };
   if (name === "ExitPlanMode") return { verb: "Presented a plan" };
+  if (name === "Skill") return { verb: "Used the skill", object: summary, code: true };
+  if (name === "ToolSearch") return { verb: "Loaded tools" };
+  if (name === "BashOutput" || name === "TaskOutput") return { verb: "Checked on a background command" };
+  if (name === "KillShell" || name === "KillBash" || name === "TaskStop") return { verb: "Stopped a background task" };
+  if (name === "LS") return { verb: "Listed", object: shortPath(summary), code: true };
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (mcp) return { verb: `${mcp[2]!.replace(/_/g, " ")} (${mcp[1]!.replace(/_/g, " ")})`, object: summary };
   return { verb: name, object: summary };

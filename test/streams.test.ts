@@ -213,3 +213,10 @@ test("a model-written title is trimmed to one plain line, and anything that is n
   expect(cleanTitle("")).toBeNull();
   expect(cleanTitle("I can't write a title for this because the message is empty and there is nothing to go on here")).toBeNull();
 });
+
+test("a step's summary is the field that says what it is about, not the whole input", () => {
+  const { summarizeInput } = require("../src/server/spawn.ts") as typeof import("../src/server/spawn.ts");
+  expect(summarizeInput({ skill: "bake-bread" })).toBe("bake-bread");
+  expect(summarizeInput({ items: [{ content: "Read notes" }], intro: "Checking the notes first." })).toBe("Checking the notes first.");
+  expect(summarizeInput({ limit: 5 })).toBe('{"limit":5}');
+});

@@ -164,9 +164,27 @@ export function summarizeInput(input: unknown): string {
   const asked = Array.isArray(record.questions) ? (record.questions[0] as { question?: unknown } | undefined)?.question : undefined;
   if (typeof asked === "string") return truncate(asked, 240);
   if (typeof record.plan === "string") return truncate(record.plan.split("\n").find((line) => line.trim()) ?? "", 240);
-  const key = ["command", "file_path", "pattern", "url", "description", "prompt", "query"].find((name) => typeof record[name] === "string");
-  return truncate(key ? String(record[key]) : JSON.stringify(record), 240);
+  const key = SUMMARY_KEYS.find((name) => typeof record[name] === "string" && record[name]);
+  const firstText = Object.values(record).find((value): value is string => typeof value === "string" && value.trim() !== "");
+  return truncate(key ? String(record[key]) : (firstText ?? JSON.stringify(record)), 240);
 }
+
+/** The input fields that say what a tool call is about, in the order to look for them. */
+const SUMMARY_KEYS = [
+  "command",
+  "file_path",
+  "notebook_path",
+  "pattern",
+  "url",
+  "skill",
+  "description",
+  "prompt",
+  "query",
+  "title",
+  "subject",
+  "name",
+  "path",
+];
 
 export function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
