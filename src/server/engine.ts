@@ -6,7 +6,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, Attachment, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -184,7 +184,9 @@ export class Engine {
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
   /** For a running turn whose agent can read more input, hands it another user message. */
-  private readonly steering = new Map<string, (text: string) => boolean>();
+  private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
+  /** Files attached to the messages waiting in `queued`, sent along with them. */
+  private readonly queuedFiles = new Map<string, Attachment[]>();
   private readonly inbox = new Map<string, string[]>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued = new Map<string, string[]>();
@@ -338,23 +340,24 @@ export class Engine {
    * Records the user's message and runs the turn; resolves when the turn has settled. While a turn is running
    * the message waits in the queue instead and goes out when that turn ends.
    */
-  async send(sessionId: string, text: string): Promise<void> {
+  async send(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) {
-      if (this.steering.get(sessionId)?.(text)) {
-        const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text });
+      if (this.steering.get(sessionId)?.(text, attachments)) {
+        const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
         this.emit(sessionId, { kind: "message", message });
         return;
       }
+      if (attachments.length > 0) this.queuedFiles.set(sessionId, [...(this.queuedFiles.get(sessionId) ?? []), ...attachments]);
       this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
       this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
       return;
     }
     const session = this.store.requireSession(sessionId);
     if (session.title === "New session") this.store.updateSession(sessionId, { title: truncate(text.split("\n")[0] ?? text, 60) });
-    const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text });
+    const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
     this.emit(sessionId, { kind: "message", message });
-    await this.runTurn(sessionId, text, message.seq, "user");
+    await this.runTurn(sessionId, text, message.seq, "user", attachments);
   }
 
   /** Has the session's current vendor carry on with the last request, without a new user message. */
@@ -384,9 +387,11 @@ export class Engine {
   private sendQueued(sessionId: string, end: AttemptEnd): void {
     const texts = this.queuedTexts(sessionId);
     if (texts.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
+    const files = this.queuedFiles.get(sessionId) ?? [];
     this.queued.delete(sessionId);
+    this.queuedFiles.delete(sessionId);
     this.emit(sessionId, { kind: "queue", texts: [] });
-    this.send(sessionId, texts.join("\n\n")).catch((error) => console.error(`[${sessionId}]`, error));
+    this.send(sessionId, texts.join("\n\n"), files).catch((error) => console.error(`[${sessionId}]`, error));
   }
 
   /**
@@ -802,7 +807,7 @@ export class Engine {
     this.runTurn(sessionId, `${text}\n\n${NOT_FROM_USER}`, message.seq, "session").catch((error) => console.error(`[${sessionId}]`, error));
   }
 
-  private async runTurn(sessionId: string, prompt: string, promptSeq: number | null, origin: TurnOrigin): Promise<void> {
+  private async runTurn(sessionId: string, prompt: string, promptSeq: number | null, origin: TurnOrigin, attachments: Attachment[] = []): Promise<void> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
     this.waiting.delete(sessionId);
@@ -816,7 +821,7 @@ export class Engine {
       let excludeSeq = promptSeq;
       const maxAttempts = this.config.accounts.length + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const result = await this.attempt(sessionId, attemptPrompt, excludeSeq, controller.signal, replies);
+        const result = await this.attempt(sessionId, attemptPrompt, excludeSeq, controller.signal, replies, attemptPrompt === prompt ? attachments : []);
         if ("end" in result) {
           end = result.end;
           break;
@@ -861,6 +866,7 @@ export class Engine {
     excludeSeq: number | null,
     signal: AbortSignal,
     replies: string[],
+    attachments: Attachment[],
   ): Promise<AttemptResult> {
     const session = this.store.requireSession(sessionId);
     const account = this.account(session.accountId);
@@ -887,6 +893,7 @@ export class Engine {
       access: session.access,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
       signal,
+      attachments,
       onSteerable: (send) => {
         if (send) this.steering.set(sessionId, send);
         else this.steering.delete(sessionId);

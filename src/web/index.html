@@ -60,8 +60,11 @@
           <div id="queue" hidden></div>
           <form id="composer">
             <div id="command-menu" class="command-menu" role="listbox" aria-label="Commands" hidden></div>
+            <div id="attached" class="attached" hidden></div>
             <textarea id="prompt" rows="1" placeholder="Open or start a session" disabled></textarea>
             <div class="composer-buttons">
+              <input id="attach-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" multiple hidden />
+              <button id="attach" class="icon-button" type="button" title="Attach images or PDFs (or paste or drop them)" data-icon="paperclip" disabled></button>
               <button id="mic" class="icon-button" type="button" title="Dictate" data-icon="mic" disabled></button>
               <button id="stop" class="round-button" type="button" title="Stop (Esc)" data-icon="stop" hidden></button>
               <button id="send" class="round-button" type="submit" title="Send (Enter)" data-icon="arrow-up" disabled></button>

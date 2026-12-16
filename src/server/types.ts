@@ -80,11 +80,13 @@ export interface TurnRequest {
   toolServerUrl: string | null;
   signal: AbortSignal;
   onEvent(event: AgentEvent): void;
+  /** Files the user attached to `prompt`. */
+  attachments?: Attachment[];
   /**
    * Called with a way to hand the agent another user message while this turn runs, and with null once it can
    * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it.
    */
-  onSteerable?(send: ((text: string) => boolean) | null): void;
+  onSteerable?(send: ((text: string, attachments: Attachment[]) => boolean) | null): void;
 }
 
 export interface TurnResult {
@@ -157,12 +159,24 @@ export interface Driver {
 export const MESSAGE_ROLES = ["user", "assistant", "system", "note"] as const;
 export type MessageRole = (typeof MESSAGE_ROLES)[number];
 
+/** Media types a user can attach to a message: images, and PDFs for Claude. */
+export const ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"] as const;
+export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
+
+/** A file the user attached to a message, kept in KerfL's attachments folder at `path`. */
+export interface Attachment {
+  name: string;
+  mediaType: AttachmentType;
+  path: string;
+}
+
 export interface Message {
   seq: number;
   role: MessageRole;
   vendor: Vendor | null;
   accountId: string | null;
   text: string;
+  attachments?: Attachment[];
   createdAt: number;
 }
 

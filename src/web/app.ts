@@ -1,6 +1,6 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import type { AgentEvent, Attachment, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -42,6 +42,8 @@ const ICONS: Record<string, string> = {
   archive: '<rect x="3" y="4" width="14" height="4" rx="1"/><path d="M4.5 8v7a1 1 0 001 1h9a1 1 0 001-1V8M8.5 11h3"/>',
   mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.5 10a5.5 5.5 0 0011 0M10 15.5V18"/>',
   "arrow-up": '<path d="M10 16V4M5 9l5-5 5 5"/>',
+  paperclip: '<path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/>',
+
   stop: '<rect x="5.5" y="5.5" width="9" height="9" rx="2" fill="currentColor" stroke="none"/>',
   chevron: '<path d="M7 5l5 5-5 5"/>',
   folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H8l2 2h5.5A1.5 1.5 0 0117 8.5v6a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 013 14.5z"/>',
@@ -103,6 +105,9 @@ const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
 const stopButton = $<HTMLButtonElement>("stop");
 const micButton = $<HTMLButtonElement>("mic");
+const attachButton = $<HTMLButtonElement>("attach");
+const attachInput = $<HTMLInputElement>("attach-input");
+const attachedEl = $("attached");
 const footNote = $("foot-note");
 const accountSelect = $<HTMLSelectElement>("account-select");
 const modelSelect = $<HTMLSelectElement>("model-select");
@@ -379,10 +384,12 @@ function renderControls(): void {
           ? "Working… a message sent now reaches Claude right away. /btw asks on the side."
           : "Working… a message sent now goes after this turn. /btw asks on the side."
         : "Ask for something, or type / for commands";
-  sendButton.hidden = running && !promptEl.value.trim();
-  stopButton.hidden = !running || Boolean(promptEl.value.trim());
+  const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
+  sendButton.hidden = running && !hasInput;
+  stopButton.hidden = !running || hasInput;
   sendButton.disabled = !current;
   micButton.disabled = !current;
+  attachButton.disabled = !current || terminalOpen;
   accountSelect.disabled = !current || running || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
@@ -643,6 +650,7 @@ function messageNode(message: Message): HTMLElement {
   if (message.role === "assistant") node.append(renderRichText(message.text));
   else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
   else node.textContent = message.text;
+  if (message.attachments?.length) node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
   const at = new Date(message.createdAt);
   if (message.role === "assistant" || message.role === "note") {
@@ -1721,6 +1729,7 @@ async function openSession(id: string): Promise<void> {
   current = data.session;
   promptEl.value = drafts.get(current.id) ?? "";
   growPrompt();
+  renderAttached();
   folder = data.folder;
   running = data.running;
   terminalOpen = data.terminal;
@@ -1993,10 +2002,85 @@ function growPrompt(): void {
   promptEl.style.height = `${Math.min(promptEl.scrollHeight, 260)}px`;
 }
 
+interface PendingFile {
+  name: string;
+  mediaType: string;
+  data: string;
+  url: string;
+}
+
+const ATTACHABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"]);
+/** Files waiting in the message box, per session, until the message is sent. */
+const pendingFiles = new Map<string, PendingFile[]>();
+
+function attachedFiles(): PendingFile[] {
+  return current ? (pendingFiles.get(current.id) ?? []) : [];
+}
+
+async function attachFiles(files: Iterable<File>): Promise<void> {
+  if (!current) return;
+  const sessionId = current.id;
+  const list = [...files];
+  const refused = list.filter((file) => !ATTACHABLE.has(file.type));
+  for (const file of list.filter((file) => ATTACHABLE.has(file.type))) {
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    const name = file.name && file.name !== "image.png" ? file.name : `Pasted image ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+    pendingFiles.set(sessionId, [...(pendingFiles.get(sessionId) ?? []), { name, mediaType: file.type, data, url: URL.createObjectURL(file) }]);
+  }
+  if (refused.length > 0) footNote.textContent = `Only images and PDFs can be attached: left out ${refused.map((file) => file.name).join(", ")}.`;
+  renderAttached();
+}
+
+/** The files waiting in the message box, as removable chips. */
+function renderAttached(): void {
+  const files = attachedFiles();
+  attachedEl.hidden = files.length === 0;
+  attachedEl.replaceChildren(
+    ...files.map((file, index) => {
+      const chip = el("div", "attached-file");
+      chip.append(file.mediaType.startsWith("image/") ? Object.assign(el("img") as HTMLImageElement, { src: file.url, alt: "" }) : el("span", "file-kind", "PDF"));
+      chip.append(el("span", "attached-name", file.name));
+      const remove = el("button", "icon-button small", "×");
+      remove.type = "button";
+      remove.title = `Remove ${file.name}`;
+      remove.addEventListener("click", () => {
+        if (!current) return;
+        URL.revokeObjectURL(file.url);
+        pendingFiles.set(current.id, attachedFiles().filter((_, position) => position !== index));
+        renderAttached();
+      });
+      chip.append(remove);
+      return chip;
+    }),
+  );
+  renderControls();
+}
+
+/** A sent message's attachments: image thumbnails that open full size, and PDFs by name. */
+function attachmentStrip(attachments: Attachment[]): HTMLElement {
+  const strip = el("div", "msg-attachments");
+  for (const file of attachments) {
+    const link = el("a", "msg-attachment") as HTMLAnchorElement;
+    link.href = `/api/attachments/${file.path.split("/").pop()}`;
+    link.target = "_blank";
+    link.title = file.name;
+    if (file.mediaType.startsWith("image/")) link.append(Object.assign(el("img") as HTMLImageElement, { src: link.href, alt: file.name }));
+    else link.append(el("span", "file-kind", "PDF"), el("span", "attached-name", file.name));
+    strip.append(link);
+  }
+  return strip;
+}
+
 async function submitPrompt(): Promise<void> {
   const text = promptEl.value.trim();
-  if (!current || !text) return;
-  const handled = runCommand(text);
+  const files = attachedFiles();
+  if (!current || (!text && files.length === 0)) return;
+  const handled = files.length === 0 && runCommand(text);
   if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
   promptEl.value = "";
   saveDraft();
@@ -2005,13 +2089,48 @@ async function submitPrompt(): Promise<void> {
   renderControls();
   if (handled) return;
   toBottom();
+  const sessionId = current.id;
+  pendingFiles.delete(sessionId);
+  renderAttached();
   try {
-    await api(`/api/sessions/${current.id}/messages`, "POST", { text });
+    await api(`/api/sessions/${sessionId}/messages`, "POST", {
+      text,
+      attachments: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })),
+    });
+    files.forEach((file) => URL.revokeObjectURL(file.url));
   } catch (error) {
     promptEl.value = text;
+    pendingFiles.set(sessionId, files);
     saveDraft();
+    if (current?.id === sessionId) renderAttached();
     note(errorText(error));
   }
+}
+
+attachButton.addEventListener("click", () => attachInput.click());
+attachInput.addEventListener("change", () => {
+  void attachFiles(attachInput.files ?? []);
+  attachInput.value = "";
+});
+promptEl.addEventListener("paste", (event) => {
+  const files = [...(event.clipboardData?.files ?? [])];
+  if (files.length === 0) return;
+  event.preventDefault();
+  void attachFiles(files);
+});
+for (const target of [$("composer"), transcript]) {
+  target.addEventListener("dragover", (event) => {
+    if (!current || !event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    $("composer").classList.add("dropping");
+  });
+  target.addEventListener("dragleave", () => $("composer").classList.remove("dropping"));
+  target.addEventListener("drop", (event) => {
+    $("composer").classList.remove("dropping");
+    if (!current || !event.dataTransfer?.files.length) return;
+    event.preventDefault();
+    void attachFiles(event.dataTransfer.files);
+  });
 }
 
 /* Dictation */

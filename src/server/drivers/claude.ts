@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -60,8 +61,13 @@ function modeArgs(access: Access): string[] {
  * One user message in Claude Code's stream-json input. The turn's input stays open until its first result, so a
  * message written meanwhile joins the running turn, or gets its own answer right after it.
  */
-function userLine(text: string): string {
-  return `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
+function userLine(text: string, attachments: Attachment[] = []): string {
+  const files = attachments.map((file) => ({
+    type: file.mediaType === "application/pdf" ? "document" : "image",
+    source: { type: "base64", media_type: file.mediaType, data: readFileSync(file.path).toString("base64") },
+  }));
+  const content = files.length > 0 ? [...files, { type: "text", text: text || "See the attached file." }] : text;
+  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
@@ -431,12 +437,12 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       cmd,
       cwd: request.cwd,
       env: childEnv(request.account, extra),
-      stdin: userLine(request.prompt),
+      stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
       onLine: (line) => stream.push(line),
       keepStdinOpen: (opened) => {
         pipe = opened;
-        request.onSteerable?.((text) => opened.write(userLine(text)));
+        request.onSteerable?.((text, attachments) => opened.write(userLine(text, attachments)));
       },
     });
     closeInput();

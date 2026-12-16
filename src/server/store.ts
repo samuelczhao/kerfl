@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Access, Effort, Message, MessageRole, Session, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
+import type { Access, Attachment, Effort, Message, MessageRole, Session, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -43,6 +43,8 @@ export class Store {
     if (!toolColumns.includes("call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN call_id TEXT");
     if (!toolColumns.includes("parent_call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN parent_call_id TEXT");
     if (!toolColumns.includes("title")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN title TEXT");
+    const messageColumns = (this.db.query("PRAGMA table_info(messages)").all() as { name: string }[]).map((column) => column.name);
+    if (!messageColumns.includes("attachments")) this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
     if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
   }
 
@@ -83,7 +85,9 @@ export class Store {
       branch: source.branch,
     });
     this.db
-      .query("INSERT INTO messages SELECT ?, seq, role, vendor, account_id, text, created_at FROM messages WHERE session_id = ?")
+      .query(
+        "INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments) SELECT ?, seq, role, vendor, account_id, text, created_at, attachments FROM messages WHERE session_id = ?",
+      )
       .run(copy.id, id);
     this.db
       .query(
@@ -149,11 +153,24 @@ export class Store {
     return (this.db.query("SELECT * FROM sessions ORDER BY updated_at DESC").all() as Record<string, any>[]).map(toSession);
   }
 
-  appendMessage(sessionId: string, input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; createdAt?: number }): Message {
-    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...input, createdAt: input.createdAt ?? Date.now() };
+  appendMessage(
+    sessionId: string,
+    input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; attachments?: Attachment[]; createdAt?: number },
+  ): Message {
+    const { attachments, ...rest } = input;
+    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...rest, ...(attachments?.length ? { attachments } : {}), createdAt: input.createdAt ?? Date.now() };
     this.db
-      .query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(sessionId, message.seq, message.role, message.vendor, message.accountId, message.text, message.createdAt);
+      .query("INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(
+        sessionId,
+        message.seq,
+        message.role,
+        message.vendor,
+        message.accountId,
+        message.text,
+        message.createdAt,
+        message.attachments ? JSON.stringify(message.attachments) : null,
+      );
     this.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(message.createdAt, sessionId);
     return message;
   }
@@ -166,6 +183,7 @@ export class Store {
       vendor: row.vendor,
       accountId: row.account_id,
       text: row.text,
+      ...(row.attachments ? { attachments: JSON.parse(row.attachments) as Attachment[] } : {}),
       createdAt: row.created_at,
     }));
   }
@@ -226,7 +244,7 @@ export class Store {
   replaceMessages(sessionId: string, messages: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; createdAt: number }[]): void {
     this.db.transaction(() => {
       this.db.query("DELETE FROM messages WHERE session_id = ?").run(sessionId);
-      const insert = this.db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)");
+      const insert = this.db.query("INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
       messages.forEach((message, index) => insert.run(sessionId, index + 1, message.role, message.vendor, message.accountId, message.text, message.createdAt));
     })();
   }

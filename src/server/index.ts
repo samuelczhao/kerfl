@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
@@ -15,7 +15,7 @@ import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { Store } from "./store.ts";
 import { clampSize, Terminals, type TerminalSize } from "./terminal.ts";
-import { ACCESS_LEVELS, EFFORTS, VENDORS, type Access, type Effort, type Vendor } from "./types.ts";
+import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));
@@ -82,6 +82,37 @@ const TERMINAL_WATCH_MS = 3000;
  * The typeface the Claude app shows its conversations in, read from the Claude app on this Mac. KerfL does
  * not ship a copy; without the Claude app the page falls back to the system font.
  */
+const ATTACHMENTS_DIR = join(kerflHome(), "attachments");
+const ATTACHMENT_FILE = /^[0-9a-f-]{36}\.(png|jpg|gif|webp|pdf)$/;
+const ATTACHMENT_EXTENSIONS: Record<AttachmentType, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "application/pdf": "pdf",
+};
+const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Writes the files sent with a message into KerfL's attachments folder.
+ * @throws {HttpError} for a file of a type KerfL cannot pass on, or one over 20 MB.
+ */
+async function saveAttachments(raw: unknown): Promise<Attachment[]> {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  mkdirSync(ATTACHMENTS_DIR, { recursive: true });
+  const saved: Attachment[] = [];
+  for (const entry of raw as { name?: unknown; mediaType?: unknown; data?: unknown }[]) {
+    const mediaType = String(entry?.mediaType ?? "");
+    if (!(ATTACHMENT_TYPES as readonly string[]).includes(mediaType)) throw new HttpError(400, `KerfL cannot attach ${mediaType || "that kind of file"}.`);
+    const bytes = Buffer.from(String(entry?.data ?? ""), "base64");
+    if (bytes.length === 0 || bytes.length > ATTACHMENT_MAX_BYTES) throw new HttpError(400, "An attachment is empty or over 20 MB.");
+    const path = join(ATTACHMENTS_DIR, `${crypto.randomUUID()}.${ATTACHMENT_EXTENSIONS[mediaType as AttachmentType]}`);
+    await Bun.write(path, bytes);
+    saved.push({ name: String(entry?.name ?? "attachment").slice(0, 200), mediaType: mediaType as AttachmentType, path });
+  }
+  return saved;
+}
+
 const CLAUDE_APP_FONTS: Record<string, string> = {
   "sans.ttf": "/Applications/Claude.app/Contents/Resources/fonts/AnthropicSans-Romans-Variable-25x258.ttf",
   "sans-italic.ttf": "/Applications/Claude.app/Contents/Resources/fonts/AnthropicSans-Italics-Variable-25x258.ttf",
@@ -245,6 +276,13 @@ const server = Bun.serve({
   routes: {
     "/": index,
 
+    "/api/attachments/:file": (request: Bun.BunRequest<"/api/attachments/:file">) => {
+      const file = request.params.file;
+      const path = join(ATTACHMENTS_DIR, file);
+      if (!ATTACHMENT_FILE.test(file) || !existsSync(path)) return new Response("No such attachment.", { status: 404 });
+      return new Response(Bun.file(path), { headers: { "cache-control": "max-age=31536000, immutable" } });
+    },
+
     "/fonts/:name": (request: Bun.BunRequest<"/fonts/:name">) => {
       const path = CLAUDE_APP_FONTS[request.params.name];
       if (!path || !existsSync(path)) return new Response("No such font.", { status: 404 });
@@ -348,10 +386,11 @@ const server = Bun.serve({
       POST: handle(async (request) => {
         const input = await body(request);
         const text = String(input.text ?? "").trim();
-        if (!text) throw new HttpError(400, "Empty message.");
+        const attachments = await saveAttachments(input.attachments);
+        if (!text && attachments.length === 0) throw new HttpError(400, "Empty message.");
         store.requireSession(request.params.id);
         const queued = engine.isRunning(request.params.id);
-        background(request.params.id, engine.send(request.params.id, text));
+        background(request.params.id, engine.send(request.params.id, text, attachments));
         return json({ ok: true, queued }, 202);
       }),
     },

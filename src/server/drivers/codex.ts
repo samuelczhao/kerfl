@@ -122,6 +122,8 @@ export const codexDriver: Driver = {
     if (request.model) cmd.push("-m", request.model);
     if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
     if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
+    const images = (request.attachments ?? []).filter((file) => file.mediaType.startsWith("image/")).map((file) => file.path);
+    if (images.length > 0) cmd.push(`--image=${images.join(",")}`);
     if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
     cmd.push("-");
 
@@ -131,7 +133,7 @@ export const codexDriver: Driver = {
       cmd,
       cwd: request.cwd,
       env: childEnv(request.account, extra),
-      stdin: request.prompt,
+      stdin: request.prompt || (images.length > 0 ? "See the attached image." : request.prompt),
       signal: request.signal,
       onLine: (line) => stream.push(line),
     });
