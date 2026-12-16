@@ -2428,13 +2428,38 @@ function renderAttached(): void {
 }
 
 /** A sent message's attachments: image thumbnails that open full size, and PDFs by name. */
+/** Shows an attached image full size over the window, or an attached PDF in the side panel. */
+function previewAttachment(name: string, mediaType: string, url: string): void {
+  if (!mediaType.startsWith("image/")) {
+    const frame = el("iframe") as HTMLIFrameElement;
+    frame.src = url;
+    frame.title = name;
+    const body = el("div", "panel-doc file-view");
+    const view = el("div", "file-body");
+    view.append(frame);
+    body.append(view);
+    openPanelTab({ id: `attachment:${url}`, title: name, body });
+    return;
+  }
+  const dialog = el("dialog", "lightbox") as HTMLDialogElement;
+  const image = Object.assign(el("img") as HTMLImageElement, { src: url, alt: name });
+  dialog.append(image, el("div", "lightbox-name", name));
+  dialog.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function attachmentStrip(attachments: Attachment[]): HTMLElement {
   const strip = el("div", "msg-attachments");
   for (const file of attachments) {
     const link = el("a", "msg-attachment") as HTMLAnchorElement;
     link.href = `/api/attachments/${file.path.split("/").pop()}`;
-    link.target = "_blank";
     link.title = file.name;
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      previewAttachment(file.name, file.mediaType, link.href);
+    });
     if (file.mediaType.startsWith("image/")) link.append(Object.assign(el("img") as HTMLImageElement, { src: link.href, alt: file.name }));
     else link.append(el("span", "file-kind", "PDF"), el("span", "attached-name", file.name));
     strip.append(link);
