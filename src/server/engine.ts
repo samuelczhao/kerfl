@@ -376,6 +376,18 @@ export class Engine {
   }
 
   /**
+   * Runs the session's last message again after its turn failed, without posting it a second time.
+   * @throws {Error} when the session is working, has its terminal open, or has no message to retry.
+   */
+  async retry(sessionId: string): Promise<void> {
+    if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
+    if (this.isRunning(sessionId)) throw new Error("This session is already working.");
+    const last = this.store.listMessages(sessionId).findLast((message) => message.role === "user");
+    if (!last) throw new Error("There is no message to retry.");
+    await this.runTurn(sessionId, last.text, last.seq, "user", last.attachments ?? []);
+  }
+
+  /**
    * Replaces a new session's stand-in title with a short one a model writes from its first message, on the
    * session's own account when that can, else any account that can. A title the user has set meanwhile stays.
    */
@@ -866,7 +878,7 @@ export class Engine {
         excludeSeq = result.retry.producedOutput ? null : promptSeq;
       }
     } catch (error) {
-      this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`);
+      this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`, true);
     } finally {
       this.running.delete(sessionId);
       this.steering.delete(sessionId);
@@ -908,7 +920,7 @@ export class Engine {
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];
     if (!driver) {
-      this.system(sessionId, `${session.vendor} is not set up yet.`);
+      this.system(sessionId, `${session.vendor} is not set up yet.`, true);
       return { end: "failed" };
     }
     if (this.isUnavailable(account.id)) return this.failOver(session, account, false);
@@ -981,7 +993,7 @@ export class Engine {
       return { end: "stopped" };
     }
     if (outcome.status === "error") {
-      this.system(sessionId, `${this.label(account.id)} failed: ${outcome.detail}`);
+      this.system(sessionId, `${this.label(account.id)} failed: ${outcome.detail}`, true);
       return { end: "failed" };
     }
 
@@ -1083,8 +1095,8 @@ export class Engine {
     );
   }
 
-  private system(sessionId: string, text: string): void {
-    const message = this.store.appendMessage(sessionId, { role: "system", vendor: null, accountId: null, text });
+  private system(sessionId: string, text: string, error = false): void {
+    const message = this.store.appendMessage(sessionId, { role: "system", vendor: null, accountId: null, text, error });
     this.emit(sessionId, { kind: "message", message });
   }
 

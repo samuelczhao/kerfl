@@ -681,6 +681,33 @@ body.resizing #panel {
   font-size: 13px;
 }
 
+.msg.system.error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  color: var(--text);
+}
+
+.msg.system.error > svg {
+  flex: none;
+  color: var(--red);
+}
+
+.msg.error .retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.msg.error .retry[hidden] {
+  display: none;
+}
+
 .msg.note {
   padding: 12px 14px;
   border: 1px solid var(--border);

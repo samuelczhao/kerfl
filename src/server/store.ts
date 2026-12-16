@@ -47,6 +47,7 @@ export class Store {
     if (!toolColumns.includes("title")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN title TEXT");
     const messageColumns = (this.db.query("PRAGMA table_info(messages)").all() as { name: string }[]).map((column) => column.name);
     if (!messageColumns.includes("attachments")) this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
+    if (!messageColumns.includes("error")) this.db.exec("ALTER TABLE messages ADD COLUMN error INTEGER");
     if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
   }
 
@@ -99,7 +100,7 @@ export class Store {
     });
     this.db
       .query(
-        "INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments) SELECT ?, seq, role, vendor, account_id, text, created_at, attachments FROM messages WHERE session_id = ?",
+        "INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments, error) SELECT ?, seq, role, vendor, account_id, text, created_at, attachments, error FROM messages WHERE session_id = ?",
       )
       .run(copy.id, id);
     this.db
@@ -172,12 +173,18 @@ export class Store {
 
   appendMessage(
     sessionId: string,
-    input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; attachments?: Attachment[]; createdAt?: number },
+    input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; attachments?: Attachment[]; error?: boolean; createdAt?: number },
   ): Message {
-    const { attachments, ...rest } = input;
-    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...rest, ...(attachments?.length ? { attachments } : {}), createdAt: input.createdAt ?? Date.now() };
+    const { attachments, error, ...rest } = input;
+    const message: Message = {
+      seq: this.lastSeq(sessionId) + 1,
+      ...rest,
+      ...(attachments?.length ? { attachments } : {}),
+      ...(error ? { error: true as const } : {}),
+      createdAt: input.createdAt ?? Date.now(),
+    };
     this.db
-      .query("INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .query("INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(
         sessionId,
         message.seq,
@@ -187,6 +194,7 @@ export class Store {
         message.text,
         message.createdAt,
         message.attachments ? JSON.stringify(message.attachments) : null,
+        message.error ? 1 : null,
       );
     this.db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(message.createdAt, sessionId);
     return message;
@@ -201,6 +209,7 @@ export class Store {
       accountId: row.account_id,
       text: row.text,
       ...(row.attachments ? { attachments: JSON.parse(row.attachments) as Attachment[] } : {}),
+      ...(row.error ? { error: true as const } : {}),
       createdAt: row.created_at,
     }));
   }

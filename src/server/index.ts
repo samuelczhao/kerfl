@@ -490,6 +490,15 @@ const server = Bun.serve({
       GET: handle(async (request) => json(await engine.slashCommands(request.params.id))),
     },
 
+    "/api/sessions/:id/retry": {
+      POST: handle(async (request) => {
+        store.requireSession(request.params.id);
+        if (engine.isRunning(request.params.id)) throw new HttpError(409, "This session is already working.");
+        background(request.params.id, engine.retry(request.params.id));
+        return json({ ok: true }, 202);
+      }),
+    },
+
     "/api/sessions/:id/files": {
       GET: handle(async (request) => json(await mentionableFiles(store.requireSession(request.params.id).cwd))),
     },

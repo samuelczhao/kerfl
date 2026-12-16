@@ -587,3 +587,16 @@ test("a new session takes a short title written from its first message, unless t
   await Bun.sleep(0);
   expect(ctx.store.requireSession(other.id).title).toBe("My own name");
 });
+
+test("a failed turn leaves an error note, and retry runs the same message again without posting it twice", async () => {
+  let fail = true;
+  const ctx = setup(() => (fail ? { outcome: { status: "error", detail: "The model is not available." }, nativeSessionId: "claude-native", text: "" } : reply("hi", "claude-native")));
+  await ctx.engine.send(ctx.session.id, "hello");
+  expect(ctx.store.listMessages(ctx.session.id).at(-1)).toMatchObject({ role: "system", error: true });
+
+  fail = false;
+  await ctx.engine.retry(ctx.session.id);
+  const after = ctx.store.listMessages(ctx.session.id);
+  expect(after.map((message) => message.role)).toEqual(["user", "system", "assistant"]);
+  expect(ctx.claudeCalls.map((call) => call.prompt)).toEqual(["hello", "hello"]);
+});

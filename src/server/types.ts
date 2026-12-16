@@ -197,6 +197,8 @@ export interface Message {
   accountId: string | null;
   text: string;
   attachments?: Attachment[];
+  /** A note that a turn failed, shown as an error with a way to retry. */
+  error?: true;
   createdAt: number;
 }
 

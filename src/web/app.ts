@@ -53,6 +53,8 @@ const ICONS: Record<string, string> = {
   people: '<circle cx="8" cy="7.5" r="2.75"/><path d="M3 16c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/><path d="M13 5.2a2.5 2.5 0 0 1 0 4.6M14.5 12.3c1.3.6 2.2 1.9 2.5 3.7"/>',
   clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/>',
   close: '<path d="M5 5l10 10M15 5L5 15"/>',
+  alert: '<circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.2M10 13.4v.1"/>',
+  retry: '<path d="M15.5 10a5.5 5.5 0 1 1-1.8-4.1"/><path d="M14 3v3.2h-3.2"/>',
   copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
   file: '<path d="M5 3h6l4 4v10H5z"/><path d="M11 3v4h4"/>',
@@ -383,6 +385,7 @@ function renderContext(): void {
 
 function renderControls(): void {
   renderContext();
+  renderRetry();
   titleEl.textContent = current?.title ?? "No session open";
   renameButton.hidden = !current;
   forkButton.hidden = !current;
@@ -698,11 +701,38 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
   flush();
 }
 
+async function retryTurn(button: HTMLButtonElement): Promise<void> {
+  if (!current) return;
+  button.disabled = true;
+  try {
+    await api(`/api/sessions/${current.id}/retry`, "POST");
+  } catch (error) {
+    button.disabled = false;
+    note(errorText(error));
+  }
+}
+
+/** Only the newest message, while the session is idle, offers to retry a failed turn. */
+function renderRetry(): void {
+  const newest = [...transcript.querySelectorAll<HTMLElement>(".msg[data-seq]")].at(-1);
+  transcript.querySelectorAll<HTMLButtonElement>(".msg.error .retry").forEach((button) => {
+    button.hidden = running || button.closest(".msg") !== newest;
+    button.disabled = false;
+  });
+}
+
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
   else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
-  else node.textContent = message.text;
+  else if (message.error) {
+    node.classList.add("error");
+    const retry = el("button", "retry link");
+    retry.type = "button";
+    retry.append(icon("retry"), el("span", undefined, "Retry"));
+    retry.addEventListener("click", () => void retryTurn(retry));
+    node.append(icon("alert"), el("span", "grow", message.text), retry);
+  } else node.textContent = message.text;
   if (message.attachments?.length) node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
   const at = new Date(message.createdAt);
@@ -1013,6 +1043,7 @@ function toBottom(): void {
 function addNode(node: HTMLElement): void {
   if (workingEl.isConnected) transcript.insertBefore(node, workingEl);
   else transcript.append(node);
+  if (node.dataset.seq) renderRetry();
   followIfPinned();
 }
 
