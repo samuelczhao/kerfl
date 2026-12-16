@@ -5,7 +5,8 @@ export type Vendor = (typeof VENDORS)[number];
  * `read` refuses anything that changes files or runs commands; `ask` asks the user before each one;
  * `edit` edits files freely and asks before commands; `full` never asks.
  */
-export const ACCESS_LEVELS = ["read", "ask", "auto", "edit", "full"] as const;
+/** `plan`: the agent looks around and writes a plan, and changes nothing until the user approves it. */
+export const ACCESS_LEVELS = ["read", "plan", "ask", "auto", "edit", "full"] as const;
 export type Access = (typeof ACCESS_LEVELS)[number];
 
 /** How hard the model thinks before it answers; null leaves the vendor's own default. */

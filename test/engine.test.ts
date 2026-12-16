@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { homedir } from "node:os";
 import type { Config } from "../src/server/config.ts";
 import { Engine, type AdoptingDriver, type UiEvent } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
@@ -545,3 +546,20 @@ test("sending a plan back says what the user wants changed", async () => {
   expect(answer).toEqual({ behavior: "deny", message: "The user wants to keep planning. They said: add a test first" });
 });
 
+test("plan mode writes its own plan file without asking, and approving the plan leaves plan mode", async () => {
+  let planFile: unknown;
+  let plan: unknown;
+  const ctx = setup(async () => {
+    planFile = await ctx.engine.requestApproval(ctx.session.id, "Write", { file_path: `${homedir()}/.claude/plans/quiet-river.md`, content: "# Plan" });
+    plan = await ctx.engine.requestApproval(ctx.session.id, "ExitPlanMode", { plan: "# Plan" });
+    return reply("done", "native");
+  });
+  ctx.store.updateSession(ctx.session.id, { access: "plan" });
+  const turn = ctx.engine.send(ctx.session.id, "plan it");
+  while (ctx.engine.pendingApprovals(ctx.session.id).length === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  expect(planFile).toEqual({ behavior: "allow", updatedInput: { file_path: `${homedir()}/.claude/plans/quiet-river.md`, content: "# Plan" } });
+  ctx.engine.resolveApproval(ctx.session.id, ctx.engine.pendingApprovals(ctx.session.id)[0]!.id, "allow");
+  await turn;
+  expect(plan).toEqual({ behavior: "allow", updatedInput: { plan: "# Plan" } });
+  expect(ctx.store.requireSession(ctx.session.id).access).toBe("auto");
+});

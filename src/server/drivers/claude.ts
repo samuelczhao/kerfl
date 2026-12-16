@@ -52,6 +52,7 @@ export const AUTO_MODE_SETTINGS = JSON.stringify({
 function modeArgs(access: Access): string[] {
   if (access === "full") return ["--permission-mode", "bypassPermissions"];
   if (access === "auto") return ["--permission-mode", "auto", "--settings", AUTO_MODE_SETTINGS];
+  if (access === "plan") return ["--permission-mode", "plan"];
   return ["--permission-mode", access === "edit" ? "acceptEdits" : "manual"];
 }
 
@@ -207,7 +208,7 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
   }
 }
 
-const TERMINAL_MODE: Record<Access, string> = { read: "plan", ask: "manual", auto: "auto", edit: "acceptEdits", full: "bypassPermissions" };
+const TERMINAL_MODE: Record<Access, string> = { read: "plan", plan: "plan", ask: "manual", auto: "auto", edit: "acceptEdits", full: "bypassPermissions" };
 const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/;
 
 /**

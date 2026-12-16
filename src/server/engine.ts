@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
@@ -81,6 +82,9 @@ export interface ApprovalRequest {
 }
 
 export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, unknown> } | { behavior: "deny"; message: string };
+
+/** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
+const AFTER_PLAN_ACCESS = "auto";
 
 /** Tools that ask the user something rather than act, so they reach the user whatever the session's access. */
 const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
@@ -690,6 +694,13 @@ export class Engine {
     this.deliver(toId, `[Message from the ${role} "${from.title}"]\n${text}`);
   }
 
+  /** Whether a tool call writes the plan file Claude Code keeps in plan mode, which plan mode allows on its own. */
+  private isPlanFile(accountId: string, input: unknown): boolean {
+    const path = (input as { file_path?: unknown } | null)?.file_path;
+    const configDir = this.config.accounts.find((account) => account.id === accountId)?.configDir ?? join(homedir(), ".claude");
+    return typeof path === "string" && dirname(resolve(path)) === join(configDir, "plans") && path.endsWith(".md");
+  }
+
   pendingApprovals(sessionId: string): ApprovalRequest[] {
     return [...this.approvals.values()].map((entry) => entry.request).filter((request) => request.sessionId === sessionId);
   }
@@ -703,6 +714,7 @@ export class Engine {
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
+    if (session.access === "plan" && this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
     if (!asksUser && (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool))) return Promise.resolve({ behavior: "allow" });
 
     const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
@@ -760,6 +772,11 @@ export class Engine {
       return;
     }
     const input = (this.approvalInputs.get(approvalId) ?? {}) as Record<string, unknown>;
+    if (entry.request.plan !== undefined && this.store.requireSession(sessionId).access === "plan") {
+      const session = this.store.updateSession(sessionId, { access: AFTER_PLAN_ACCESS });
+      this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session });
+      this.changed();
+    }
     if (entry.request.questions) {
       entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } });
       return;
