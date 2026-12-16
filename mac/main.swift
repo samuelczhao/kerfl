@@ -396,6 +396,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // MARK: Menu actions
 
+    /// A menu item that runs the page's own shortcut for `key`, so the menu and the keyboard do the same thing.
+    func pageShortcut(_ title: String, key: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(runPageShortcut(_:)), keyEquivalent: key)
+        item.representedObject = key
+        item.target = self
+        return item
+    }
+
+    @objc func runPageShortcut(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String, let data = try? JSONEncoder().encode(key), let json = String(data: data, encoding: .utf8) else { return }
+        window.makeKeyAndOrderFront(nil)
+        webView.evaluateJavaScript("window.__kerflShortcut?.(\(json))")
+    }
+
     @objc func reload(_ sender: Any?) {
         if Self.answers(base) { webView.reload() } else { connect(starting: true) }
     }
@@ -447,6 +461,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         quitAll.keyEquivalentModifierMask = [.command, .option]
         main.addItem(withTitle: "KerfL", action: nil, keyEquivalent: "").submenu = appMenu
 
+        let file = NSMenu(title: "File")
+        file.addItem(pageShortcut("New Session", key: "n"))
+        file.addItem(pageShortcut("Search Sessions", key: "k"))
+        main.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = file
+
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         let redo = edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
@@ -458,9 +477,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let pastePlain = edit.addItem(withTitle: "Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "v")
         pastePlain.keyEquivalentModifierMask = [.command, .option, .shift]
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        edit.addItem(pageShortcut("Find in Conversation", key: "f"))
         main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
 
         let view = NSMenu(title: "View")
+        view.addItem(pageShortcut("Show or Hide Sidebar", key: "b"))
+        view.addItem(pageShortcut("Show or Hide Session Details", key: "\\"))
+        view.addItem(pageShortcut("Keyboard Shortcuts", key: "/"))
+        view.addItem(.separator())
         view.addItem(withTitle: "Reload", action: #selector(reload(_:)), keyEquivalent: "r")
         view.addItem(.separator())
         view.addItem(withTitle: "Actual Size", action: #selector(actualSize(_:)), keyEquivalent: "0")

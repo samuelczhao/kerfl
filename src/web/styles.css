@@ -474,10 +474,55 @@ body.resizing #panel {
 /* Main column */
 
 #main {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+#find-bar {
+  position: absolute;
+  top: 52px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 12%);
+}
+
+#find-bar[hidden] {
+  display: none;
+}
+
+#find-input {
+  width: 200px;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+#find-count {
+  min-width: 64px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
+}
+
+::highlight(find) {
+  background-color: rgb(245 200 66 / 40%);
+}
+
+::highlight(find-current) {
+  background-color: rgb(240 150 30 / 75%);
 }
 
 #topbar {

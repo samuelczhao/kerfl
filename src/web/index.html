@@ -38,6 +38,14 @@
           <button id="toggle-panel" class="icon-button" type="button" title="Show or hide the side panel" data-icon="panel"></button>
         </header>
 
+        <div id="find-bar" role="search" hidden>
+          <input id="find-input" type="text" placeholder="Find in conversation" aria-label="Find in conversation" />
+          <span id="find-count"></span>
+          <button id="find-prev" class="icon-button small" type="button" title="Previous (Shift+Enter)">↑</button>
+          <button id="find-next" class="icon-button small" type="button" title="Next (Enter)">↓</button>
+          <button id="find-close" class="icon-button small" type="button" title="Close (Esc)">×</button>
+        </div>
+
         <section id="terminal-view" aria-label="Terminal" hidden>
           <div id="terminal-bar">
             <span id="terminal-label"></span>
@@ -111,6 +119,7 @@
         <dt>⌘ N</dt><dd>New session</dd>
         <dt>⌘ ⇧ N</dt><dd>New session in a chosen folder or account</dd>
         <dt>⌘ K</dt><dd>Search sessions</dd>
+        <dt>⌘ F</dt><dd>Find in this conversation</dd>
         <dt>⌘ ⇧ ] &nbsp;/&nbsp; ⌘ ⇧ [</dt><dd>Next / previous session</dd>
         <dt>⌘ B</dt><dd>Show or hide the sidebar</dd>
         <dt>⌘ \</dt><dd>Show or hide session details</dd>

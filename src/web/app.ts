@@ -2280,8 +2280,11 @@ document.addEventListener(
     } else if (mod && key === "n") {
       $("new-session").click();
     } else if (mod && key === "k") {
+      setPane("no-sidebar", false);
       if (searchInput.hidden) $("search-toggle").click();
       else searchInput.focus();
+    } else if (mod && key === "f" && !event.altKey) {
+      openFind();
     } else if (mod && key === "b") {
       setPane("no-sidebar", !appEl.classList.contains("no-sidebar"));
     } else if (mod && event.key === "\\") {
@@ -2297,6 +2300,8 @@ document.addEventListener(
   },
   true,
 );
+(window as { __kerflShortcut?: (key: string) => void }).__kerflShortcut = (key) =>
+  document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true }));
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);
@@ -2415,6 +2420,90 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !accountsPopover.hidden) toggleAccounts(false);
   else if (event.key === "Escape" && appEl.classList.contains("panel-over")) appEl.classList.remove("panel-over");
 });
+/* Keyboard shortcuts */
+
+const findBar = $("find-bar");
+const findInput = $<HTMLInputElement>("find-input");
+const findCount = $("find-count");
+let findMatches: Range[] = [];
+let findIndex = 0;
+
+type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };
+const highlights = (CSS as unknown as { highlights?: HighlightRegistry }).highlights;
+const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+
+/** Every case-insensitive match of the find box's text in the open conversation, marked and counted. */
+function runFind(): void {
+  const needle = findInput.value.toLowerCase();
+  findMatches = [];
+  if (needle) {
+    const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      const haystack = node.data.toLowerCase();
+      for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
+        const range = new Range();
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+        findMatches.push(range);
+      }
+    }
+  }
+  findIndex = Math.min(findIndex, Math.max(findMatches.length - 1, 0));
+  showFindMatch();
+}
+
+function showFindMatch(): void {
+  findCount.textContent = findInput.value ? (findMatches.length ? `${findIndex + 1} of ${findMatches.length}` : "No matches") : "";
+  if (!highlights || !HighlightClass) return;
+  highlights.set("find", new HighlightClass(...findMatches));
+  const match = findMatches[findIndex];
+  if (!match) {
+    highlights.delete("find-current");
+    return;
+  }
+  highlights.set("find-current", new HighlightClass(match));
+  for (let node = match.startContainer.parentElement; node && node !== transcript; node = node.parentElement) {
+    if (node instanceof HTMLDetailsElement) node.open = true;
+  }
+  match.startContainer.parentElement?.scrollIntoView({ block: "center" });
+}
+
+function stepFind(by: number): void {
+  if (findMatches.length === 0) return;
+  findIndex = (findIndex + by + findMatches.length) % findMatches.length;
+  showFindMatch();
+}
+
+function openFind(): void {
+  findBar.hidden = false;
+  findInput.focus();
+  findInput.select();
+  runFind();
+}
+
+function closeFind(): void {
+  findBar.hidden = true;
+  findMatches = [];
+  highlights?.delete("find");
+  highlights?.delete("find-current");
+  promptEl.focus();
+}
+
+findInput.addEventListener("input", () => {
+  findIndex = 0;
+  runFind();
+});
+findInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    stepFind(event.shiftKey ? -1 : 1);
+  } else if (event.key === "Escape") closeFind();
+});
+$("find-next").addEventListener("click", () => stepFind(1));
+$("find-prev").addEventListener("click", () => stepFind(-1));
+$("find-close").addEventListener("click", closeFind);
+
 setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
 setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");
 
