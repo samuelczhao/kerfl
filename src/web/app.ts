@@ -1,4 +1,5 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
+import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Attachment, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
@@ -513,10 +514,26 @@ function copyButton(text: () => string, title: string, className: string): HTMLB
   return button;
 }
 
-function codeBlock(code: string): HTMLElement {
+const AUTO_DETECT_MAX_CHARS = 4000;
+
+/**
+ * A fenced code block, coloured for its language: the one the fence names, else a guess for blocks short
+ * enough to guess quickly. highlight.js escapes the code in the markup it returns.
+ */
+function codeBlock(code: string, language: string): HTMLElement {
   const block = el("div", "codeblock");
   const pre = el("pre");
-  pre.append(el("code", undefined, code));
+  const node = el("code", "hljs");
+  const known = language && hljs.getLanguage(language) ? language : "";
+  try {
+    if (known) node.innerHTML = hljs.highlight(code, { language: known, ignoreIllegals: true }).value;
+    else if (!language && code.length <= AUTO_DETECT_MAX_CHARS && code.includes("\n")) node.innerHTML = hljs.highlightAuto(code).value;
+    else node.textContent = code;
+  } catch {
+    node.textContent = code;
+  }
+  pre.append(node);
+  if (language) block.append(el("div", "code-language", language));
   block.append(pre, copyButton(() => code, "Copy", "icon-button copy"));
   return block;
 }
@@ -524,10 +541,12 @@ function codeBlock(code: string): HTMLElement {
 /** Renders the Markdown agents use most: code fences, headings, nested lists, tables, quotes, bold, italics, inline code and links. */
 function renderRichText(text: string): DocumentFragment {
   const fragment = document.createDocumentFragment();
-  text.split(/```[^\n]*\n?/).forEach((part, index) => {
-    if (index % 2 === 1) fragment.append(codeBlock(part.replace(/\n$/, "")));
-    else renderBlocks(fragment, part.split("\n"));
-  });
+  const parts = text.split(/```([^\n]*)\n?/);
+  for (let index = 0; index < parts.length; index += 4) {
+    renderBlocks(fragment, parts[index]!.split("\n"));
+    const code = parts[index + 2];
+    if (code !== undefined) fragment.append(codeBlock(code.replace(/\n$/, ""), parts[index + 1]!.trim().split(/\s+/)[0]!.toLowerCase()));
+  }
   return fragment;
 }
 

@@ -15,6 +15,14 @@
   --blue: #2f6fe0;
   --amber: #e69b2b;
   --red: #c2412d;
+  --syntax-comment: #8a8780;
+  --syntax-keyword: #a3367a;
+  --syntax-string: #3d7a37;
+  --syntax-number: #b4561b;
+  --syntax-title: #2f5fb3;
+  --syntax-type: #8a5a00;
+  --syntax-attr: #6b4fa8;
+  --syntax-meta: #6e6c66;
   --green: #2e8b57;
   --shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 16px rgb(0 0 0 / 5%);
   --sans: "Claude App Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
@@ -38,6 +46,14 @@
     --blue: #6a9cf2;
     --amber: #eaae4d;
     --red: #e8705c;
+    --syntax-comment: #8d8a83;
+    --syntax-keyword: #e08fc4;
+    --syntax-string: #a5d48a;
+    --syntax-number: #f0a36b;
+    --syntax-title: #8ab4f8;
+    --syntax-type: #e6c07b;
+    --syntax-attr: #c3a6f5;
+    --syntax-meta: #9c9a94;
     --green: #5cb884;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 4px 16px rgb(0 0 0 / 30%);
   }
@@ -620,6 +636,91 @@ code {
 .codeblock pre code {
   padding: 0;
   background: none;
+}
+
+.codeblock .code-language {
+  padding: 6px 14px 0;
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  background: var(--code);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.codeblock .code-language + pre {
+  border-top: none;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-doctag,
+.hljs-section,
+.hljs-name {
+  color: var(--syntax-keyword);
+}
+
+.hljs-string,
+.hljs-regexp,
+.hljs-addition,
+.hljs-template-tag,
+.hljs-template-variable {
+  color: var(--syntax-string);
+}
+
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: var(--syntax-number);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_ {
+  color: var(--syntax-title);
+}
+
+.hljs-built_in,
+.hljs-type,
+.hljs-class .hljs-title {
+  color: var(--syntax-type);
+}
+
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-variable,
+.hljs-params,
+.hljs-selector-class,
+.hljs-selector-id {
+  color: var(--syntax-attr);
+}
+
+.hljs-meta,
+.hljs-meta .hljs-keyword {
+  color: var(--syntax-meta);
+}
+
+.hljs-deletion {
+  color: var(--red);
+}
+
+.hljs-emphasis {
+  font-style: italic;
+}
+
+.hljs-strong {
+  font-weight: 600;
 }
 
 .codeblock .copy {
