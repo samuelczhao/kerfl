@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { claudeConfigDir, claudeSessionFile, parseClaudeTurns } from "./drivers/claude.ts";
 import type { Store } from "./store.ts";
-import { EFFORTS, type Access, type Account, type Effort } from "./types.ts";
+import { EFFORTS, type Access, type Account, type Effort, type NativeStep } from "./types.ts";
 
 export const CLAUDE_APP_SESSIONS = join(homedir(), "Library", "Application Support", "Claude", "claude-code-sessions");
 
@@ -128,7 +128,8 @@ export async function importClaudeAppSessions(
 
     const cwd = survivingFolder(app.cwd);
     await placeConversation(found.path, found.account, cwd, app.nativeSessionId);
-    const turns = parseClaudeTurns(found.raw, 0);
+    const steps: NativeStep[] = [];
+    const turns = parseClaudeTurns(found.raw, 0, steps);
     const session = store.createSession({
       title: app.title,
       cwd,
@@ -143,6 +144,7 @@ export async function importClaudeAppSessions(
     for (const turn of turns) {
       store.appendMessage(session.id, { role: turn.role, vendor: turn.role === "assistant" ? "claude" : null, accountId: turn.role === "assistant" ? found.account.id : null, text: turn.text, createdAt: turn.at });
     }
+    recordSteps(store, session.id, steps, (turn) => turn);
     store.setCursor(session.id, "claude", { nativeSessionId: app.nativeSessionId, seenSeq: store.lastSeq(session.id), forkOnResume: true });
     store.markImported(session.id, app.appId, turns.at(-1)?.at ?? 0, app.lastActivityAt);
     kerflIds.set(app.appId, session.id);
@@ -177,6 +179,24 @@ async function placeConversation(source: string, account: Account, cwd: string, 
   await copyFile(source, target);
 }
 
+/** Stores the steps read from a conversation file, each after the message `seqOfTurn` gives for its turn. */
+function recordSteps(store: Store, sessionId: string, steps: NativeStep[], seqOfTurn: (turn: number) => number): void {
+  for (const step of steps) {
+    store.appendToolCall(sessionId, {
+      callId: step.callId,
+      parentCallId: null,
+      name: step.name,
+      summary: step.summary,
+      title: step.title,
+      change: step.change,
+      result: step.result,
+      ok: step.ok,
+      afterSeq: step.afterTurn === 0 ? 0 : seqOfTurn(step.afterTurn),
+      createdAt: step.at,
+    });
+  }
+}
+
 async function catchUp(
   store: Store,
   existing: { session: { id: string; accountId: string; cwd: string }; until: number },
@@ -187,11 +207,13 @@ async function catchUp(
 ): Promise<boolean> {
   const cursor = store.getCursor(existing.session.id, "claude");
   if (!cursor.forkOnResume || isRunning(existing.session.id)) return false;
-  const turns = parseClaudeTurns(found.raw, 0);
+  const steps: NativeStep[] = [];
+  const turns = parseClaudeTurns(found.raw, 0, steps);
   const current = store.listMessages(existing.session.id);
   const said = current.filter((message) => message.role !== "system");
   const unchanged = said.length === turns.length && said.every((message, index) => message.role === turns[index]!.role && message.text === turns[index]!.text);
-  if (unchanged && cursor.nativeSessionId === app.nativeSessionId) return false;
+  const stepsMissing = steps.length > 0 && store.countToolCalls(existing.session.id) === 0;
+  if (unchanged && cursor.nativeSessionId === app.nativeSessionId && !stepsMissing) return false;
 
   await placeConversation(found.path, account, existing.session.cwd, app.nativeSessionId);
   const notes = current.filter((message) => message.role === "system");
@@ -200,7 +222,13 @@ async function catchUp(
     ...notes,
   ].sort((a, b) => a.createdAt - b.createdAt);
   store.replaceMessages(existing.session.id, rebuilt);
+  const turnSeqs = store
+    .listMessages(existing.session.id)
+    .filter((message) => message.role !== "system")
+    .map((message) => message.seq);
+  store.clearToolCalls(existing.session.id);
+  recordSteps(store, existing.session.id, steps, (turn) => turnSeqs[turn - 1] ?? 0);
   store.setCursor(existing.session.id, "claude", { nativeSessionId: app.nativeSessionId, seenSeq: rebuilt.length, forkOnResume: true });
   store.markImported(existing.session.id, app.appId, turns.at(-1)?.at ?? existing.until, app.lastActivityAt);
-  return !unchanged;
+  return !unchanged || stepsMissing;
 }

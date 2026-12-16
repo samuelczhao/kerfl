@@ -10,6 +10,7 @@ import type {
   AccountTrouble,
   AgentEvent,
   Driver,
+  NativeStep,
   NativeTurn,
   SlashCommand,
   TerminalCommand,
@@ -236,6 +237,7 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
 }
 
 const TERMINAL_MODE: Record<Access, string> = { read: "plan", plan: "plan", ask: "manual", auto: "auto", edit: "acceptEdits", full: "bypassPermissions" };
+const INTERRUPTED_TEXT = /^\[Request interrupted by user/;
 const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/;
 
 /**
@@ -323,8 +325,23 @@ const SUB_SESSION_BRIEF = /^(Background|Task) \(from the session that started th
  * without tool traffic, summaries, system reminders, local command echoes, or the notices the Claude app sends
  * its agent on its own. A sub-session's brief and messages from other sessions are kept.
  */
-export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
+/** What the person typed in a user entry, with a note per attached file; null for an entry that carries tool results. */
+function userText(content: unknown): string | null {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content) || content.some((block) => block?.type === "tool_result")) return null;
+  const parts = content.flatMap((block): string[] => {
+    if (block?.type === "text" && block.text) return [String(block.text)];
+    if (block?.type === "image") return ["[Image]"];
+    if (block?.type === "document") return ["[PDF]"];
+    return [];
+  });
+  return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+export function parseClaudeTurns(raw: string, sinceMs: number, steps?: NativeStep[]): NativeTurn[] {
   const turns: NativeTurn[] = [];
+  const stepsById = new Map<string, NativeStep>();
+  let afterTurn = 0;
   for (const line of raw.split("\n")) {
     let entry: Record<string, any>;
     try {
@@ -335,10 +352,40 @@ export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
     const at = Date.parse(entry.timestamp);
     if (entry.isSidechain || entry.isMeta || entry.isCompactSummary || !(at > sinceMs)) continue;
     const content = entry.message?.content;
-    if (entry.type === "user" && typeof content === "string") {
-      const text = content.replace(SYSTEM_REMINDER, "").replace(PASTED_TAG, "").trim();
+    if (steps && Array.isArray(content)) {
+      for (const block of content) {
+        if (entry.type === "assistant" && block?.type === "tool_use" && block.id) {
+          const step: NativeStep = {
+            afterTurn,
+            callId: String(block.id),
+            name: String(block.name ?? "tool"),
+            summary: summarizeInput(block.input),
+            title: null,
+            change: null,
+            result: null,
+            ok: null,
+            at,
+            ...toolDetail(String(block.name ?? ""), block.input),
+          };
+          steps.push(step);
+          stepsById.set(step.callId, step);
+        } else if (entry.type === "user" && block?.type === "tool_result") {
+          const step = stepsById.get(String(block.tool_use_id));
+          if (step) {
+            step.result = truncate(flattenContent(block.content), 400);
+            step.ok = !block.is_error;
+          }
+        }
+      }
+    }
+    const typed = entry.type === "user" ? userText(content) : null;
+    if (typed !== null) {
+      const text = typed.replace(SYSTEM_REMINDER, "").replace(PASTED_TAG, "").trim();
       const notice = APP_NOTICE_TEXT.test(text) || (APP_NOTICE_ORIGINS.has(entry.turnOrigin) && !SUB_SESSION_BRIEF.test(text));
-      if (text && !notice && !LOCAL_COMMAND_TEXT.test(text)) turns.push({ role: "user", text, at });
+      if (text && !notice && !LOCAL_COMMAND_TEXT.test(text) && !INTERRUPTED_TEXT.test(text)) {
+        turns.push({ role: "user", text, at });
+        afterTurn = turns.length;
+      }
     } else if (entry.type === "assistant" && Array.isArray(content) && entry.message?.model !== "<synthetic>") {
       const text = content
         .filter((block) => block?.type === "text" && block.text)

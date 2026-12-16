@@ -121,6 +121,19 @@ export interface NativeTurn {
   at?: number;
 }
 
+/** A tool call read back from a vendor's own transcript, shown after the user turn numbered `afterTurn` (from 1; 0 is before any). */
+export interface NativeStep {
+  afterTurn: number;
+  callId: string;
+  name: string;
+  summary: string;
+  title: string | null;
+  change: string | null;
+  result: string | null;
+  ok: boolean | null;
+  at: number;
+}
+
 /** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */
 /** A command the vendor's own app accepts after "/", as that app's menu describes it. */
 export interface SlashCommand {

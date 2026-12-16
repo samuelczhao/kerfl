@@ -192,9 +192,11 @@ export class Store {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
 
+  /** Records a step after the session's latest message, or after message `afterSeq` when given. */
   appendToolCall(
     sessionId: string,
-    input: Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "result" | "ok"> & Partial<Pick<ToolCall, "title" | "change">>,
+    input: Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "result" | "ok"> &
+      Partial<Pick<ToolCall, "title" | "change" | "afterSeq">> & { createdAt?: number },
   ): void {
     const ok = input.ok === null ? null : Number(input.ok);
     this.db
@@ -203,17 +205,25 @@ export class Store {
       )
       .run(
         sessionId,
-        this.lastSeq(sessionId),
+        input.afterSeq ?? this.lastSeq(sessionId),
         input.name,
         input.summary,
         input.result,
         ok,
-        Date.now(),
+        input.createdAt ?? Date.now(),
         input.callId,
         input.parentCallId,
         input.title ?? null,
         input.change ?? null,
       );
+  }
+
+  clearToolCalls(sessionId: string): void {
+    this.db.query("DELETE FROM tool_calls WHERE session_id = ?").run(sessionId);
+  }
+
+  countToolCalls(sessionId: string): number {
+    return (this.db.query("SELECT COUNT(*) AS count FROM tool_calls WHERE session_id = ?").get(sessionId) as { count: number }).count;
   }
 
   listToolCalls(sessionId: string): ToolCall[] {

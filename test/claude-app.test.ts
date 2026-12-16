@@ -144,3 +144,61 @@ test("skips a session whose conversation file is in no account folder", async ()
   expect(result.opened).toBe(0);
   expect(result.skipped.map((skip) => skip.title)).toEqual(["Parent", "Child"]);
 });
+
+test("reading a conversation keeps its tool steps after the message they answered, and typed text sent with a picture", () => {
+  const at = (second: number) => `2026-12-03T10:00:${String(second).padStart(2, "0")}Z`;
+  const raw =
+    said("user", "rename subtract", at(0)) +
+    line({
+      type: "assistant",
+      timestamp: at(2),
+      message: {
+        model: "claude-opus-5-5",
+        content: [
+          { type: "text", text: "Renaming it." },
+          { type: "tool_use", id: "call-1", name: "Edit", input: { file_path: "/repo/calc.py", old_string: "def subtract(a, b):", new_string: "def minus(a, b):" } },
+        ],
+      },
+    }) +
+    line({ type: "user", timestamp: at(3), message: { content: [{ type: "tool_result", tool_use_id: "call-1", content: "The file was updated." }] } }) +
+    line({ type: "user", timestamp: at(4), message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } }) +
+    said("assistant", "Done.", at(5)) +
+    line({ type: "user", timestamp: at(6), message: { content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } }, { type: "text", text: "is this right?" }] } }) +
+    line({ type: "assistant", timestamp: at(7), message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: "call-2", name: "Bash", input: { command: "ls", description: "List files" } }] } });
+
+  const steps: import("../src/server/types.ts").NativeStep[] = [];
+  const turns = parseClaudeTurns(raw, 0, steps);
+
+  expect(turns.map((turn) => [turn.role, turn.text])).toEqual([
+    ["user", "rename subtract"],
+    ["assistant", "Renaming it.\n\nDone."],
+    ["user", "[Image]\n\nis this right?"],
+  ]);
+  expect(steps.map((step) => [step.afterTurn, step.name, step.title, step.change, step.result, step.ok])).toEqual([
+    [1, "Edit", null, "-def subtract(a, b):\n+def minus(a, b):", "The file was updated.", true],
+    [3, "Bash", "List files", null, null, null],
+  ]);
+});
+
+test("a brought-over session shows the steps it took, also when it was brought over before steps were read", async () => {
+  const { app, accounts, parentFile } = fixture();
+  appendFileSync(
+    parentFile,
+    line({
+      type: "assistant",
+      timestamp: "2026-12-01T10:02:05Z",
+      message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: "call-9", name: "Read", input: { file_path: "/repo/README.md" } }] },
+    }) + line({ type: "user", timestamp: "2026-12-01T10:02:06Z", message: { content: [{ type: "tool_result", tool_use_id: "call-9", content: "# Repo" }] } }),
+  );
+  const store = new Store(":memory:");
+  const sessions = await listClaudeAppSessions(app);
+  await importClaudeAppSessions(store, accounts, sessions, () => false);
+  const parent = store.listSessions().find((session) => session.title === "Parent")!;
+  const go = store.listMessages(parent.id).find((message) => message.text === "go")!;
+  expect(store.listToolCalls(parent.id).map((call) => [call.name, call.afterSeq, call.result])).toEqual([["Read", go.seq, "# Repo"]]);
+
+  store.clearToolCalls(parent.id);
+  const again = await importClaudeAppSessions(store, accounts, sessions, () => false);
+  expect(again.updated).toBe(1);
+  expect(store.listToolCalls(parent.id).map((call) => [call.name, call.afterSeq])).toEqual([["Read", go.seq]]);
+});
