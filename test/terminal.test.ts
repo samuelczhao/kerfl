@@ -97,7 +97,7 @@ function terminalEngine(turns: NativeTurn[] | null) {
     },
     terminalCommand(request) {
       requests.push(request);
-      return { cmd: ["claude"], env: {}, nativeSessionId: request.nativeSessionId ?? "native-new" };
+      return { cmd: ["claude"], env: {}, nativeSessionId: request.forkNative ? "native-fork" : (request.nativeSessionId ?? "native-new") };
     },
     async turnsSince(_account, nativeSessionId, sinceMs) {
       reads.push({ nativeSessionId, sinceMs });
@@ -163,6 +163,23 @@ test("a terminal opened on a conversation the app has not fully seen is first gi
 
   expect(withPrompt.store.listMessages(withPrompt.session.id).map((message) => message.text)).toEqual(["said elsewhere", "Caught up."]);
   expect(withPrompt.store.getCursor(withPrompt.session.id, "claude").seenSeq).toBe(2);
+});
+
+test("a terminal on a borrowed conversation keeps the session on it when nothing was said, and follows the fork once something was", async () => {
+  const quiet = terminalEngine([]);
+  quiet.store.setCursor(quiet.session.id, "claude", { nativeSessionId: "app-native", seenSeq: 0, forkOnResume: true });
+  quiet.engine.openTerminal(quiet.session.id);
+  await quiet.engine.terminalClosed(quiet.session.id);
+  expect(quiet.store.getCursor(quiet.session.id, "claude")).toEqual({ nativeSessionId: "app-native", seenSeq: 0, forkOnResume: true });
+
+  const spoken = terminalEngine([
+    { role: "user", text: "keep going" },
+    { role: "assistant", text: "Going." },
+  ]);
+  spoken.store.setCursor(spoken.session.id, "claude", { nativeSessionId: "app-native", seenSeq: 0, forkOnResume: true });
+  spoken.engine.openTerminal(spoken.session.id);
+  await spoken.engine.terminalClosed(spoken.session.id);
+  expect(spoken.store.getCursor(spoken.session.id, "claude")).toEqual({ nativeSessionId: "native-fork", seenSeq: 2, forkOnResume: false });
 });
 
 test("a vendor whose conversation cannot be read back says so when its terminal closes", async () => {

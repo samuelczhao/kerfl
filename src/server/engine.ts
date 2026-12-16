@@ -463,6 +463,10 @@ export class Engine {
     return open.closing;
   }
 
+  /**
+   * Copies what was said in a closed terminal into the transcript and follows the terminal's conversation from then on.
+   * A terminal on a borrowed conversation where nothing was said leaves the session on the borrowed one.
+   */
   private async readBackTerminal(sessionId: string, open: OpenTerminal): Promise<void> {
     try {
       const driver = this.drivers[open.vendor];
@@ -474,9 +478,10 @@ export class Engine {
         if (!open.nativeSessionId || !driver?.turnsSince) this.system(sessionId, "Terminal closed. What was said there could not be copied into this transcript.");
         return;
       }
+      const before = this.store.getCursor(sessionId, open.vendor);
+      if (turns.length === 0 && before.forkOnResume) return;
       const catchUp = open.catchUp?.trim() ?? null;
       const sawCatchUp = catchUp === null || turns.some((turn) => turn.role === "user" && turn.text === catchUp);
-      const before = this.store.getCursor(sessionId, open.vendor);
       for (const turn of turns) {
         if (turn.role === "user" && turn.text === catchUp) continue;
         if (turn.role === "user" && this.store.requireSession(sessionId).title === "New session") {
