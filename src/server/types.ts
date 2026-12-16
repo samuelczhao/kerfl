@@ -45,8 +45,11 @@ export type AgentEvent =
   | { type: "tool"; id: string; name: string; summary: string; title?: string; change?: string; parent?: string }
   | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
-  /** How much of the model's context window the conversation now fills, in tokens. */
+  /** How much of the model's context window the conversation now fills, in tokens; a null window means unchanged. */
   | { type: "context"; used: number; window: number | null }
+  | { type: "compacting" }
+  /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
+  | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
   | { type: "notice"; text: string };
 
 export type TurnOutcome =

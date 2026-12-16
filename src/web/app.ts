@@ -1008,7 +1008,7 @@ function renderWorking(): void {
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
-  const doing = approvals.length > 0 ? "Waiting for your approval" : thinking ? "Thinking" : "Working";
+  const doing = approvals.length > 0 ? "Waiting for your approval" : compacting ? "Compacting the conversation" : thinking ? "Thinking" : "Working";
   workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
@@ -1541,6 +1541,8 @@ function dropDraft(): void {
   draft = null;
 }
 
+let compacting = false;
+
 function setThinking(value: boolean): void {
   if (thinking === value) return;
   thinking = value;
@@ -1549,8 +1551,13 @@ function setThinking(value: boolean): void {
 
 function onAgentEvent(event: AgentEvent): void {
   if (event.type === "context") {
-    if (current) current = { ...current, contextUsed: event.used, contextWindow: event.window };
+    if (current) current = { ...current, contextUsed: event.used, contextWindow: event.window ?? current.contextWindow };
     renderContext();
+    return;
+  }
+  if (event.type === "compacting" || event.type === "compacted") {
+    compacting = event.type === "compacting";
+    if (running) renderWorking();
     return;
   }
   if (event.type !== "thinking") setThinking(false);
@@ -1611,7 +1618,10 @@ function onUiEvent(event: UiEvent): void {
     running = event.running;
     if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
-    else thinking = false;
+    else {
+      thinking = false;
+      compacting = false;
+    }
     renderControls();
     if (finished) void refreshFolder();
   } else if (event.kind === "accounts") {

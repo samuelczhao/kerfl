@@ -231,3 +231,19 @@ test("at the end of a turn the stream reports how full the main conversation's c
   stream.push(JSON.stringify({ type: "result", is_error: false, result: "hi", modelUsage: { "claude-sonnet-5-5": { contextWindow: 1000000 }, "claude-haiku-5-5": { contextWindow: 200000 } } }));
   expect(events.filter((event) => event.type === "context")).toEqual([{ type: "context", used: 1127, window: 1000000 }]);
 });
+
+test("a compaction is reported with its sizes, and the context shrinks to the size after it", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  stream.push(JSON.stringify({ type: "system", subtype: "status", status: "compacting" }));
+  stream.push(JSON.stringify({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 9727, post_tokens: 4714 } }));
+  stream.push(JSON.stringify({ type: "result", is_error: false, result: "", modelUsage: {} }));
+  expect(events).toEqual([
+    { type: "compacting" },
+    { type: "compacted", byUser: true, before: 9727, after: 4714 },
+    { type: "context", used: 4714, window: null },
+  ]);
+  const { compactedNote } = require("../src/server/engine.ts") as typeof import("../src/server/engine.ts");
+  expect(compactedNote(true, 9727, 4714)).toBe("Conversation compacted (10k → 5k tokens).");
+  expect(compactedNote(false, null, null)).toBe("The conversation was getting long, so it was compacted.");
+});

@@ -87,6 +87,16 @@ export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, 
 const AFTER_PLAN_ACCESS = "auto";
 const TITLE_TIMEOUT_MS = 30_000;
 
+function tokenCount(tokens: number): string {
+  return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+/** The note left in a conversation where it was summarized to free context. */
+export function compactedNote(byUser: boolean, before: number | null, after: number | null): string {
+  const sizes = before && after ? ` (${tokenCount(before)} → ${tokenCount(after)} tokens)` : "";
+  return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
+}
+
 /** Tools that ask the user something rather than act, so they reach the user whatever the session's access. */
 const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
@@ -929,7 +939,8 @@ export class Engine {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
-        if (event.type === "context") this.store.setContext(sessionId, event.used, event.window);
+        if (event.type === "context") this.store.setContext(sessionId, event.used, event.window ?? this.store.requireSession(sessionId).contextWindow);
+        if (event.type === "compacted") this.system(sessionId, compactedNote(event.byUser, event.before, event.after));
         if (event.type === "tool") {
           openTools.set(event.id, {
             callId: event.id,

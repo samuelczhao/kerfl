@@ -126,7 +126,18 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
-    if (event.type === "stream_event") {
+    if (event.type === "system" && !parent.parent) {
+      if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
+      if (event.subtype === "compact_boundary") {
+        const meta = event.compact_metadata ?? {};
+        const after = Number(meta.post_tokens) || null;
+        this.onEvent({ type: "compacted", byUser: meta.trigger === "manual", before: Number(meta.pre_tokens) || null, after });
+        if (after) {
+          this.onEvent({ type: "context", used: after, window: null });
+          this.context = null;
+        }
+      }
+    } else if (event.type === "stream_event") {
       const streamed = event.event ?? {};
       if (parent.parent) return;
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
