@@ -2497,6 +2497,9 @@ promptEl.addEventListener("blur", hideCommandMenu);
 promptEl.addEventListener("keydown", (event) => {
   if (commandMenuKey(event) || recallKey(event)) {
     event.preventDefault();
+  } else if (event.key === "Tab" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    cycleAccess();
   } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     void submitPrompt();
@@ -2586,6 +2589,16 @@ modelSelect.addEventListener("change", () => {
 
 effortSelect.addEventListener("change", () => void patchSession({ effort: (effortSelect.value || null) as Session["effort"] }));
 accessSelect.addEventListener("change", () => void patchSession({ access: accessSelect.value as Session["access"] }));
+
+/** The modes ⇧Tab steps through, in Claude Code's order; read-only and full access are picked by hand. */
+const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];
+
+function cycleAccess(): void {
+  if (!current || accessSelect.disabled) return;
+  const next = ACCESS_CYCLE[(ACCESS_CYCLE.indexOf(accessSelect.value as Session["access"]) + 1) % ACCESS_CYCLE.length]!;
+  accessSelect.value = next;
+  void patchSession({ access: next });
+}
 
 const narrowWindow = matchMedia("(max-width: 1100px)");
 
