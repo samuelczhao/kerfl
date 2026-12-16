@@ -101,6 +101,7 @@
         <dt>Shift Enter</dt><dd>New line</dd>
         <dt>Esc</dt><dd>Stop the turn</dd>
         <dt>⌘ N</dt><dd>New session</dd>
+        <dt>⌘ ⇧ N</dt><dd>New session in a chosen folder or account</dd>
         <dt>⌘ K</dt><dd>Search sessions</dd>
         <dt>⌘ ⇧ ] &nbsp;/&nbsp; ⌘ ⇧ [</dt><dd>Next / previous session</dd>
         <dt>⌘ B</dt><dd>Show or hide the sidebar</dd>
@@ -114,7 +115,7 @@
     <dialog id="new-dialog">
       <form method="dialog" id="new-form">
         <h2>New session</h2>
-        <label>Working folder <input id="new-cwd" type="text" placeholder="~/code/my-project" required /></label>
+        <label>Folder <input id="new-cwd" type="text" placeholder="~ (your home folder)" /></label>
         <label>Start with <select id="new-account"></select></label>
         <p id="new-error" class="error" hidden></p>
         <div class="dialog-row">

@@ -268,7 +268,7 @@ const server = Bun.serve({
     "/api/sessions": {
       POST: handle(async (request) => {
         const input = await body(request);
-        const cwd = expandHome(String(input.cwd ?? "").trim());
+        const cwd = expandHome(String(input.cwd ?? "").trim() || "~");
         if (!cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, `Not a folder: ${cwd || "(empty)"}`);
         const vendor = input.vendor ? asVendor(input.vendor) : config.accounts[0]!.vendor;
         const account = config.accounts.find((candidate) => (input.accountId ? candidate.id === input.accountId : candidate.vendor === vendor));

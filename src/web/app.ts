@@ -128,7 +128,6 @@ let workingTimer: ReturnType<typeof setInterval> | undefined;
 const workingEl = el("div", "working");
 const toolRows = new Map<string, HTMLElement>();
 const dismissedUsage = new Set<string>();
-const collapsedGroups = storedSet("kerfl.collapsedGroups");
 const collapsedSessions = storedSet("kerfl.collapsedSessions");
 const seenKey = "kerfl.seen";
 const firstVisit = localStorage.getItem(seenKey) === null;
@@ -275,7 +274,7 @@ function sessionRows(session: SessionRow, depth: number): HTMLElement[] {
   return [sessionItem(session, depth, children), ...(open ? children.flatMap((child) => sessionRows(child, depth + 1)) : [])];
 }
 
-/** Sessions the user started, grouped by working folder; sub-sessions nest under the session that started them. */
+/** Sessions the user started, newest activity first; sub-sessions nest under the session that started them. */
 function renderSessions(): void {
   const query = searchInput.hidden ? "" : searchInput.value.trim().toLowerCase();
   if (app.sessions.length === 0) {
@@ -288,26 +287,8 @@ function renderSessions(): void {
     return;
   }
   const ids = new Set(app.sessions.map((session) => session.id));
-  const groups = new Map<string, SessionRow[]>();
-  for (const root of app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId))) {
-    groups.set(root.cwd, [...(groups.get(root.cwd) ?? []), root]);
-  }
-  const nodes: HTMLElement[] = [];
-  for (const [cwd, roots] of groups) {
-    const open = !collapsedGroups.has(cwd);
-    const head = el("button", "group-head");
-    head.type = "button";
-    head.title = shortPath(cwd);
-    head.setAttribute("aria-expanded", String(open));
-    head.append(el("span", undefined, baseName(cwd)), icon("chevron"));
-    head.addEventListener("click", () => {
-      toggleStored(collapsedGroups, "kerfl.collapsedGroups", cwd);
-      renderSessions();
-    });
-    nodes.push(head);
-    if (open) nodes.push(...roots.flatMap((root) => sessionRows(root, 0)));
-  }
-  sessionList.replaceChildren(...nodes);
+  const roots = app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId));
+  sessionList.replaceChildren(...roots.flatMap((root) => sessionRows(root, 0)));
 }
 
 function renderAccountChip(): void {
@@ -1734,6 +1715,8 @@ document.addEventListener(
       if (current) toggleTerminal();
     } else if (mod && event.shiftKey && (event.code === "BracketRight" || event.code === "BracketLeft")) {
       stepSession(event.code === "BracketRight" ? 1 : -1);
+    } else if (mod && event.shiftKey && key === "n") {
+      showFolderDialog();
     } else if (mod && event.shiftKey) {
       handled = false;
     } else if (mod && key === "n") {
@@ -1890,10 +1873,28 @@ searchInput.addEventListener("keydown", (event) => {
   renderSessions();
 });
 
-$("new-session").addEventListener("click", () => {
+/** Starts a session in the home folder on the first account that is ready, so starting one asks nothing. */
+async function startSession(): Promise<void> {
+  const start = app.accounts.find((status) => status.availability === "ok" && app.vendors.includes(status.vendor)) ?? app.accounts[0];
+  try {
+    const session = await api<Session>("/api/sessions", "POST", { vendor: start?.vendor, accountId: start?.id });
+    await refresh();
+    await openSession(session.id);
+  } catch (error) {
+    showFolderDialog();
+    newError.textContent = errorText(error);
+    newError.hidden = false;
+  }
+}
+
+function showFolderDialog(): void {
   newError.hidden = true;
-  if (!newCwd.value && current) newCwd.value = shortPath(current.cwd);
   newDialog.showModal();
+}
+
+$("new-session").addEventListener("click", (event) => {
+  if (event.shiftKey) showFolderDialog();
+  else void startSession();
 });
 $("new-cancel").addEventListener("click", () => newDialog.close());
 $("new-form").addEventListener("submit", async (event) => {

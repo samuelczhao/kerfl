@@ -10,6 +10,10 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 
 ## In a session
 
+- **New**: ⌘ N or **New** starts a session in your home folder on the first account that has usage left, so the
+  agent can work anywhere on the Mac. ⌘ ⇧ N (or Shift-click **New**) picks the folder and account instead; a
+  project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
+  sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
   the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex.
