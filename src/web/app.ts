@@ -405,8 +405,11 @@ async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "ef
 const INLINE = /(`[^`\n]+`)|\*\*(.+?)\*\*|(^|[^\w*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\w*])|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>)\]]+)/g;
 const GITHUB_LINK = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)\/?(?:[?#].*)?$/;
 
-/** Renders inline Markdown: code, bold and italics (which may hold links), links and bare URLs. */
-function inline(target: HTMLElement, text: string): void {
+/**
+ * Renders inline Markdown: code, bold and italics (which may hold links), links and bare URLs.
+ * Inside a link's own label `links` is false, since a link cannot hold another.
+ */
+function inline(target: HTMLElement, text: string, links = true): void {
   let last = 0;
   for (const match of text.matchAll(INLINE)) {
     const [whole, code, bold, before, italic, label, href, bare] = match;
@@ -414,13 +417,14 @@ function inline(target: HTMLElement, text: string): void {
     if (code) target.append(el("code", undefined, code.slice(1, -1)));
     else if (bold !== undefined) {
       const strong = el("strong");
-      inline(strong, bold);
+      inline(strong, bold, links);
       target.append(strong);
     } else if (italic !== undefined) {
       const em = el("em");
-      inline(em, italic);
+      inline(em, italic, links);
       target.append(before ?? "", em);
-    } else if (href) target.append(linkNode(label ?? href, href));
+    } else if (!links) target.append(whole);
+    else if (href) target.append(linkNode(label ?? href, href));
     else if (bare) {
       const url = bare.replace(/[.,;:!?'"]+$/, "");
       target.append(linkNode(null, url), bare.slice(url.length));
@@ -439,9 +443,10 @@ function linkNode(label: string | null, href: string): HTMLElement {
     link.title = `${owner}/${repo}#${number}`;
     link.append(icon(kind === "pull" ? "pull" : "issue"));
     const text = el("span");
-    inline(text, label && label !== href ? label : `${repo}#${number}`);
+    inline(text, label && label !== href ? label : `${repo}#${number}`, false);
     link.append(text);
-  } else inline(link, label ?? href);
+  } else if (label && label !== href) inline(link, label, false);
+  else link.append(href);
   if (/^[a-z][\w+.-]*:/i.test(href)) {
     link.href = href;
     link.target = "_blank";
