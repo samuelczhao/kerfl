@@ -1019,6 +1019,20 @@ dialog select {
   #panel-resizer {
     display: none;
   }
+
+  #app.panel-over #panel {
+    grid-column: auto;
+    grid-row: auto;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    display: block;
+    width: min(var(--panel-w), calc(100% - 48px));
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
 }
 
 /* Terminal */

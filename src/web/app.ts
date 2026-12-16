@@ -1371,7 +1371,7 @@ document.addEventListener(
     } else if (mod && key === "b") {
       setPane("no-sidebar", !appEl.classList.contains("no-sidebar"));
     } else if (mod && event.key === "\\") {
-      setPane("no-panel", !appEl.classList.contains("no-panel"));
+      togglePanel();
     } else if (mod && event.key === "/") {
       if (keysDialog.open) keysDialog.close();
       else keysDialog.showModal();
@@ -1410,6 +1410,14 @@ modelSelect.addEventListener("change", () => {
 
 effortSelect.addEventListener("change", () => void patchSession({ effort: (effortSelect.value || null) as Session["effort"] }));
 accessSelect.addEventListener("change", () => void patchSession({ access: accessSelect.value as Session["access"] }));
+
+const narrowWindow = matchMedia("(max-width: 1100px)");
+
+/** Shows or hides the side panel; in a narrow window it opens over the chat, since there is no room beside it. */
+function togglePanel(show?: boolean): void {
+  if (narrowWindow.matches) appEl.classList.toggle("panel-over", show ?? !appEl.classList.contains("panel-over"));
+  else setPane("no-panel", !(show ?? appEl.classList.contains("no-panel")));
+}
 
 function setPane(className: "no-sidebar" | "no-panel", hidden: boolean): void {
   appEl.classList.toggle(className, hidden);
@@ -1482,8 +1490,12 @@ window.addEventListener("resize", () => {
 
 $("hide-sidebar").addEventListener("click", () => setPane("no-sidebar", true));
 $("show-sidebar").addEventListener("click", () => setPane("no-sidebar", false));
-$("toggle-panel").addEventListener("click", () => setPane("no-panel", !appEl.classList.contains("no-panel")));
-accountChip.addEventListener("click", () => setPane("no-panel", false));
+$("toggle-panel").addEventListener("click", () => togglePanel());
+accountChip.addEventListener("click", () => togglePanel(true));
+narrowWindow.addEventListener("change", () => appEl.classList.remove("panel-over"));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && appEl.classList.contains("panel-over")) appEl.classList.remove("panel-over");
+});
 setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
 setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");
 
