@@ -509,3 +509,39 @@ test("the / menu asks the vendor once per account and folder, asks again after a
   const codex = ctx.store.createSession({ title: "Codex", cwd: "/tmp", vendor: "codex", accountId: "codex-a", model: null, access: "edit" });
   expect(await ctx.engine.slashCommands(codex.id)).toEqual([]);
 });
+
+test("Claude's questions reach the user even in a read-only session, and the answers go back with them", async () => {
+  let answer: unknown;
+  const ctx = setup(async () => {
+    answer = await ctx.engine.requestApproval(ctx.session.id, "AskUserQuestion", { questions: [{ question: "Red or blue?", header: "Colour", options: [{ label: "Red", description: "" }, { label: "Blue", description: "" }], multiSelect: false }] });
+    return reply("you picked", "native");
+  });
+  ctx.store.updateSession(ctx.session.id, { access: "read" });
+  const turn = ctx.engine.send(ctx.session.id, "ask me");
+  while (ctx.engine.pendingApprovals(ctx.session.id).length === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  const [pending] = ctx.engine.pendingApprovals(ctx.session.id);
+  expect(pending!.questions?.[0]?.options.map((option) => option.label)).toEqual(["Red", "Blue"]);
+  ctx.engine.resolveApproval(ctx.session.id, pending!.id, "allow", { answers: { "Red or blue?": "Blue" } });
+  await turn;
+  expect(answer).toEqual({
+    behavior: "allow",
+    updatedInput: { questions: [{ question: "Red or blue?", header: "Colour", options: [{ label: "Red", description: "" }, { label: "Blue", description: "" }], multiSelect: false }], answers: { "Red or blue?": "Blue" } },
+  });
+});
+
+test("sending a plan back says what the user wants changed", async () => {
+  let answer: unknown;
+  const ctx = setup(async () => {
+    answer = await ctx.engine.requestApproval(ctx.session.id, "ExitPlanMode", { plan: "1. Add it\n2. Test it" });
+    return reply("ok", "native");
+  });
+  ctx.store.updateSession(ctx.session.id, { access: "full" });
+  const turn = ctx.engine.send(ctx.session.id, "plan it");
+  while (ctx.engine.pendingApprovals(ctx.session.id).length === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  const [pending] = ctx.engine.pendingApprovals(ctx.session.id);
+  expect(pending!.plan).toBe("1. Add it\n2. Test it");
+  ctx.engine.resolveApproval(ctx.session.id, pending!.id, "deny", { message: "add a test first" });
+  await turn;
+  expect(answer).toEqual({ behavior: "deny", message: "The user wants to keep planning. They said: add a test first" });
+});
+

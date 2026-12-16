@@ -390,7 +390,12 @@ const server = Bun.serve({
         const input = await body(request);
         const decision = input.decision;
         if (typeof decision !== "string" || !(APPROVAL_DECISIONS as readonly string[]).includes(decision)) throw new HttpError(400, "Unknown decision.");
-        engine.resolveApproval(request.params.id, request.params.approvalId, decision as ApprovalDecision);
+        const answers =
+          input.answers && typeof input.answers === "object"
+            ? Object.fromEntries(Object.entries(input.answers as Record<string, unknown>).map(([question, answer]) => [question, String(answer)]))
+            : undefined;
+        const message = typeof input.message === "string" ? input.message : undefined;
+        engine.resolveApproval(request.params.id, request.params.approvalId, decision as ApprovalDecision, { answers, message });
         return json({ ok: true });
       }),
     },

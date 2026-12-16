@@ -1,4 +1,4 @@
-import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
+import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
@@ -910,10 +910,101 @@ function renderWorking(): void {
 
 /* Approvals and notices */
 
+/** Claude's AskUserQuestion as a card: a button per option, a box for another answer, sent once all are answered. */
+function questionCard(request: ApprovalRequest, questions: AgentQuestion[]): HTMLElement {
+  const card = el("div", "approval asking");
+  const chosen = new Map<string, Set<string>>();
+  const other = new Map<string, string>();
+  const send = el("button", "button primary", questions.length > 1 ? "Send answers" : "Send");
+  send.type = "button";
+  const answers = () =>
+    Object.fromEntries(
+      questions.map((question) => [question.question, [...(chosen.get(question.question) ?? []), other.get(question.question)?.trim() ?? ""].filter(Boolean).join(", ")]),
+    );
+  const refresh = () => {
+    send.disabled = Object.values(answers()).some((answer) => !answer);
+  };
+  for (const question of questions) {
+    const block = el("div", "question");
+    const title = el("p");
+    if (question.header) title.append(el("span", "chip", question.header));
+    title.append(question.question);
+    const options = el("div", "options");
+    const picked = new Set<string>();
+    chosen.set(question.question, picked);
+    for (const option of question.options) {
+      const button = el("button", "option");
+      button.type = "button";
+      button.append(el("strong", undefined, option.label));
+      if (option.description) button.append(el("span", undefined, option.description));
+      button.addEventListener("click", () => {
+        if (!question.multiSelect) {
+          picked.clear();
+          options.querySelectorAll(".option").forEach((node) => node.classList.remove("picked"));
+        }
+        if (picked.has(option.label)) picked.delete(option.label);
+        else picked.add(option.label);
+        button.classList.toggle("picked", picked.has(option.label));
+        refresh();
+        if (questions.length === 1 && !question.multiSelect && !other.get(question.question)) void answerApproval(request.id, "allow", { answers: answers() });
+      });
+      options.append(button);
+    }
+    const own = el("input", "other") as HTMLInputElement;
+    own.placeholder = question.multiSelect ? "Something else (added to your picks)" : "Something else";
+    own.addEventListener("input", () => {
+      other.set(question.question, own.value);
+      if (own.value.trim() && !question.multiSelect) {
+        picked.clear();
+        options.querySelectorAll(".option").forEach((node) => node.classList.remove("picked"));
+      }
+      refresh();
+    });
+    own.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !send.disabled) send.click();
+    });
+    block.append(title, options, own);
+    card.append(block);
+  }
+  send.addEventListener("click", () => void answerApproval(request.id, "allow", { answers: answers() }));
+  const skip = el("button", "button", "Skip");
+  skip.type = "button";
+  skip.addEventListener("click", () => void answerApproval(request.id, "deny"));
+  const choices = el("div", "choices");
+  choices.append(send, skip);
+  card.append(choices);
+  refresh();
+  return card;
+}
+
+/** Claude's plan from plan mode, to approve or send back with what to change. */
+function planCard(request: ApprovalRequest, plan: string): HTMLElement {
+  const card = el("div", "approval planning");
+  const body = el("div", "plan");
+  body.append(renderRichText(plan));
+  const feedback = el("input", "other") as HTMLInputElement;
+  feedback.placeholder = "What to change (optional)";
+  const approve = el("button", "button primary", "Approve plan");
+  approve.type = "button";
+  approve.addEventListener("click", () => void answerApproval(request.id, "allow"));
+  const keep = el("button", "button", "Keep planning");
+  keep.type = "button";
+  keep.addEventListener("click", () => void answerApproval(request.id, "deny", { message: feedback.value }));
+  feedback.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") keep.click();
+  });
+  const choices = el("div", "choices");
+  choices.append(approve, keep);
+  card.append(el("p", undefined, "Claude's plan"), body, feedback, choices);
+  return card;
+}
+
 function renderApprovals(): void {
   approvalsEl.hidden = approvals.length === 0;
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
+      if (request.questions) return questionCard(request, request.questions);
+      if (request.plan !== undefined) return planCard(request, request.plan);
       const card = el("div", "approval");
       const question = el("p");
       question.append("Allow ", el("b", undefined, request.tool), "?");
@@ -934,10 +1025,10 @@ function renderApprovals(): void {
   renderControls();
 }
 
-async function answerApproval(id: string, decision: ApprovalDecision): Promise<void> {
+async function answerApproval(id: string, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
   if (!current) return;
   try {
-    await api(`/api/sessions/${current.id}/approvals/${id}`, "POST", { decision });
+    await api(`/api/sessions/${current.id}/approvals/${id}`, "POST", { decision, ...extra });
   } catch (error) {
     note(errorText(error));
   }

@@ -774,6 +774,91 @@ code {
   gap: 8px;
 }
 
+.approval.asking,
+.approval.planning {
+  padding: 14px 16px;
+}
+
+.question + .question {
+  margin-top: 14px;
+}
+
+.question > p {
+  font-weight: 500;
+}
+
+.chip {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--code);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  vertical-align: 1px;
+}
+
+.options {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.option:hover {
+  background: var(--code);
+}
+
+.option.picked {
+  border-color: var(--text);
+  background: var(--code);
+}
+
+.option span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.approval .other {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+
+.approval .other:focus {
+  border-color: var(--faint);
+  outline: none;
+}
+
+.approval .plan {
+  max-height: 340px;
+  margin-bottom: 10px;
+  padding: 2px 14px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--code);
+}
+
 .choices {
   display: flex;
   flex-wrap: wrap;

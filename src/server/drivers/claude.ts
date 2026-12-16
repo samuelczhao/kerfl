@@ -65,8 +65,7 @@ function userLine(text: string): string {
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
 function permissionArgs(access: Access, canAsk: boolean): string[] {
-  if (access === "full") return modeArgs(access);
-  if (access === "read" || !canAsk) return [...modeArgs(access), "--permission-prompts", "none"];
+  if (!canAsk) return access === "full" ? modeArgs(access) : [...modeArgs(access), "--permission-prompts", "none"];
   return [...modeArgs(access), "--permission-prompt-tool", APPROVAL_TOOL];
 }
 

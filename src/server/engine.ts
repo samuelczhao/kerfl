@@ -55,6 +55,18 @@ export const APPROVAL_DECISIONS = ["allow", "allow_always", "deny"] as const;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 
 /** An action an agent wants to take that is waiting for the user's yes or no. */
+/** One question from Claude's AskUserQuestion tool. */
+export interface AgentQuestion {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+/**
+ * Something the agent is waiting on the user for: permission for a tool call, answers to its questions
+ * (`questions`), or a go-ahead for its plan (`plan`).
+ */
 export interface ApprovalRequest {
   id: string;
   sessionId: string;
@@ -63,10 +75,29 @@ export interface ApprovalRequest {
   detail: string;
   /** False for tools too broad to approve once and for all, such as a shell. */
   canAlwaysAllow: boolean;
+  questions?: AgentQuestion[];
+  plan?: string;
   createdAt: number;
 }
 
-export type ApprovalAnswer = { behavior: "allow" } | { behavior: "deny"; message: string };
+export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, unknown> } | { behavior: "deny"; message: string };
+
+/** Tools that ask the user something rather than act, so they reach the user whatever the session's access. */
+const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+
+function agentQuestions(input: unknown): AgentQuestion[] | undefined {
+  const raw = (input as { questions?: unknown } | null)?.questions;
+  if (!Array.isArray(raw)) return undefined;
+  return raw.map((entry: any) => ({
+    question: String(entry?.question ?? ""),
+    header: String(entry?.header ?? ""),
+    options: (Array.isArray(entry?.options) ? entry.options : []).map((option: any) => ({
+      label: String(option?.label ?? ""),
+      description: String(option?.description ?? ""),
+    })),
+    multiSelect: Boolean(entry?.multiSelect),
+  }));
+}
 
 export type UiEvent =
   | { kind: "message"; message: Message }
@@ -158,6 +189,8 @@ export class Engine {
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
   private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
+  /** Each pending approval's tool input, handed back to the agent when it is allowed. */
+  private readonly approvalInputs = new Map<string, unknown>();
   private readonly alwaysAllowed = new Map<string, Set<string>>();
   private readonly identities = new Map<string, AccountIdentity>();
   private identitiesCheckedAt = 0;
@@ -668,20 +701,27 @@ export class Engine {
   requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
     const session = this.store.requireSession(sessionId);
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
-    if (session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
-    if (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool)) return Promise.resolve({ behavior: "allow" });
+    const asksUser = USER_INPUT_TOOLS.has(tool);
+    if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
+    if (!asksUser && (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool))) return Promise.resolve({ behavior: "allow" });
 
+    const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
+    const plan = tool === "ExitPlanMode" ? String((input as { plan?: unknown } | null)?.plan ?? "") : undefined;
     const request: ApprovalRequest = {
       id: crypto.randomUUID(),
       sessionId,
       tool,
       summary: summarizeInput(input),
       detail: truncate(JSON.stringify(input, null, 2) ?? "", APPROVAL_DETAIL_CHARS),
-      canAlwaysAllow: tool !== "Bash",
+      canAlwaysAllow: tool !== "Bash" && !asksUser,
+      ...(questions ? { questions } : {}),
+      ...(plan !== undefined ? { plan } : {}),
       createdAt: Date.now(),
     };
+    this.approvalInputs.set(request.id, input);
     return new Promise((resolve) => {
       const settle = (answer: ApprovalAnswer) => {
+        this.approvalInputs.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
@@ -696,9 +736,16 @@ export class Engine {
 
   /**
    * Records the user's answer to a pending approval. `allow_always` also approves that tool for the rest of the session.
+   * `answers` (question text to the chosen labels) answers an AskUserQuestion; `message` is said back to the agent
+   * with a denial, such as what to change in a plan.
    * @throws {Error} when the approval is not pending in this session.
    */
-  resolveApproval(sessionId: string, approvalId: string, decision: ApprovalDecision): void {
+  resolveApproval(
+    sessionId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    extra: { answers?: Record<string, string>; message?: string } = {},
+  ): void {
     const entry = this.approvals.get(approvalId);
     if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
     if (decision === "allow_always" && entry.request.canAlwaysAllow) {
@@ -706,7 +753,18 @@ export class Engine {
       tools.add(entry.request.tool);
       this.alwaysAllowed.set(sessionId, tools);
     }
-    entry.settle(decision === "deny" ? { behavior: "deny", message: "The user denied this action." } : { behavior: "allow" });
+    if (decision === "deny") {
+      const said = extra.message?.trim();
+      const fallback = entry.request.plan !== undefined ? "The user wants to keep planning." : entry.request.questions ? "The user chose not to answer." : "The user denied this action.";
+      entry.settle({ behavior: "deny", message: said ? `${fallback} They said: ${said}` : fallback });
+      return;
+    }
+    const input = (this.approvalInputs.get(approvalId) ?? {}) as Record<string, unknown>;
+    if (entry.request.questions) {
+      entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } });
+      return;
+    }
+    entry.settle({ behavior: "allow", updatedInput: input });
   }
 
   /** Queues text from another session for `sessionId` and runs it now if the session is idle. */

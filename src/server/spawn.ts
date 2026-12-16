@@ -109,6 +109,9 @@ export async function runLines(options: {
 export function summarizeInput(input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const record = input as Record<string, unknown>;
+  const asked = Array.isArray(record.questions) ? (record.questions[0] as { question?: unknown } | undefined)?.question : undefined;
+  if (typeof asked === "string") return truncate(asked, 240);
+  if (typeof record.plan === "string") return truncate(record.plan.split("\n").find((line) => line.trim()) ?? "", 240);
   const key = ["command", "file_path", "pattern", "url", "description", "prompt", "query"].find((name) => typeof record[name] === "string");
   return truncate(key ? String(record[key]) : JSON.stringify(record), 240);
 }
