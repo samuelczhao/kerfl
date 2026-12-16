@@ -9,7 +9,7 @@ import { startingModel } from "./defaults.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mentionableFiles } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
@@ -488,6 +488,10 @@ const server = Bun.serve({
 
     "/api/sessions/:id/commands": {
       GET: handle(async (request) => json(await engine.slashCommands(request.params.id))),
+    },
+
+    "/api/sessions/:id/files": {
+      GET: handle(async (request) => json(await mentionableFiles(store.requireSession(request.params.id).cwd))),
     },
 
     "/api/sessions/:id/side-question": {

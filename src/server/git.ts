@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "ignore" });
   const out = (await new Response(proc.stdout).text()).trim();
@@ -74,4 +76,37 @@ export async function folderDiff(cwd: string): Promise<FolderDiff | null> {
     untracked: untracked.out ? untracked.out.split("\n") : [],
     truncated: diff.out.length > DIFF_CHARS,
   };
+}
+
+const MENTION_LIMIT = 20_000;
+const SKIPPED_FOLDERS = new Set(["node_modules", ".git", "dist", "build", ".next", "target", ".venv", "__pycache__"]);
+
+/**
+ * The files and folders under `cwd` someone might mention with @, relative to it: git's own list in a
+ * repository, so ignored files stay out, else a walk that skips hidden and generated folders. Folders end
+ * in "/". At most 20,000 entries.
+ */
+export async function mentionableFiles(cwd: string): Promise<string[]> {
+  const listed = await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard"]);
+  const files = listed.ok ? listed.out.split("\n").filter(Boolean).slice(0, MENTION_LIMIT) : await walkFolder(cwd);
+  const folders = new Set<string>();
+  for (const file of files) {
+    for (let at = file.indexOf("/"); at !== -1; at = file.indexOf("/", at + 1)) folders.add(file.slice(0, at + 1));
+  }
+  return [...folders, ...files];
+}
+
+async function walkFolder(cwd: string): Promise<string[]> {
+  const files: string[] = [];
+  const pending = [""];
+  while (pending.length > 0 && files.length < MENTION_LIMIT) {
+    const folder = pending.shift()!;
+    const entries = await readdir(`${cwd}/${folder}`, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || SKIPPED_FOLDERS.has(entry.name)) continue;
+      if (entry.isDirectory()) pending.push(`${folder}${entry.name}/`);
+      else if (entry.isFile()) files.push(`${folder}${entry.name}`);
+    }
+  }
+  return files.slice(0, MENTION_LIMIT);
 }

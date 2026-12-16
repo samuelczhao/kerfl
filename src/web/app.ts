@@ -406,7 +406,7 @@ function renderControls(): void {
         ? current.vendor === "claude"
           ? "Working… a message sent now reaches Claude right away. /btw asks on the side."
           : "Working… a message sent now goes after this turn. /btw asks on the side."
-        : "Ask for something, or type / for commands";
+        : "Ask for something, @ for files, / for commands";
   const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
   sendButton.hidden = running && !hasInput;
   stopButton.hidden = !running || hasInput;
@@ -1986,9 +1986,101 @@ function rankCommands(commands: MenuCommand[], query: string): MenuCommand[] {
 function hideCommandMenu(): void {
   commandMenu.hidden = true;
   menuItems = [];
+  mention = null;
+}
+
+const FILES_FRESH_MS = 60_000;
+const MENTION_ROWS = 50;
+const folderFiles = new Map<string, { at: number; files: string[] | null }>();
+/** The @ being typed at the caret, the files that match it, and which one is picked. */
+let mention: { start: number; items: string[]; index: number } | null = null;
+
+/** The files in the session's folder, or null while KerfL is still listing them. */
+function filesFor(session: Session): string[] | null {
+  const kept = folderFiles.get(session.id);
+  if (kept && (kept.files === null || Date.now() - kept.at < FILES_FRESH_MS)) return kept.files;
+  folderFiles.set(session.id, { at: Date.now(), files: kept?.files ?? null });
+  api<string[]>(`/api/sessions/${session.id}/files`)
+    .catch(() => [])
+    .then((files) => {
+      folderFiles.set(session.id, { at: Date.now(), files });
+      if (current?.id === session.id) updateCommandMenu();
+    });
+  return kept?.files ?? null;
+}
+
+/** Files whose name starts with the query first, then names containing it, then paths containing it, then paths with its letters in order. */
+function rankFiles(files: string[], query: string): string[] {
+  const wanted = query.toLowerCase();
+  if (!wanted) return files.filter((file) => !file.slice(0, -1).includes("/")).slice(0, MENTION_ROWS);
+  const inOrder = (text: string): boolean => {
+    let at = 0;
+    for (const letter of text) if (letter === wanted[at]) at++;
+    return at === wanted.length;
+  };
+  const rank = (file: string): number => {
+    const path = file.toLowerCase();
+    const name = path.replace(/\/$/, "").split("/").pop()!;
+    if (name.startsWith(wanted)) return 0;
+    if (name.includes(wanted)) return 1;
+    if (path.includes(wanted)) return 2;
+    return inOrder(path) ? 3 : 4;
+  };
+  return files
+    .map((file) => ({ file, rank: rank(file) }))
+    .filter((entry) => entry.rank < 4)
+    .sort((a, b) => a.rank - b.rank || a.file.length - b.file.length)
+    .slice(0, MENTION_ROWS)
+    .map((entry) => entry.file);
+}
+
+/** Shows the files matching an @ typed at the caret; false when there is none. */
+function updateMentionMenu(): boolean {
+  const caret = promptEl.selectionStart ?? promptEl.value.length;
+  const typed = /(^|\s)@([^\s@]*)$/.exec(promptEl.value.slice(0, caret));
+  if (!current || !typed || document.activeElement !== promptEl || promptEl.value === menuDismissedAt) return false;
+  const files = filesFor(current);
+  const chosen = mention?.items[mention.index];
+  const items = rankFiles(files ?? [], typed[2]!);
+  mention = { start: caret - typed[2]!.length - 1, items, index: Math.max(0, items.indexOf(chosen ?? "")) };
+  commandMenu.replaceChildren();
+  items.forEach((file, index) => {
+    const row = el("div", index === mention!.index ? "command-item active" : "command-item");
+    row.setAttribute("role", "option");
+    const isFolder = file.endsWith("/");
+    const name = file.replace(/\/$/, "").split("/").pop()!;
+    row.append(el("span", "command-name", isFolder ? `${name}/` : name), el("span", "command-description", file), el("span", "command-source", isFolder ? "folder" : "file"));
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      pickMention(file);
+    });
+    commandMenu.append(row);
+  });
+  if (files === null) commandMenu.append(el("div", "command-empty", "Listing the files in this folder…"));
+  else if (!items.length) commandMenu.append(el("div", "command-empty", "No file matches."));
+  commandMenu.hidden = false;
+  commandMenu.querySelector(".command-item.active")?.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+/** Replaces the @ being typed with the chosen file's path. */
+function pickMention(file: string): void {
+  if (!mention) return;
+  const caret = promptEl.selectionStart ?? promptEl.value.length;
+  const insert = `@${file}${file.endsWith("/") ? "" : " "}`;
+  promptEl.value = promptEl.value.slice(0, mention.start) + insert + promptEl.value.slice(caret);
+  const at = mention.start + insert.length;
+  promptEl.setSelectionRange(at, at);
+  hideCommandMenu();
+  saveDraft();
+  growPrompt();
+  renderControls();
+  if (file.endsWith("/")) updateCommandMenu();
 }
 
 function updateCommandMenu(): void {
+  if (updateMentionMenu()) return;
+  mention = null;
   const match = current && !promptEl.disabled && document.activeElement === promptEl ? /^\/(\S*)$/.exec(promptEl.value) : null;
   if (!current || !match || promptEl.value === menuDismissedAt) return hideCommandMenu();
   const fromApp = appCommands(current);
@@ -2044,6 +2136,20 @@ function commandMenuKey(event: KeyboardEvent): boolean {
     menuDismissedAt = promptEl.value;
     hideCommandMenu();
     return true;
+  }
+  if (mention) {
+    if (!mention.items.length) return false;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      mention.index = (mention.index + (event.key === "ArrowDown" ? 1 : mention.items.length - 1)) % mention.items.length;
+      commandMenu.querySelectorAll(".command-item").forEach((item, at) => item.classList.toggle("active", at === mention!.index));
+      commandMenu.querySelector(".command-item.active")?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey && !event.isComposing)) {
+      pickMention(mention.items[mention.index]!);
+      return true;
+    }
+    return false;
   }
   if (!menuItems.length) return false;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -2277,6 +2383,7 @@ promptEl.addEventListener("input", () => {
   updateCommandMenu();
 });
 promptEl.addEventListener("focus", updateCommandMenu);
+promptEl.addEventListener("click", updateCommandMenu);
 promptEl.addEventListener("blur", hideCommandMenu);
 
 promptEl.addEventListener("keydown", (event) => {
