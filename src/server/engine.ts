@@ -694,7 +694,7 @@ export class Engine {
     this.deliver(toId, `[Message from the ${role} "${from.title}"]\n${text}`);
   }
 
-  /** Whether a tool call writes the plan file Claude Code keeps in plan mode, which plan mode allows on its own. */
+  /** Whether a tool call writes the plan file Claude Code keeps in plan mode, which Claude Code allows on its own. */
   private isPlanFile(accountId: string, input: unknown): boolean {
     const path = (input as { file_path?: unknown } | null)?.file_path;
     const configDir = this.config.accounts.find((account) => account.id === accountId)?.configDir ?? join(homedir(), ".claude");
@@ -714,7 +714,7 @@ export class Engine {
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
-    if (session.access === "plan" && this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
+    if (this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
     if (!asksUser && (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool))) return Promise.resolve({ behavior: "allow" });
 
     const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
