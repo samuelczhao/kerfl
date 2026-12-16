@@ -161,3 +161,15 @@ test("a built-in command's answer is shown, while a limit message sent the same 
   expect(limited.text).toBe("");
   expect(events).toHaveLength(1);
 });
+
+test("live typing and thinking are reported, and only for the main agent", () => {
+  const events: AgentEvent[] = [];
+  let results = 0;
+  const stream = new ClaudeStream((event) => events.push(event), () => results++);
+  stream.push(JSON.stringify({ type: "stream_event", event: { type: "content_block_start", content_block: { type: "thinking" } } }));
+  stream.push(JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "Hel" } } }));
+  stream.push(JSON.stringify({ type: "stream_event", parent_tool_use_id: "agent-1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "sub" } } }));
+  stream.push(JSON.stringify({ type: "result", is_error: false, result: "Hello" }));
+  expect(events).toEqual([{ type: "thinking" }, { type: "text_delta", text: "Hel" }]);
+  expect(results).toBe(1);
+});

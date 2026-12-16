@@ -125,6 +125,9 @@ let terminalOpen = false;
 let terminalPane: TerminalView | null = null;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
+/** The text block the agent is still writing, shown inside `liveText` until the whole block arrives. */
+let draft: { node: HTMLElement; text: string; frame: number } | null = null;
+let thinking = false;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
 let todos: TodoItem[] = [];
@@ -899,7 +902,8 @@ function renderWorking(): void {
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
-  workingEl.replaceChildren(dots, el("span", undefined, `${approvals.length > 0 ? "Waiting for your approval" : "Working"} · ${elapsed}`));
+  const doing = approvals.length > 0 ? "Waiting for your approval" : thinking ? "Thinking" : "Working";
+  workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
 }
@@ -1325,20 +1329,56 @@ function renderPanel(): void {
 
 /* Live events */
 
+function ensureLiveText(): HTMLElement {
+  if (!liveText) {
+    liveText = el("div", "msg assistant");
+    addNode(liveText);
+  }
+  return liveText;
+}
+
+function dropDraft(): void {
+  if (!draft) return;
+  cancelAnimationFrame(draft.frame);
+  draft.node.remove();
+  draft = null;
+}
+
+function setThinking(value: boolean): void {
+  if (thinking === value) return;
+  thinking = value;
+  if (running) renderWorking();
+}
+
 function onAgentEvent(event: AgentEvent): void {
-  if (event.type === "text" && event.parent) {
+  if (event.type !== "thinking") setThinking(false);
+  if (event.type === "thinking") {
+    setThinking(true);
+  } else if (event.type === "text_delta") {
+    if (!draft) {
+      draft = { node: el("div", "draft"), text: "", frame: 0 };
+      ensureLiveText().append(draft.node);
+    }
+    draft.text += event.text;
+    draft.frame ||= requestAnimationFrame(() => {
+      if (!draft) return;
+      draft.frame = 0;
+      draft.node.replaceChildren(renderRichText(draft.text));
+      followIfPinned();
+    });
+  } else if (event.type === "text" && event.parent) {
     const words = el("div", "agent-text");
     words.append(renderRichText(event.text));
     placeIn(containerFor(event.parent), words);
   } else if (event.type === "text") {
-    if (!liveText) {
-      liveText = el("div", "msg assistant");
-      addNode(liveText);
-    }
-    liveText.append(renderRichText(event.text));
+    dropDraft();
+    ensureLiveText().append(renderRichText(event.text));
     followIfPinned();
   } else if (event.type === "tool") {
-    if (!event.parent) liveText = null;
+    if (!event.parent) {
+      dropDraft();
+      liveText = null;
+    }
     const row = toolNode(event.name, event.summary);
     const before = madeFiles.length;
     noteMadeFiles(event.name, event.summary);
@@ -1358,6 +1398,7 @@ function onUiEvent(event: UiEvent): void {
     onAgentEvent(event.event);
   } else if (event.kind === "message") {
     if (event.message.role === "assistant") {
+      dropDraft();
       transcript.querySelectorAll(".msg.assistant:not([data-seq])").forEach((node) => node.remove());
     }
     liveText = null;
@@ -1368,6 +1409,7 @@ function onUiEvent(event: UiEvent): void {
     running = event.running;
     if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
+    else thinking = false;
     renderControls();
     if (finished) {
       void refreshFolder();
@@ -1509,6 +1551,8 @@ async function openSession(id: string): Promise<void> {
   running = data.running;
   terminalOpen = data.terminal;
   workingSince = 0;
+  dropDraft();
+  thinking = false;
   liveText = null;
   toolRows.clear();
   banner.hidden = true;

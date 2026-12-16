@@ -1884,3 +1884,21 @@ dialog select {
   width: 18px;
   margin-top: 0;
 }
+
+.msg.assistant > .draft > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: var(--faint);
+  animation: draft-caret 1s steps(2) infinite;
+}
+
+@keyframes draft-caret {
+  50% {
+    opacity: 0;
+  }
+}

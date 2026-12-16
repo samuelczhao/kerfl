@@ -38,6 +38,9 @@ export interface AccountIdentity {
 /** `parent` is the id of the subagent call an event happened inside, when it came from a subagent. */
 export type AgentEvent =
   | { type: "text"; text: string; parent?: string }
+  /** Part of a text block while it is being written; the whole block follows as a `text` event. */
+  | { type: "text_delta"; text: string }
+  | { type: "thinking" }
   | { type: "tool"; id: string; name: string; summary: string; parent?: string }
   | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }

@@ -97,7 +97,15 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
-    if (event.type === "assistant") {
+    if (event.type === "stream_event") {
+      const streamed = event.event ?? {};
+      if (parent.parent) return;
+      if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
+        this.onEvent({ type: "text_delta", text: String(streamed.delta.text) });
+      } else if (streamed.type === "content_block_start" && streamed.content_block?.type === "thinking") {
+        this.onEvent({ type: "thinking" });
+      }
+    } else if (event.type === "assistant") {
       if (event.message?.model === "<synthetic>") {
         for (const block of event.message?.content ?? []) if (block.type === "text" && block.text) this.synthetic += block.text;
         return;
@@ -402,7 +410,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
-    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", ...permissions];
+    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", ...permissions];
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
