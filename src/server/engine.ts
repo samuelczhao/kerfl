@@ -85,6 +85,7 @@ export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, 
 
 /** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
 const AFTER_PLAN_ACCESS = "auto";
+const TITLE_TIMEOUT_MS = 30_000;
 
 /** Tools that ask the user something rather than act, so they reach the user whatever the session's access. */
 const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
@@ -354,10 +355,35 @@ export class Engine {
       return;
     }
     const session = this.store.requireSession(sessionId);
-    if (session.title === "New session") this.store.updateSession(sessionId, { title: truncate(text.split("\n")[0] ?? text, 60) });
+    if (session.title === "New session") {
+      const firstLine = truncate(text.split("\n")[0] || "Attached files", 60);
+      this.store.updateSession(sessionId, { title: firstLine });
+      if (text.trim()) this.nameSession(sessionId, text, firstLine);
+    }
     const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
     this.emit(sessionId, { kind: "message", message });
     await this.runTurn(sessionId, text, message.seq, "user", attachments);
+  }
+
+  /**
+   * Replaces a new session's stand-in title with a short one a model writes from its first message, on the
+   * session's own account when that can, else any account that can. A title the user has set meanwhile stays.
+   */
+  private nameSession(sessionId: string, text: string, standIn: string): void {
+    const session = this.store.requireSession(sessionId);
+    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.nameSession);
+    const status = ready.find((candidate) => candidate.id === session.accountId) ?? ready[0];
+    if (!status) return;
+    const signal = AbortSignal.timeout(TITLE_TIMEOUT_MS);
+    this.drivers[status.vendor]!.nameSession!(this.account(status.id), text, signal)
+      .then((title) => {
+        const now = this.store.getSession(sessionId);
+        if (!title || !now || now.title !== standIn) return;
+        this.store.updateSession(sessionId, { title });
+        this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session: this.store.requireSession(sessionId) });
+        this.changed();
+      })
+      .catch((error) => console.error(`[${sessionId}] title`, error));
   }
 
   /** Has the session's current vendor carry on with the last request, without a new user message. */

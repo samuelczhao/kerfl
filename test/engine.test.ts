@@ -48,7 +48,7 @@ function setup(claude: Script, codex: Script = () => reply("codex reply", "codex
   const session = store.createSession({ title: "New session", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit" });
   const events: UiEvent[] = [];
   engine.subscribe(session.id, (event) => events.push(event));
-  return { store, engine, session, events, claudeCalls, codexCalls, adoptions };
+  return { store, engine, session, events, claudeCalls, codexCalls, adoptions, claudeDriver };
 }
 
 const limit: TurnResult = { outcome: { status: "limit", resetsAt: null, detail: "limit" }, nativeSessionId: "claude-native", text: "" };
@@ -562,4 +562,28 @@ test("plan mode writes its own plan file without asking, and approving the plan 
   await turn;
   expect(plan).toEqual({ behavior: "allow", updatedInput: { plan: "# Plan" } });
   expect(ctx.store.requireSession(ctx.session.id).access).toBe("auto");
+});
+
+test("a new session takes a short title written from its first message, unless the user renamed it first", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  let finishTitle: (title: string) => void = () => {};
+  const asked: string[] = [];
+  ctx.claudeDriver.nameSession = (account, text) => {
+    asked.push(`${account.id}:${text}`);
+    return new Promise((resolve) => (finishTitle = resolve));
+  };
+
+  await ctx.engine.send(ctx.session.id, "the login button does nothing when I click it on the settings page, can you look");
+  expect(ctx.store.requireSession(ctx.session.id).title).toBe("the login button does nothing when I click it on the settin…");
+  finishTitle("Fix the login button");
+  await Bun.sleep(0);
+  expect(ctx.store.requireSession(ctx.session.id).title).toBe("Fix the login button");
+  expect(asked).toEqual(["claude-a:the login button does nothing when I click it on the settings page, can you look"]);
+
+  const other = ctx.store.createSession({ title: "New session", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit" });
+  await ctx.engine.send(other.id, "second chat");
+  ctx.store.updateSession(other.id, { title: "My own name" });
+  finishTitle("Second chat title");
+  await Bun.sleep(0);
+  expect(ctx.store.requireSession(other.id).title).toBe("My own name");
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ClaudeStream, parseClaudeCommands } from "../src/server/drivers/claude.ts";
+import { ClaudeStream, cleanTitle, parseClaudeCommands } from "../src/server/drivers/claude.ts";
 import { CodexStream } from "../src/server/drivers/codex.ts";
 import { nextSameVendorAccount, withCatchUp } from "../src/server/handoff.ts";
 import type { Account, AgentEvent, Message } from "../src/server/types.ts";
@@ -201,4 +201,15 @@ test("an edit's change keeps moved-around unchanged lines as context, not as rem
   const new_string = '    """Add."""\n    return a + b\n\n\ndef minus(a, b):';
   stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "Edit", input: { file_path: "/w/c.py", old_string, new_string } }] } }));
   expect(events[0]).toMatchObject({ change: '+    """Add."""\n     return a + b\n \n \n-def subtract(a, b):\n+def minus(a, b):' });
+});
+
+test("a model-written title is trimmed to one plain line, and anything that is not a title is refused", () => {
+  expect(cleanTitle('{"title": "Sort recipes by cooking time"}')).toBe("Sort recipes by cooking time");
+  expect(cleanTitle('```json\n{"title": "Python zip() with unequal lengths"}\n```')).toBe("Python zip() with unequal lengths");
+  expect(cleanTitle("Rename subtract and document add")).toBe("Rename subtract and document add");
+  expect(cleanTitle('\n"Fix the login button."\n')).toBe("Fix the login button");
+  expect(cleanTitle("Title: Plan the Q3 launch")).toBe("Plan the Q3 launch");
+  expect(cleanTitle("Label: Reply with OK")).toBe("Reply with OK");
+  expect(cleanTitle("")).toBeNull();
+  expect(cleanTitle("I can't write a title for this because the message is empty and there is nothing to go on here")).toBeNull();
 });

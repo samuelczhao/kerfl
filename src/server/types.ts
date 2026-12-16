@@ -153,6 +153,8 @@ export interface Driver {
   accountTrouble?(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null>;
   /** The commands the vendor's app offers after "/" for this account in this folder, without running a model. */
   listCommands?(account: Account, cwd: string, signal: AbortSignal): Promise<SlashCommand[]>;
+  /** A short title for a conversation that opens with `text`, or null when the vendor could not write one. */
+  nameSession?(account: Account, text: string, signal: AbortSignal): Promise<string | null>;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */
