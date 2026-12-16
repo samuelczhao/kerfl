@@ -283,7 +283,65 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
   }
   item.addEventListener("click", () => void openSession(session.id));
   item.addEventListener("dblclick", () => void openSession(session.id).then(startRename));
+  item.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    showContextMenu(event.clientX, event.clientY, [
+      { label: "Rename", run: () => void openSession(session.id).then(startRename) },
+      { label: "Fork", run: () => void openSession(session.id).then(forkCurrent) },
+      { label: session.archivedAt ? "Unarchive" : "Archive", run: () => void setArchived(session.id, !session.archivedAt) },
+    ]);
+  });
   return item;
+}
+
+let contextMenu: HTMLElement | null = null;
+
+function closeContextMenu(): void {
+  contextMenu?.remove();
+  contextMenu = null;
+}
+
+/** A small menu at the pointer, closed by a choice, a click elsewhere, Esc or scrolling. */
+function showContextMenu(x: number, y: number, items: { label: string; run: () => void }[]): void {
+  closeContextMenu();
+  const menu = el("div", "context-menu");
+  menu.setAttribute("role", "menu");
+  for (const item of items) {
+    const button = el("button", "context-item", item.label);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.addEventListener("click", () => {
+      closeContextMenu();
+      item.run();
+    });
+    menu.append(button);
+  }
+  document.body.append(menu);
+  const box = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, innerWidth - box.width - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - box.height - 8)}px`;
+  contextMenu = menu;
+  menu.querySelector("button")?.focus();
+}
+
+document.addEventListener("mousedown", (event) => {
+  if (contextMenu && !contextMenu.contains(event.target as Node)) closeContextMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && contextMenu) closeContextMenu();
+});
+addEventListener("blur", closeContextMenu);
+addEventListener("resize", closeContextMenu);
+
+async function setArchived(sessionId: string, archived: boolean): Promise<void> {
+  try {
+    const updated = await api<Session>(`/api/sessions/${sessionId}/archive`, "POST", { archived });
+    if (current?.id === sessionId) current = updated;
+    renderControls();
+    await refresh();
+  } catch (error) {
+    note(errorText(error));
+  }
 }
 
 function sessionRows(session: SessionRow, depth: number, listed: Set<string>): HTMLElement[] {
@@ -2944,15 +3002,8 @@ function showFolderDialog(): void {
   newDialog.showModal();
 }
 
-archiveButton.addEventListener("click", async () => {
-  if (!current) return;
-  try {
-    current = await api<Session>(`/api/sessions/${current.id}/archive`, "POST", { archived: !current.archivedAt });
-    renderControls();
-    await refresh();
-  } catch (error) {
-    note(errorText(error));
-  }
+archiveButton.addEventListener("click", () => {
+  if (current) void setArchived(current.id, !current.archivedAt);
 });
 
 $("new-session").addEventListener("click", (event) => {
