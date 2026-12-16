@@ -1554,10 +1554,7 @@ function onUiEvent(event: UiEvent): void {
     if (running) banner.hidden = true;
     else thinking = false;
     renderControls();
-    if (finished) {
-      void refreshFolder();
-      notifyFinished();
-    }
+    if (finished) void refreshFolder();
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
     renderControls();
@@ -1594,11 +1591,45 @@ function renderQueue(): void {
   );
 }
 
-/** Tells the user a turn finished when KerfL is in the background, if they allowed notifications. */
-function notifyFinished(): void {
-  if (!current || !document.hidden || !("Notification" in window) || Notification.permission !== "granted") return;
-  new Notification(current.title, { body: "Finished its turn.", tag: current.id });
+/** A macOS notification through the KerfL app, or the browser's when KerfL is open in a browser and in the background. */
+function notify(title: string, body: string, sessionId: string): void {
+  const kerflApp = (window as { kerflApp?: { notify(title: string, body: string, session: string): void } }).kerflApp;
+  if (kerflApp) {
+    kerflApp.notify(title, body, sessionId);
+    return;
+  }
+  if (!("Notification" in window) || Notification.permission !== "granted" || (!document.hidden && document.hasFocus())) return;
+  const shown = new Notification(title, { body, tag: sessionId });
+  shown.onclick = () => {
+    window.focus();
+    void openSession(sessionId);
+  };
 }
+
+/** What changed in a top-level session that the user would want to hear about when KerfL is not in front. */
+function newsFor(before: SessionRow, after: SessionRow): string | null {
+  if (after.parentId || after.archivedAt || before.activity === after.activity) return null;
+  if (after.activity === "waiting_for_approval") {
+    if (after.approval?.startsWith("AskUserQuestion")) return "Has a question for you.";
+    if (after.approval?.startsWith("ExitPlanMode")) return "Has a plan for you to approve.";
+    return `Wants to run ${after.approval ?? "a tool"}.`;
+  }
+  if (after.activity === "waiting_for_model_choice") return "Out of usage. Pick another model to continue.";
+  if (after.activity === "failed") return "Its turn failed.";
+  if (before.activity === "working" && after.activity === "idle") return "Finished.";
+  return null;
+}
+
+function notifyChanges(before: SessionRow[], after: SessionRow[]): void {
+  const previous = new Map(before.map((session) => [session.id, session]));
+  for (const session of after) {
+    const was = previous.get(session.id);
+    const news = was ? newsFor(was, session) : null;
+    if (news) notify(session.title, news, session.id);
+  }
+}
+
+(window as { __kerflOpenSession?: (id: string) => void }).__kerflOpenSession = (id) => void openSession(id);
 
 /* Actions */
 
@@ -1735,7 +1766,9 @@ async function openSession(id: string): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  const before = app.sessions;
   app = await api<AppState>("/api/state");
+  notifyChanges(before, app.sessions);
   if (firstVisit && Object.keys(seen).length === 0) app.sessions.forEach((session) => markSeen(session.id));
   if (current && document.visibilityState === "visible") markSeen(current.id);
   const mine = app.sessions.find((session) => session.id === current?.id);

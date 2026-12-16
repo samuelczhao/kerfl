@@ -1,6 +1,7 @@
 import AVFoundation
 import Cocoa
 import Speech
+@preconcurrency import UserNotifications
 import WebKit
 
 let agentLabel = "app.kerfl.engine"
@@ -113,9 +114,10 @@ let sideColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colorFromHex(0x181716) : colorFromHex(0xf3f2ef)
 }
 
-/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, and a
+/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, a
 /// `SpeechRecognition` that listens through macOS, shaped like the browser's so the page's dictation code runs
-/// unchanged. The app reports each transcript as a single result holding everything heard so far.
+/// unchanged, and `kerflApp.notify` for macOS notifications. The app reports each transcript as a single result
+/// holding everything heard so far.
 let bridgeScript = """
 (() => {
   const post = (message) => window.webkit.messageHandlers.kerfl.postMessage(message);
@@ -139,6 +141,7 @@ let bridgeScript = """
     if (update.error) recognition.onerror?.({ error: update.error, message: update.message });
     if (update.end) { active = null; recognition.onend?.(); }
   };
+  window.kerflApp = { notify: (title, body, session) => post({ type: "notify", title: String(title), body: String(body), session: session ? String(session) : "" }) };
   const writeText = (text) => { post({ type: "copy", text: String(text) }); return Promise.resolve(); };
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = writeText;
@@ -288,7 +291,7 @@ final class Dictation {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     var window: NSWindow!
     var webView: WKWebView!
     let base = URL(string: "http://127.0.0.1:\(enginePort())/")!
@@ -301,6 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UNUserNotificationCenter.current().delegate = self
         buildMenu()
         buildWindow()
         connect(starting: true)
@@ -492,9 +496,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             dictation.start(language: body["lang"] as? String ?? Locale.current.identifier)
         case "speech-stop":
             dictation.stop()
+        case "notify":
+            notify(title: body["title"] as? String ?? "KerfL", text: body["body"] as? String ?? "", session: body["session"] as? String ?? "")
         default:
             break
         }
+    }
+
+    // MARK: Notifications
+
+    /// Shows a macOS notification unless KerfL is in front, asking for permission the first time.
+    func notify(title: String, text: String, session: String) {
+        if NSApp.isActive && window.isVisible { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = text
+            content.sound = .default
+            if !session.isEmpty {
+                content.userInfo = ["session": session]
+                content.threadIdentifier = session
+            }
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
+    /// Clicking a notification brings KerfL forward on the session it was about.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let session = response.notification.request.content.userInfo["session"] as? String ?? ""
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                NSApp.activate(ignoringOtherApps: true)
+                self.window.makeKeyAndOrderFront(nil)
+                if !session.isEmpty, let data = try? JSONEncoder().encode(session), let json = String(data: data, encoding: .utf8) {
+                    self.webView.evaluateJavaScript("window.__kerflOpenSession?.(\(json))")
+                }
+            }
+        }
+        completionHandler()
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
     }
 
     // MARK: Navigation
