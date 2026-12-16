@@ -2219,39 +2219,151 @@ dialog select {
   font-weight: 500;
 }
 
-.panel-doc .untracked {
-  margin: 0 0 14px;
-  padding-left: 18px;
-  font-family: var(--mono);
-  font-size: 12px;
-}
-
-.panel-doc .diff {
-  margin: 0;
-  overflow-x: auto;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre;
-}
-
-.diff .file {
-  display: inline-block;
-  margin-top: 10px;
-  font-weight: 600;
-}
-
-.diff .meta,
-.diff .hunk {
+.diff-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
   color: var(--muted);
+  font-size: 13px;
 }
 
-.diff .add {
+.diff-summary .counts,
+.diff-file .counts {
+  display: inline-flex;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.diff-file .plus,
+.diff-summary .plus {
   color: var(--green);
 }
 
-.diff .del {
+.diff-file .minus,
+.diff-summary .minus {
   color: var(--red);
+}
+
+.diff-file {
+  margin: 0 0 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.diff-file > summary,
+.untracked-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.diff-file > summary::-webkit-details-marker {
+  display: none;
+}
+
+.diff-file > summary > svg,
+.untracked-file > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.diff-file > summary > svg {
+  transition: transform 0.12s;
+}
+
+.diff-file[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.diff-file[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.diff-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-dir {
+  color: var(--muted);
+}
+
+.diff-name b {
+  font-weight: 500;
+}
+
+.diff-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.diff-open {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.untracked-file {
+  cursor: default;
+}
+
+.diff-lines {
+  overflow-x: auto;
+  background: var(--code);
+  font: 12px/1.55 var(--mono);
+}
+
+.diff-line {
+  display: flex;
+  min-width: max-content;
+}
+
+.diff-line .no {
+  flex: none;
+  width: 3.4em;
+  padding-right: 8px;
+  color: var(--faint);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-line .code {
+  flex: 1;
+  padding: 0 12px 0 4px;
+  white-space: pre;
+}
+
+.diff-line.add {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+
+.diff-line.del {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+
+.diff-line.hunk {
+  padding: 2px 0;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+}
+
+.diff-line.hunk .code {
+  padding-left: 12px;
+}
+
+.diff-note {
+  padding: 8px 12px;
+  color: var(--muted);
 }
 
 .accounts-popover {

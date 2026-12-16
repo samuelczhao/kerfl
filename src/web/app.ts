@@ -1522,15 +1522,96 @@ function environmentLine(session: Session): HTMLElement {
   return line;
 }
 
-const DIFF_LINE_CLASSES: [string, string][] = [
-  ["diff --git", "file"],
-  ["+++", "meta"],
-  ["---", "meta"],
-  ["index ", "meta"],
-  ["@@", "hunk"],
-  ["+", "add"],
-  ["-", "del"],
-];
+interface DiffLine {
+  kind: "add" | "del" | "same" | "hunk";
+  text: string;
+  oldNo: number | null;
+  newNo: number | null;
+}
+
+interface DiffFile {
+  path: string;
+  status: "added" | "deleted" | "renamed" | "changed";
+  binary: boolean;
+  added: number;
+  removed: number;
+  lines: DiffLine[];
+}
+
+const LARGE_DIFF_LINES = 400;
+
+/** Splits `git diff` output into one entry per file, numbering each line on both sides. */
+function parseDiff(diff: string): DiffFile[] {
+  const files: DiffFile[] = [];
+  let file: DiffFile | null = null;
+  let oldNo = 0;
+  let newNo = 0;
+  for (const line of diff.split("\n")) {
+    const header = /^diff --git a\/(.*) b\/(.*)$/.exec(line);
+    if (header) {
+      file = { path: header[2]!, status: "changed", binary: false, added: 0, removed: 0, lines: [] };
+      files.push(file);
+      continue;
+    }
+    if (!file) continue;
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+    if (hunk) {
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[2]);
+      file.lines.push({ kind: "hunk", text: hunk[3]!.trim(), oldNo: null, newNo: null });
+    } else if (file.lines.length === 0) {
+      if (line.startsWith("new file")) file.status = "added";
+      else if (line.startsWith("deleted file")) file.status = "deleted";
+      else if (line.startsWith("rename from")) file.status = "renamed";
+      else if (line.startsWith("Binary files")) file.binary = true;
+    } else if (line.startsWith("+")) {
+      file.added++;
+      file.lines.push({ kind: "add", text: line.slice(1), oldNo: null, newNo: newNo++ });
+    } else if (line.startsWith("-")) {
+      file.removed++;
+      file.lines.push({ kind: "del", text: line.slice(1), oldNo: oldNo++, newNo: null });
+    } else if (line.startsWith(" ")) {
+      file.lines.push({ kind: "same", text: line.slice(1), oldNo: oldNo++, newNo: newNo++ });
+    }
+  }
+  return files;
+}
+
+/** One changed file: a folding header with its name and counts, over its lines numbered on both sides. */
+function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
+  const node = el("details", "diff-file");
+  node.open = file.lines.length <= LARGE_DIFF_LINES;
+  const head = el("summary");
+  const slash = file.path.lastIndexOf("/");
+  const name = el("span", "diff-name");
+  if (slash >= 0) name.append(el("span", "diff-dir", file.path.slice(0, slash + 1)));
+  name.append(el("b", undefined, file.path.slice(slash + 1)));
+  head.append(icon("chevron"), name);
+  if (file.status !== "changed") head.append(el("span", "diff-status", file.status));
+  const counts = el("span", "counts");
+  if (file.added) counts.append(el("span", "plus", `+${file.added}`));
+  if (file.removed) counts.append(el("span", "minus", `−${file.removed}`));
+  head.append(counts);
+  if (file.status !== "deleted") {
+    const open = el("button", "link diff-open", "Open");
+    open.type = "button";
+    open.addEventListener("click", (event) => {
+      event.preventDefault();
+      openFile(`${cwd.replace(/\/$/, "")}/${file.path}`);
+    });
+    head.append(open);
+  }
+  const body = el("div", "diff-lines");
+  if (file.binary) body.append(el("div", "diff-note", "Binary file changed."));
+  for (const line of file.lines) {
+    const row = el("div", `diff-line ${line.kind}`);
+    if (line.kind === "hunk") row.append(el("span", "code", line.text ? `⋯ ${line.text}` : "⋯"));
+    else row.append(el("span", "no", line.oldNo === null ? "" : String(line.oldNo)), el("span", "no", line.newNo === null ? "" : String(line.newNo)), el("span", "code", line.text || " "));
+    body.append(row);
+  }
+  node.append(head, body);
+  return node;
+}
 
 async function showChanges(): Promise<void> {
   if (!current) return;
@@ -1539,19 +1620,31 @@ async function showChanges(): Promise<void> {
   openPanelTab({ id: "changes", title: "Changes", body });
   try {
     const data = await api<FolderDiff>(`/api/sessions/${sessionId}/diff`);
+    const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
+    const files = parseDiff(data.diff);
     const nodes: HTMLElement[] = [];
-    if (data.untracked.length > 0) {
-      const list = el("ul", "untracked");
-      for (const file of data.untracked) list.append(el("li", undefined, file));
-      nodes.push(el("h3", undefined, "New files"), list);
+    if (files.length > 0 || data.untracked.length > 0) {
+      const added = files.reduce((sum, file) => sum + file.added, 0);
+      const removed = files.reduce((sum, file) => sum + file.removed, 0);
+      const count = files.length + data.untracked.length;
+      const summary = el("div", "diff-summary", `${count} ${count === 1 ? "file" : "files"} changed`);
+      const counts = el("span", "counts");
+      counts.append(el("span", "plus", `+${added}`), el("span", "minus", `−${removed}`));
+      summary.append(counts);
+      nodes.push(summary);
     }
-    if (data.diff) {
-      const pre = el("pre", "diff");
-      for (const text of data.diff.split("\n")) {
-        const kind = DIFF_LINE_CLASSES.find(([prefix]) => text.startsWith(prefix))?.[1];
-        pre.append(el("span", kind, `${text}\n`));
-      }
-      nodes.push(el("h3", undefined, "Changed files"), pre);
+    nodes.push(...files.map((file) => diffFileNode(file, cwd)));
+    for (const path of data.untracked) {
+      const row = el("div", "diff-file untracked-file");
+      const name = el("span", "diff-name");
+      const slash = path.lastIndexOf("/");
+      if (slash >= 0) name.append(el("span", "diff-dir", path.slice(0, slash + 1)));
+      name.append(el("b", undefined, path.slice(slash + 1)));
+      const open = el("button", "link diff-open", "Open");
+      open.type = "button";
+      open.addEventListener("click", () => openFile(`${cwd.replace(/\/$/, "")}/${path}`));
+      row.append(icon("file"), name, el("span", "diff-status", "new, not tracked"), open);
+      nodes.push(row);
     }
     if (data.truncated) nodes.push(el("p", "panel-empty", "The diff is too long to show in full."));
     body.replaceChildren(...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "No uncommitted changes.")]));
