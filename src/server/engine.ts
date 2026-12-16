@@ -874,7 +874,7 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
 
-    const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary">>();
+    const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change">>();
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
       cwd: session.cwd,
@@ -897,7 +897,14 @@ export class Engine {
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
         if (event.type === "tool") {
-          openTools.set(event.id, { callId: event.id, parentCallId: event.parent ?? null, name: event.name, summary: event.summary });
+          openTools.set(event.id, {
+            callId: event.id,
+            parentCallId: event.parent ?? null,
+            name: event.name,
+            summary: event.summary,
+            title: event.title ?? null,
+            change: event.change ?? null,
+          });
         }
         if (event.type === "tool_result") {
           const open = openTools.get(event.id);

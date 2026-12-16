@@ -42,6 +42,8 @@ export class Store {
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
     if (!toolColumns.includes("call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN call_id TEXT");
     if (!toolColumns.includes("parent_call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN parent_call_id TEXT");
+    if (!toolColumns.includes("title")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN title TEXT");
+    if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
   }
 
   createSession(input: {
@@ -172,13 +174,28 @@ export class Store {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
 
-  appendToolCall(sessionId: string, input: Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "result" | "ok">): void {
+  appendToolCall(
+    sessionId: string,
+    input: Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "result" | "ok"> & Partial<Pick<ToolCall, "title" | "change">>,
+  ): void {
     const ok = input.ok === null ? null : Number(input.ok);
     this.db
       .query(
-        "INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tool_calls (session_id, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id, title, change_lines) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(sessionId, this.lastSeq(sessionId), input.name, input.summary, input.result, ok, Date.now(), input.callId, input.parentCallId);
+      .run(
+        sessionId,
+        this.lastSeq(sessionId),
+        input.name,
+        input.summary,
+        input.result,
+        ok,
+        Date.now(),
+        input.callId,
+        input.parentCallId,
+        input.title ?? null,
+        input.change ?? null,
+      );
   }
 
   listToolCalls(sessionId: string): ToolCall[] {
@@ -190,6 +207,8 @@ export class Store {
       afterSeq: row.after_seq,
       name: row.name,
       summary: row.summary,
+      title: row.title ?? null,
+      change: row.change_lines ?? null,
       result: row.result,
       ok: row.ok === null ? null : Boolean(row.ok),
       createdAt: row.created_at,

@@ -173,3 +173,32 @@ test("live typing and thinking are reported, and only for the main agent", () =>
   expect(events).toEqual([{ type: "thinking" }, { type: "text_delta", text: "Hel" }]);
   expect(results).toBe(1);
 });
+
+test("a tool call carries the agent's description and, for an edit, the lines it changes", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  stream.push(
+    JSON.stringify({
+      type: "assistant",
+      message: {
+        content: [
+          { type: "tool_use", id: "t1", name: "Bash", input: { command: "bun test", description: "Run the tests" } },
+          { type: "tool_use", id: "t2", name: "Edit", input: { file_path: "/w/a.py", old_string: "a\nb\nc\nd", new_string: "a\nb\nC\nd" } },
+        ],
+      },
+    }),
+  );
+  expect(events).toEqual([
+    { type: "tool", id: "t1", name: "Bash", summary: "bun test", title: "Run the tests" },
+    { type: "tool", id: "t2", name: "Edit", summary: "/w/a.py", change: " a\n b\n-c\n+C\n d" },
+  ]);
+});
+
+test("an edit's change keeps moved-around unchanged lines as context, not as removed and added", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const old_string = "    return a + b\n\n\ndef subtract(a, b):";
+  const new_string = '    """Add."""\n    return a + b\n\n\ndef minus(a, b):';
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "Edit", input: { file_path: "/w/c.py", old_string, new_string } }] } }));
+  expect(events[0]).toMatchObject({ change: '+    """Add."""\n     return a + b\n \n \n-def subtract(a, b):\n+def minus(a, b):' });
+});

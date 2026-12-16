@@ -657,12 +657,64 @@ function messageNode(message: Message): HTMLElement {
 
 const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
 
-function toolNode(name: string, summary: string): HTMLDetailsElement {
+/** A path as the user would say it: relative to the session's folder when inside it, else from the home folder. */
+function shortPath(path: string): string {
+  const cwd = current?.cwd;
+  if (cwd && path.startsWith(`${cwd}/`)) return path.slice(cwd.length + 1);
+  return path.replace(/^\/Users\/[^/]+\//, "~/");
+}
+
+/** How a tool call reads in a sentence, as the Claude app words it: a verb, then what it acted on. */
+function stepWords(name: string, summary: string, title: string | null): { verb: string; object?: string; code?: boolean } {
+  if (name === "Bash") return title ? { verb: title } : { verb: "Ran", object: summary, code: true };
+  if (name === "Read") return { verb: "Read", object: shortPath(summary), code: true };
+  if (name === "Edit" || name === "MultiEdit" || name === "NotebookEdit") return { verb: "Edited", object: shortPath(summary), code: true };
+  if (name === "Write") return { verb: "Wrote", object: shortPath(summary), code: true };
+  if (name === "Grep") return { verb: "Searched for", object: summary, code: true };
+  if (name === "Glob") return { verb: "Listed", object: summary, code: true };
+  if (name === "WebFetch") return { verb: "Fetched", object: summary };
+  if (name === "WebSearch") return { verb: "Searched the web for", object: summary };
+  if (name === "TodoWrite") return { verb: "Updated the to-do list" };
+  if (name === "AskUserQuestion") return { verb: "Asked", object: summary };
+  if (name === "ExitPlanMode") return { verb: "Presented a plan" };
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return { verb: `${mcp[2]!.replace(/_/g, " ")} (${mcp[1]!.replace(/_/g, " ")})`, object: summary };
+  return { verb: name, object: summary };
+}
+
+function changeView(change: string): { view: HTMLElement; added: number; removed: number } {
+  const view = el("div", "diff");
+  let added = 0;
+  let removed = 0;
+  for (const line of change.split("\n")) {
+    const sign = line[0];
+    if (sign === "+") added++;
+    if (sign === "-") removed++;
+    view.append(el("div", sign === "+" ? "add" : sign === "-" ? "del" : "same", line.slice(1) || " "));
+  }
+  return { view, added, removed };
+}
+
+function toolNode(name: string, summary: string, title: string | null = null, change: string | null = null): HTMLDetailsElement {
   if (SUBAGENT_TOOLS.has(name)) return agentNode(summary);
   const node = el("details", "tool");
   node.dataset.tool = name;
   const head = el("summary");
-  head.append(el("b", undefined, name), ` ${summary}`);
+  const words = stepWords(name, summary, title);
+  node.dataset.label = words.object ? `${words.verb} ${words.object}` : words.verb;
+  head.append(el("b", undefined, words.verb));
+  if (words.object) head.append(" ", words.code ? el("code", undefined, words.object) : words.object);
+  const body: HTMLElement[] = [];
+  if (name === "Bash" && title) body.push(el("pre", "command", summary));
+  if (change) {
+    const { view, added, removed } = changeView(change);
+    const counts = el("span", "counts");
+    if (added) counts.append(el("span", "plus", `+${added}`));
+    if (removed) counts.append(el("span", "minus", `−${removed}`));
+    head.append(counts);
+    body.push(view);
+    node.classList.add("has-change");
+  }
   for (const path of previewablePaths(name, summary)) {
     const open = el("button", "open-file", "Open");
     open.type = "button";
@@ -673,7 +725,7 @@ function toolNode(name: string, summary: string): HTMLDetailsElement {
     });
     head.append(open);
   }
-  node.append(head, el("pre"));
+  node.append(head, ...body, el("pre", "result"));
   return node;
 }
 
@@ -761,7 +813,7 @@ function agentNode(summary: string): HTMLDetailsElement {
   node.dataset.tool = "Task";
   const head = el("summary");
   head.append(icon("agent"), el("b", undefined, "Subagent"), el("span", "agent-title", summary), el("span", "agent-status"));
-  node.append(head, el("div", "steps"), el("pre"));
+  node.append(head, el("div", "steps"), el("pre", "result"));
   refreshAgent(node);
   return node;
 }
@@ -815,7 +867,7 @@ function refreshGroup(group: HTMLElement): void {
   const rows = [...group.querySelectorAll<HTMLElement>(":scope > .steps > .tool")];
   const failed = rows.filter((row) => row.classList.contains("failed")).length;
   group.querySelector(":scope > summary > b")!.textContent = capital(groupSummary(rows)) + (failed > 0 ? ` · ${failed} failed` : "");
-  const latest = rows.at(-1)?.querySelector("summary")?.textContent ?? "";
+  const latest = rows.at(-1)?.dataset.label ?? "";
   group.querySelector(":scope > summary > .latest")!.textContent = latest ? ` · ${latest}` : "";
 }
 
@@ -823,7 +875,7 @@ function setToolResult(node: HTMLElement, ok: boolean | null, result: string | n
   node.classList.remove("running");
   if (ok === false) node.classList.add("failed");
   if (ok === null) node.classList.add("unfinished");
-  node.querySelector(":scope > pre")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
+  node.querySelector(":scope > pre.result")!.textContent = result || (ok === null ? "No result was recorded." : "(no output)");
   if (node.classList.contains("agent")) refreshAgent(node);
   const group = node.parentElement?.closest<HTMLElement>(".tool-group");
   if (group) refreshGroup(group);
@@ -1470,7 +1522,7 @@ function onAgentEvent(event: AgentEvent): void {
       dropDraft();
       liveText = null;
     }
-    const row = toolNode(event.name, event.summary);
+    const row = toolNode(event.name, event.summary, event.title ?? null, event.change ?? null);
     const before = madeFiles.length;
     noteMadeFiles(event.name, event.summary);
     if (madeFiles.length !== before) renderPanel();
@@ -1655,7 +1707,7 @@ async function openSession(id: string): Promise<void> {
   markSeen(id);
   void finishRename(false);
   const staging = el("div");
-  const built = data.toolCalls.map((call) => ({ call, node: toolNode(call.name, call.summary) }));
+  const built = data.toolCalls.map((call) => ({ call, node: toolNode(call.name, call.summary, call.title, call.change) }));
   const byCallId = new Map(built.filter(({ call }) => call.callId).map(({ call, node }) => [call.callId!, node]));
   const addCallsUpTo = (seq: number) => {
     while (built.length > 0 && built[0]!.call.afterSeq <= seq) {

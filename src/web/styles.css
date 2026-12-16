@@ -670,6 +670,84 @@ code {
   font-weight: 500;
 }
 
+.tool summary code {
+  padding: 0;
+  background: none;
+  font: 13px var(--mono);
+}
+
+.tool .counts {
+  margin-left: 8px;
+  font: 12.5px var(--mono);
+}
+
+.tool .counts .plus {
+  color: var(--green);
+}
+
+.tool .counts .minus {
+  margin-left: 6px;
+  color: var(--red);
+}
+
+.tool .diff {
+  max-height: 320px;
+  margin: 6px 0 0;
+  padding: 8px 0;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--code);
+  color: var(--text);
+  font: 12.5px/1.5 var(--mono);
+}
+
+.tool .diff > div {
+  min-width: max-content;
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.tool .diff > .add {
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+  color: var(--text);
+}
+
+.tool .diff > .del {
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+  color: var(--text);
+}
+
+.tool .diff > .add::before {
+  content: "+ ";
+  color: var(--green);
+}
+
+.tool .diff > .del::before {
+  content: "- ";
+  color: var(--red);
+}
+
+.tool .diff > .same {
+  color: var(--muted);
+}
+
+.tool .diff > .same::before {
+  content: "  ";
+}
+
+.tool.has-change:not(.failed) > pre.result {
+  display: none;
+}
+
+.tool pre.command {
+  color: var(--text);
+}
+
+.tool pre.command::before {
+  content: "$ ";
+  color: var(--faint);
+}
+
 .tool pre {
   max-height: 260px;
   margin: 6px 0 0;

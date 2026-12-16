@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnv, runLines, summarizeInput, truncate, type StdinPipe } from "../spawn.ts";
+import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
   Account,
@@ -115,7 +115,7 @@ export class ClaudeStream {
           if (!parent.parent) this.text += (this.text ? "\n\n" : "") + block.text;
           this.onEvent({ type: "text", text: block.text, ...parent });
         } else if (block.type === "tool_use") {
-          this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...parent });
+          this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...toolDetail(block.name, block.input), ...parent });
         }
       }
     } else if (event.type === "user") {

@@ -42,7 +42,7 @@ export type AgentEvent =
   /** Part of a text block while it is being written; the whole block follows as a `text` event. */
   | { type: "text_delta"; text: string }
   | { type: "thinking" }
-  | { type: "tool"; id: string; name: string; summary: string; parent?: string }
+  | { type: "tool"; id: string; name: string; summary: string; title?: string; change?: string; parent?: string }
   | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
   | { type: "notice"; text: string };
@@ -203,6 +203,10 @@ export interface ToolCall {
   afterSeq: number;
   name: string;
   summary: string;
+  /** The agent's own one-line description of the call, such as what a shell command is for. */
+  title: string | null;
+  /** For a file edit, the lines it removes and adds, each starting with "-" or "+" (" " for context). */
+  change: string | null;
   result: string | null;
   ok: boolean | null;
   createdAt: number;

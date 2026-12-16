@@ -105,6 +105,58 @@ export async function runLines(options: {
   return { exitCode, stderrTail: stderr.slice(-2000), aborted };
 }
 
+const CHANGE_CHARS = 6000;
+const CHANGE_CONTEXT = 2;
+
+/**
+ * What a tool call's input says beyond its summary: the agent's own description of the call, and for a file
+ * edit the lines it removes ("-") and adds ("+") with a little unchanged context (" ").
+ */
+export function toolDetail(name: string, input: unknown): { title?: string; change?: string } {
+  if (!input || typeof input !== "object") return {};
+  const record = input as Record<string, unknown>;
+  const detail: { title?: string; change?: string } = {};
+  if (typeof record.description === "string" && name === "Bash") detail.title = truncate(record.description, 160);
+  const edits = name === "Edit" ? [record] : name === "MultiEdit" && Array.isArray(record.edits) ? (record.edits as Record<string, unknown>[]) : [];
+  const lines = edits.flatMap((edit) => lineChange(String(edit.old_string ?? ""), String(edit.new_string ?? "")));
+  if (name === "Write" && typeof record.content === "string") lines.push(...record.content.replace(/\n$/, "").split("\n").map((line) => `+${line}`));
+  if (lines.length > 0) detail.change = truncate(lines.join("\n"), CHANGE_CHARS);
+  return detail;
+}
+
+const DIFF_MAX_LINES = 400;
+
+/**
+ * The lines that differ between two texts, matched by longest common subsequence, with unchanged lines more
+ * than a little way from any change left out. Texts too long to match line by line show as removed then added.
+ */
+function lineChange(before: string, after: string): string[] {
+  const old = before.split("\n");
+  const now = after.split("\n");
+  if (old.length > DIFF_MAX_LINES || now.length > DIFF_MAX_LINES) return [...old.map((line) => `-${line}`), ...now.map((line) => `+${line}`)];
+  const common = Array.from({ length: old.length + 1 }, () => new Array<number>(now.length + 1).fill(0));
+  for (let i = old.length - 1; i >= 0; i--) {
+    for (let j = now.length - 1; j >= 0; j--) {
+      common[i]![j] = old[i] === now[j] ? common[i + 1]![j + 1]! + 1 : Math.max(common[i + 1]![j]!, common[i]![j + 1]!);
+    }
+  }
+  const lines: string[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < old.length || j < now.length) {
+    if (i < old.length && j < now.length && old[i] === now[j]) {
+      lines.push(` ${old[i++]}`);
+      j++;
+    } else if (i < old.length && (j === now.length || common[i + 1]![j]! >= common[i]![j + 1]!)) {
+      lines.push(`-${old[i++]}`);
+    } else {
+      lines.push(`+${now[j++]}`);
+    }
+  }
+  const near = lines.map((_, index) => lines.slice(Math.max(0, index - CHANGE_CONTEXT), index + CHANGE_CONTEXT + 1).some((line) => line[0] !== " "));
+  return lines.filter((_, index) => near[index]);
+}
+
 /** One line describing a tool call's input: its command, path or query when it has one, else its JSON. */
 export function summarizeInput(input: unknown): string {
   if (!input || typeof input !== "object") return "";
