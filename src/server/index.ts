@@ -60,10 +60,17 @@ function guardWrite(request: Request): void {
   if (!request.headers.get("content-type")?.includes("application/json")) throw new HttpError(415, "Send JSON.");
 }
 
+const LOCAL_HOSTS = ["127.0.0.1", "localhost"];
+
+/** KerfL listens only on this Mac, so a request naming any other host name comes from a site rebinding its DNS here. */
+function guardHost(request: Request): void {
+  if (!LOCAL_HOSTS.includes(new URL(request.url).hostname)) throw new HttpError(403, "Open KerfL at 127.0.0.1.");
+}
+
 /** A terminal socket runs commands, so it is refused to any page or host name other than this app's own. */
 function guardSocket(request: Request): void {
+  guardHost(request);
   const url = new URL(request.url);
-  if (!["127.0.0.1", "localhost"].includes(url.hostname)) throw new HttpError(403, "Open KerfL at 127.0.0.1.");
   const origin = request.headers.get("origin");
   if (origin && new URL(origin).host !== url.host) throw new HttpError(403, "Cross-site request refused.");
 }
@@ -174,6 +181,7 @@ function expandHome(path: string): string {
 function handle(handler: (request: Bun.BunRequest<any>) => Promise<Response> | Response) {
   return async (request: Bun.BunRequest<any>) => {
     try {
+      guardHost(request);
       return await handler(request);
     } catch (error) {
       if (error instanceof HttpError) return json({ error: error.message }, error.status);
