@@ -8,6 +8,25 @@ func color(_ hex: Int) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
 }
 
+/// The golden trefoil, drawn on a 140-point square with y running down: three leaves around one hub, each
+/// turned by the golden angle (137.5°) from the last and smaller than it, the way leaves grow on a stem.
+let hub = NSPoint(x: 70, y: 76)
+let leaves: [(degrees: CGFloat, scale: CGFloat, color: Int)] = [(0, 1, 0x34d399), (137.5, 0.8, 0x6ee7b7), (275, 0.64, 0xd1fae5)]
+
+/// The leaves' bounding box is centred on this point, and they are drawn a little larger than on the 140 grid so
+/// the mark fills the tile the way Mac icons do.
+let markCenter = NSPoint(x: 70, y: 67)
+let markScale: CGFloat = 1.12
+
+func leafPath() -> NSBezierPath {
+    let path = NSBezierPath()
+    path.move(to: hub)
+    path.curve(to: NSPoint(x: 70, y: 26), controlPoint1: NSPoint(x: 50, y: 62), controlPoint2: NSPoint(x: 50, y: 38))
+    path.curve(to: hub, controlPoint1: NSPoint(x: 90, y: 38), controlPoint2: NSPoint(x: 90, y: 62))
+    path.close()
+    return path
+}
+
 func render(_ pixels: Int) -> Data {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -23,26 +42,29 @@ func render(_ pixels: Int) -> Data {
     shadow.shadowBlurRadius = size * 0.02
     NSGraphicsContext.saveGraphicsState()
     shadow.set()
-    color(0x1b1a18).setFill()
+    color(0x052e16).setFill()
     tile.fill()
     NSGraphicsContext.restoreGraphicsState()
-    NSGradient(starting: color(0x34322e), ending: color(0x181716))!.draw(in: tile, angle: -90)
 
-    let font = NSFont.systemFont(ofSize: body.height * 0.6, weight: .black)
-    let letter = NSAttributedString(string: "K", attributes: [.font: font, .foregroundColor: color(0xedece7)])
-    let bounds = letter.boundingRect(with: body.size, options: [.usesLineFragmentOrigin, .usesFontLeading])
-    let glyphBox = font.boundingRectForFont
-    _ = glyphBox
-    let origin = NSPoint(x: body.midX - bounds.width / 2 - body.width * 0.02, y: body.midY - bounds.height / 2 - font.descender / 2)
-    letter.draw(at: origin)
-
-    let cut = NSBezierPath()
-    cut.lineWidth = body.width * 0.05
-    cut.lineCapStyle = .round
-    cut.move(to: NSPoint(x: body.minX + body.width * 0.24, y: body.minY + body.height * 0.2))
-    cut.line(to: NSPoint(x: body.maxX - body.width * 0.2, y: body.minY + body.height * 0.2))
-    color(0xe69b2b).setStroke()
-    cut.stroke()
+    let grid = NSAffineTransform()
+    grid.translateX(by: body.minX, yBy: body.maxY)
+    grid.scaleX(by: body.width / 140, yBy: -body.width / 140)
+    grid.translateX(by: 70, yBy: 70)
+    grid.scale(by: markScale)
+    grid.translateX(by: -markCenter.x, yBy: -markCenter.y)
+    grid.concat()
+    for leaf in leaves {
+        NSGraphicsContext.saveGraphicsState()
+        let turn = NSAffineTransform()
+        turn.translateX(by: hub.x, yBy: hub.y)
+        turn.rotate(byDegrees: leaf.degrees)
+        turn.scale(by: leaf.scale)
+        turn.translateX(by: -hub.x, yBy: -hub.y)
+        turn.concat()
+        color(leaf.color).setFill()
+        leafPath().fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

@@ -230,8 +230,17 @@ body.resizing #panel {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+.brand-mark {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 
 .side-actions {
