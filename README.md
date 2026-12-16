@@ -14,6 +14,12 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   agent can work anywhere on the Mac. ⌘ ⇧ N (or Shift-click **New**) picks the folder and account instead; a
   project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
   sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
+- **From Claude app** opens every session that is open in the Claude app's Code tab, sub-sessions included, with
+  its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
+  never writes to them. A brought-over session resumes as a fork of the app's conversation, so the app's copy stays
+  as it was. Press it again later to bring over what was said in the app since, for sessions that have not run a
+  turn in KerfL yet. Use it before an account runs out: the sessions are then here, and KerfL moves them to the
+  next account with usage left.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
   the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex.

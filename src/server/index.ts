@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
 import { KeepAwake } from "./awake.ts";
+import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
 import { loadConfig, kerflHome } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { claudeDriver } from "./drivers/claude.ts";
@@ -246,6 +247,7 @@ const server = Bun.serve({
       GET: handle(() => {
         void engine.refreshIdentities(60_000);
         const replies = store.lastReplyTimes();
+        const imported = store.importedUntilTimes();
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
@@ -257,11 +259,20 @@ const server = Bun.serve({
               terminal: engine.hasTerminal(session.id),
               approval: approval ? `${approval.tool}: ${approval.summary}` : null,
               repliedAt: replies.get(session.id) ?? null,
+              importedUntil: imported.get(session.id) ?? null,
               failedAt: engine.failedAt(session.id),
             };
           }),
           home: homedir(),
         });
+      }),
+    },
+
+    "/api/import/claude-app": {
+      POST: handle(async () => {
+        const result = await importClaudeAppSessions(store, config.accounts, await listClaudeAppSessions(), (id) => engine.isRunning(id));
+        engine.notifyChanged();
+        return json(result);
       }),
     },
 

@@ -75,7 +75,7 @@ test("reading a Claude conversation back keeps typed prompts and replies after t
   await writeFile(join(configDir, "projects", "-some-folder", "native-1.jsonl"), `${lines.map((line) => JSON.stringify(line)).join("\n")}\nnot json\n`);
   const reader: Account = { id: "claude-x", vendor: "claude", configDir };
 
-  expect(await claudeTurnsSince(reader, "native-1", 1_000_000 + 5000)).toEqual([
+  expect(await claudeTurnsSince(reader, "native-1", 1_000_000 + 5000)).toMatchObject([
     { role: "user", text: "rename the file" },
     { role: "assistant", text: "On it.\n\nRenamed." },
   ]);

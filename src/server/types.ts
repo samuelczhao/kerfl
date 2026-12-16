@@ -106,6 +106,8 @@ export interface TerminalCommand {
 export interface NativeTurn {
   role: "user" | "assistant";
   text: string;
+  /** When the turn's last line was written, in ms, where the vendor records it. */
+  at?: number;
 }
 
 /** Runs one turn inside a vendor's own coding harness and reports what happened in vendor-neutral terms. */

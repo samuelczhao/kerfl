@@ -34,6 +34,8 @@ export class Store {
     if (!columns.includes("branch")) this.db.exec("ALTER TABLE sessions ADD COLUMN branch TEXT");
     if (!columns.includes("effort")) this.db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
     if (!columns.includes("todos")) this.db.exec("ALTER TABLE sessions ADD COLUMN todos TEXT");
+    if (!columns.includes("imported_from")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_from TEXT");
+    if (!columns.includes("imported_until")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_until INTEGER");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
@@ -51,8 +53,9 @@ export class Store {
     access: Access;
     parentId?: string | null;
     branch?: string | null;
+    createdAt?: number;
   }): Session {
-    const now = Date.now();
+    const now = input.createdAt ?? Date.now();
     const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, effort: null, ...input, createdAt: now, updatedAt: now };
     this.db
       .query(
@@ -143,8 +146,8 @@ export class Store {
     return (this.db.query("SELECT * FROM sessions ORDER BY updated_at DESC").all() as Record<string, any>[]).map(toSession);
   }
 
-  appendMessage(sessionId: string, input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string }): Message {
-    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...input, createdAt: Date.now() };
+  appendMessage(sessionId: string, input: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; createdAt?: number }): Message {
+    const message: Message = { seq: this.lastSeq(sessionId) + 1, ...input, createdAt: input.createdAt ?? Date.now() };
     this.db
       .query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)")
       .run(sessionId, message.seq, message.role, message.vendor, message.accountId, message.text, message.createdAt);
@@ -197,6 +200,25 @@ export class Store {
     return row
       ? { nativeSessionId: row.native_session_id, seenSeq: row.seen_seq, forkOnResume: Boolean(row.fork_on_resume) }
       : { nativeSessionId: null, seenSeq: 0, forkOnResume: false };
+  }
+
+  /** The session brought over from another app's conversation `source`, with the time of the last turn copied. */
+  findImported(source: string): { session: Session; until: number } | null {
+    const row = this.db.query("SELECT * FROM sessions WHERE imported_from = ?").get(source) as Record<string, any> | null;
+    return row ? { session: toSession(row), until: row.imported_until ?? 0 } : null;
+  }
+
+  /** Records where a session came from and how far its copy goes; `activeAt` places it in the list as the other app did. */
+  markImported(sessionId: string, source: string, until: number, activeAt = 0): void {
+    this.db
+      .query("UPDATE sessions SET imported_from = ?, imported_until = ?, updated_at = MAX(updated_at, ?) WHERE id = ?")
+      .run(source, until, activeAt, sessionId);
+  }
+
+  /** For each session brought over from another app, the time of the last turn copied, which the user saw there. */
+  importedUntilTimes(): Map<string, number> {
+    const rows = this.db.query("SELECT id, imported_until FROM sessions WHERE imported_until IS NOT NULL").all() as { id: string; imported_until: number }[];
+    return new Map(rows.map((row) => [row.id, row.imported_until]));
   }
 
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {

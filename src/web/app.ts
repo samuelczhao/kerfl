@@ -9,6 +9,8 @@ interface SessionRow extends Session {
   /** The first action waiting for the user's yes or no, as "Tool: summary". */
   approval: string | null;
   repliedAt: number | null;
+  /** For a session brought over from the Claude app, when the last turn read there was said. */
+  importedUntil: number | null;
   failedAt: number | null;
 }
 
@@ -1067,7 +1069,7 @@ interface AttentionItem {
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const session of app.sessions) {
-    const lastSeen = seen[session.id] ?? 0;
+    const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
     if (session.activity === "waiting_for_approval") {
       items.push({ session, reason: `Wants to run ${session.approval ?? "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
     } else if (session.activity === "waiting_for_model_choice") {
@@ -1906,6 +1908,27 @@ function showFolderDialog(): void {
 $("new-session").addEventListener("click", (event) => {
   if (event.shiftKey) showFolderDialog();
   else void startSession();
+});
+
+/** Brings the Claude app's open sessions over and says on the button what happened. */
+$("claude-app-import").addEventListener("click", async () => {
+  const button = $("claude-app-import") as HTMLButtonElement;
+  const label = button.lastChild as Text;
+  const original = "From Claude app";
+  button.disabled = true;
+  label.textContent = "Bringing over…";
+  try {
+    const result = await api<{ opened: number; updated: number; skipped: { title: string; reason: string }[] }>("/api/import/claude-app", "POST");
+    const parts = [result.opened && `${result.opened} opened`, result.updated && `${result.updated} updated`, result.skipped.length && `${result.skipped.length} skipped`].filter(Boolean);
+    label.textContent = parts.join(", ") || "Nothing new";
+    button.title = result.skipped.map((skip) => `${skip.title}: ${skip.reason}`).join("\n") || button.title;
+    await refresh();
+  } catch (error) {
+    label.textContent = errorText(error);
+  } finally {
+    button.disabled = false;
+    setTimeout(() => (label.textContent = original), 5000);
+  }
 });
 $("new-cancel").addEventListener("click", () => newDialog.close());
 $("new-form").addEventListener("submit", async (event) => {

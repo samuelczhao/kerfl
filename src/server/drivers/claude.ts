@@ -160,18 +160,19 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
   const toProjects = join(claudeConfigDir(to), "projects");
   try {
     if ((await realpath(fromProjects)) === (await realpath(toProjects).catch(() => ""))) return true;
+    let shared = false;
     for (const project of await readdir(fromProjects)) {
       const source = join(fromProjects, project, `${nativeSessionId}.jsonl`);
       if (!(await stat(source).catch(() => null))) continue;
       const target = join(toProjects, project, `${nativeSessionId}.jsonl`);
       await mkdir(dirname(target), { recursive: true });
       await cp(source, target);
-      return true;
+      shared = true;
     }
+    return shared;
   } catch {
     return false;
   }
-  return false;
 }
 
 const TERMINAL_MODE: Record<Access, string> = { read: "plan", ask: "manual", auto: "auto", edit: "acceptEdits", full: "bypassPermissions" };
@@ -204,7 +205,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   return { cmd, env: childEnv(request.account, extra), nativeSessionId };
 }
 
-async function claudeSessionFile(account: Account, nativeSessionId: string): Promise<string | null> {
+export async function claudeSessionFile(account: Account, nativeSessionId: string): Promise<string | null> {
   const projects = join(claudeConfigDir(account), "projects");
   for (const project of await readdir(projects).catch(() => [])) {
     const path = join(projects, project, `${nativeSessionId}.jsonl`);
@@ -248,8 +249,16 @@ export async function claudeAccountTrouble(account: Account, nativeSessionId: st
 export async function claudeTurnsSince(account: Account, nativeSessionId: string, sinceMs: number): Promise<NativeTurn[] | null> {
   const path = await claudeSessionFile(account, nativeSessionId);
   const raw = path ? await readFile(path, "utf8").catch(() => null) : null;
-  if (raw === null) return null;
+  return raw === null ? null : parseClaudeTurns(raw, sinceMs);
+}
 
+const SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/**
+ * The words said in a Claude Code conversation file after `sinceMs`: what the user typed and the agent's text,
+ * without tool traffic, summaries, system reminders or local command echoes.
+ */
+export function parseClaudeTurns(raw: string, sinceMs: number): NativeTurn[] {
   const turns: NativeTurn[] = [];
   for (const line of raw.split("\n")) {
     let entry: Record<string, any>;
@@ -258,10 +267,12 @@ export async function claudeTurnsSince(account: Account, nativeSessionId: string
     } catch {
       continue;
     }
-    if (entry.isSidechain || entry.isMeta || !(Date.parse(entry.timestamp) > sinceMs)) continue;
+    const at = Date.parse(entry.timestamp);
+    if (entry.isSidechain || entry.isMeta || entry.isCompactSummary || !(at > sinceMs)) continue;
     const content = entry.message?.content;
     if (entry.type === "user" && typeof content === "string") {
-      if (content.trim() && !LOCAL_COMMAND_TEXT.test(content.trim())) turns.push({ role: "user", text: content.trim() });
+      const text = content.replace(SYSTEM_REMINDER, "").trim();
+      if (text && !LOCAL_COMMAND_TEXT.test(text)) turns.push({ role: "user", text, at });
     } else if (entry.type === "assistant" && Array.isArray(content) && entry.message?.model !== "<synthetic>") {
       const text = content
         .filter((block) => block?.type === "text" && block.text)
@@ -270,8 +281,10 @@ export async function claudeTurnsSince(account: Account, nativeSessionId: string
         .trim();
       if (!text) continue;
       const last = turns.at(-1);
-      if (last?.role === "assistant") last.text += `\n\n${text}`;
-      else turns.push({ role: "assistant", text });
+      if (last?.role === "assistant") {
+        last.text += `\n\n${text}`;
+        last.at = at;
+      } else turns.push({ role: "assistant", text, at });
     }
   }
   return turns;
