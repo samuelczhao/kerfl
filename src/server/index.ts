@@ -481,7 +481,7 @@ const server = Bun.serve({
         const path = decodeURIComponent(new URL(request.url).pathname.slice(prefix.length));
         const summaries = store.listToolCalls(session.id).map((call) => call.summary);
         const file = previewFile(path, session.cwd, summaries);
-        if (!file) throw new HttpError(404, "KerfL shows only web pages, Markdown, images and PDFs in this session's folder or made by its agent.");
+        if (!file) throw new HttpError(404, "KerfL shows only text files, web pages, images and PDFs, from this session's folder or made by its agent.");
         return new Response(Bun.file(file.path), { headers: previewHeaders(file.contentType) });
       }),
     },

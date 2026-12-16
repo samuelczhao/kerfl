@@ -42,3 +42,17 @@ test("files that are not previews or page assets, relative paths and symlinks ou
   expect(previewFile("report.html", cwd, [])).toBeNull();
   expect(previewFile(join(cwd, "link.html"), cwd, [])).toBeNull();
 });
+
+test("code and other text files are shown as plain text, but hidden files, key files and binaries are not", () => {
+  const { cwd } = folders();
+  mkdirSync(join(cwd, ".ssh"));
+  writeFileSync(join(cwd, "calc.py"), "def add(a, b):\n    return a + b\n");
+  writeFileSync(join(cwd, ".ssh", "config"), "Host x");
+  writeFileSync(join(cwd, "server.pem"), "-----BEGIN-----");
+  writeFileSync(join(cwd, "blob.bin"), Buffer.from([1, 0, 2, 3]));
+
+  expect(previewFile(join(cwd, "calc.py"), cwd, [])?.contentType).toBe("text/plain; charset=utf-8");
+  expect(previewFile(join(cwd, ".ssh", "config"), cwd, [])).toBeNull();
+  expect(previewFile(join(cwd, "server.pem"), cwd, [])).toBeNull();
+  expect(previewFile(join(cwd, "blob.bin"), cwd, [])).toBeNull();
+});

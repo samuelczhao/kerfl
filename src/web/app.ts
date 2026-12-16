@@ -498,19 +498,25 @@ function linkNode(label: string | null, href: string): HTMLElement {
     link.append(text);
   } else if (label && label !== href) inline(link, label, false);
   else link.append(href);
-  if (/^[a-z][\w+.-]*:/i.test(href)) {
+  if (/^[a-z][\w+.-]*:\/\/|^(mailto|tel):/i.test(href)) {
     link.href = href;
     link.target = "_blank";
     link.rel = "noreferrer";
   } else {
-    link.href = fileHref(href);
-    link.title = `Open ${href} in VS Code`;
+    const { absolute, position } = resolvePath(href);
+    link.href = vscodeHref(absolute, position);
+    link.title = `Open ${href} here (⌘-click for VS Code)`;
+    link.addEventListener("click", (event) => {
+      if (event.metaKey || event.ctrlKey) return;
+      event.preventDefault();
+      openFile(absolute);
+    });
   }
   return link;
 }
 
-/** A vscode:// link for a path the agent wrote, relative to the session's folder, keeping any :line:column. */
-function fileHref(path: string): string {
+/** A path the agent wrote, made absolute against the session's folder, with any :line:column split off. */
+function resolvePath(path: string): { absolute: string; position: string } {
   const [, file = path, position = ""] = /^(.*?)((?::\d+){0,2})$/.exec(path) ?? [];
   const home = app.home.replace(/\/$/, "");
   const absolute = file.startsWith("/")
@@ -518,8 +524,14 @@ function fileHref(path: string): string {
     : file.startsWith("~/")
       ? `${home}/${file.slice(2)}`
       : `${(current?.cwd ?? home).replace(/^~(?=\/|$)/, home).replace(/\/$/, "")}/${file.replace(/^\.\//, "")}`;
+  return { absolute, position };
+}
+
+function vscodeHref(absolute: string, position = ""): string {
   return `vscode://file${encodeURI(absolute)}${position}`;
 }
+
+const CODE_HIGHLIGHT_MAX_CHARS = 200_000;
 
 function copyButton(text: () => string, title: string, className: string): HTMLButtonElement {
   const button = iconButton("copy", title, className);
@@ -803,7 +815,7 @@ function fileUrl(sessionId: string, path: string): string {
   return `/api/sessions/${sessionId}/files${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Shows a web page, Markdown file, image or PDF from the session in a tab of the side panel. */
+/** Shows a file from the session in a tab of the side panel: web pages, Markdown, images and PDFs as themselves, other text as coloured code. */
 function openFile(path: string): void {
   if (!current) return;
   const sessionId = current.id;
@@ -812,9 +824,12 @@ function openFile(path: string): void {
   const head = el("div", "file-head");
   const reload = el("button", "link", "Reload");
   reload.type = "button";
+  const editor = el("a", "link", "VS Code") as HTMLAnchorElement;
+  editor.href = vscodeHref(path);
+  editor.title = "Open in VS Code";
   const where = el("span", "path", shortPath(path));
   where.title = path;
-  head.append(where, reload);
+  head.append(where, editor, reload);
   const view = el("div", "file-body");
   body.append(head, view);
   const show = () => {
@@ -833,6 +848,16 @@ function openFile(path: string): void {
       image.src = url;
       image.alt = name;
       view.replaceChildren(image);
+    } else if (!["html", "htm", "pdf"].includes(extension)) {
+      view.textContent = "Loading…";
+      void fetch(url)
+        .then(async (response) => {
+          if (!response.ok) throw new Error((await response.json()).error ?? "Could not open the file.");
+          const text = await response.text();
+          const language = hljs.getLanguage(extension)?.name?.toLowerCase().split(/[ ,]/)[0] ?? "";
+          view.replaceChildren(codeBlock(text, text.length <= CODE_HIGHLIGHT_MAX_CHARS ? language : "plaintext"));
+        })
+        .catch((error) => (view.textContent = errorText(error)));
     } else {
       const frame = el("iframe");
       if (extension !== "pdf") frame.setAttribute("sandbox", "allow-scripts");
