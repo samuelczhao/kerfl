@@ -1699,6 +1699,14 @@ function toggleDictation(): void {
 
 document.querySelectorAll<HTMLElement>("[data-icon]").forEach((node) => node.prepend(icon(node.dataset.icon!)));
 
+/** Loads the Claude app's typeface, which the server reads from the Claude app; the system font stays without it. */
+for (const [file, style] of [["sans.ttf", "normal"], ["sans-italic.ttf", "italic"]] as const) {
+  new FontFace("Claude App Sans", `url(/fonts/${file})`, { weight: "300 800", style, display: "swap" })
+    .load()
+    .then((face) => document.fonts.add(face))
+    .catch(() => {});
+}
+
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   void submitPrompt();

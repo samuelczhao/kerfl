@@ -77,6 +77,15 @@ function guardSocket(request: Request): void {
 }
 
 const TERMINAL_WATCH_MS = 3000;
+
+/**
+ * The typeface the Claude app shows its conversations in, read from the Claude app on this Mac. KerfL does
+ * not ship a copy; without the Claude app the page falls back to the system font.
+ */
+const CLAUDE_APP_FONTS: Record<string, string> = {
+  "sans.ttf": "/Applications/Claude.app/Contents/Resources/fonts/AnthropicSans-Romans-Variable-25x258.ttf",
+  "sans-italic.ttf": "/Applications/Claude.app/Contents/Resources/fonts/AnthropicSans-Italics-Variable-25x258.ttf",
+};
 const movingTerminals = new Set<string>();
 
 /**
@@ -235,6 +244,12 @@ const server = Bun.serve({
   development: process.env.NODE_ENV !== "production",
   routes: {
     "/": index,
+
+    "/fonts/:name": (request: Bun.BunRequest<"/fonts/:name">) => {
+      const path = CLAUDE_APP_FONTS[request.params.name];
+      if (!path || !existsSync(path)) return new Response("No such font.", { status: 404 });
+      return new Response(Bun.file(path), { headers: { "content-type": "font/ttf", "cache-control": "max-age=86400" } });
+    },
 
     "/api/usage": {
       POST: handle(async () => {

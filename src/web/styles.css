@@ -17,7 +17,7 @@
   --red: #c2412d;
   --green: #2e8b57;
   --shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 16px rgb(0 0 0 / 5%);
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+  --sans: "Claude App Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
@@ -516,6 +516,8 @@ body.resizing #panel {
 }
 
 #transcript {
+  font-size: 16px;
+  line-height: 1.6;
   display: flex;
   flex-direction: column;
   gap: 14px;

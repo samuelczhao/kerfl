@@ -38,6 +38,9 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   Google for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
 - Any other `/command` is sent to the agent as it is.
 
+Conversations are shown in the Claude app's own typeface, which KerfL reads from the Claude app on this Mac; it does
+not ship a copy. Without the Claude app the page uses the system font.
+
 ## Side panel
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
