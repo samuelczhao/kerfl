@@ -25,6 +25,13 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   Google for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
 - Any other `/command` is sent to the agent as it is.
 
+## Side panel
+
+- **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
+  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
+- **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
+  Claude Code has no to-do tool in the print mode KerfL runs it in.
+
 ## Usage
 
 The Accounts panel shows each account's latest usage reading: how much of the plan limit is used, when it

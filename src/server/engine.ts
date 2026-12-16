@@ -5,7 +5,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, ToolCall, UsageReading, Vendor } from "./types.ts";
+import type { Account, AccountIdentity, AccountTrouble, AgentEvent, Driver, Message, Session, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -26,7 +26,7 @@ const APPROVAL_DETAIL_CHARS = 4000;
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
 
-export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_model_choice", "waiting_for_approval"] as const;
+export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_model_choice", "waiting_for_approval", "failed"] as const;
 export type SessionActivity = (typeof SESSION_ACTIVITIES)[number];
 
 export interface AccountStatus {
@@ -68,6 +68,7 @@ export type UiEvent =
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "queue"; texts: string[] }
+  | { kind: "todos"; items: TodoItem[] }
   | { kind: "accounts"; accounts: AccountStatus[] };
 
 /** A driver that can make a conversation begun under one account resumable under another of the same vendor. */
@@ -142,6 +143,8 @@ export class Engine {
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued = new Map<string, string[]>();
   private readonly waiting = new Set<string>();
+  /** Sessions whose last turn failed, and when it ended. */
+  private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
   private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
   private readonly alwaysAllowed = new Map<string, Set<string>>();
@@ -184,7 +187,21 @@ export class Engine {
 
   activity(sessionId: string): SessionActivity {
     if (this.running.has(sessionId)) return this.pendingApprovals(sessionId).length > 0 ? "waiting_for_approval" : "working";
-    return this.waiting.has(sessionId) ? "waiting_for_model_choice" : "idle";
+    if (this.waiting.has(sessionId)) return "waiting_for_model_choice";
+    return this.failed.has(sessionId) ? "failed" : "idle";
+  }
+
+  /** When the session's last turn failed, or null when it did not. */
+  failedAt(sessionId: string): number | null {
+    return this.failed.get(sessionId) ?? null;
+  }
+
+  /** Replaces the to-do list shown beside a session. */
+  setTodos(sessionId: string, items: TodoItem[]): void {
+    this.store.requireSession(sessionId);
+    this.store.setTodos(sessionId, items);
+    this.emit(sessionId, { kind: "todos", items });
+    this.changed();
   }
 
   accounts(): AccountStatus[] {
@@ -666,6 +683,7 @@ export class Engine {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
     this.waiting.delete(sessionId);
+    this.failed.delete(sessionId);
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
     this.changed();
     let end: AttemptEnd = "failed";
@@ -691,6 +709,7 @@ export class Engine {
         if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
       }
       if (end === "waiting_for_model_choice") this.waiting.add(sessionId);
+      if (end === "failed") this.failed.set(sessionId, Date.now());
       const session = this.store.requireSession(sessionId);
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();

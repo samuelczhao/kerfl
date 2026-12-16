@@ -153,6 +153,15 @@ export interface Session {
   updatedAt: number;
 }
 
+export const TODO_STATUSES = ["pending", "in_progress", "done"] as const;
+export type TodoStatus = (typeof TODO_STATUSES)[number];
+
+/** One step of the to-do list an agent keeps for its session, shown beside the conversation. */
+export interface TodoItem {
+  text: string;
+  status: TodoStatus;
+}
+
 /** One tool call an agent made, kept with the transcript. `afterSeq` is the last message that existed when it ran. */
 export interface ToolCall {
   id: number;

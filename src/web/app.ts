@@ -1,11 +1,15 @@
 import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Message, Session, ToolCall } from "../server/types.ts";
+import type { AgentEvent, Message, Session, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
   activity: SessionActivity;
   terminal: boolean;
+  /** The first action waiting for the user's yes or no, as "Tool: summary". */
+  approval: string | null;
+  repliedAt: number | null;
+  failedAt: number | null;
 }
 
 interface AppState {
@@ -24,6 +28,7 @@ interface SessionDetail {
   queued: string[];
   terminal: boolean;
   folder: FolderStatus | null;
+  todos: TodoItem[];
 }
 
 const ICONS: Record<string, string> = {
@@ -114,6 +119,7 @@ let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
+let todos: TodoItem[] = [];
 let workingSince = 0;
 let workingTimer: ReturnType<typeof setInterval> | undefined;
 const workingEl = el("div", "working");
@@ -121,6 +127,15 @@ const toolRows = new Map<string, HTMLElement>();
 const dismissedUsage = new Set<string>();
 const collapsedGroups = storedSet("kerfl.collapsedGroups");
 const collapsedSessions = storedSet("kerfl.collapsedSessions");
+const seenKey = "kerfl.seen";
+const firstVisit = localStorage.getItem(seenKey) === null;
+const seen = JSON.parse(localStorage.getItem(seenKey) ?? "{}") as Record<string, number>;
+
+/** Records that the user has looked at a session as of now, so its replies so far no longer need attention. */
+function markSeen(id: string): void {
+  seen[id] = Date.now();
+  localStorage.setItem(seenKey, JSON.stringify(seen));
+}
 
 async function api<T>(path: string, method = "GET", payload?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -236,7 +251,14 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
   }
   if (session.activity !== "idle") {
     const dot = el("span", `dot ${session.activity}`);
-    dot.title = session.activity === "working" ? "Working" : session.activity === "waiting_for_approval" ? "Needs your approval" : "Needs a model choice";
+    const titles: Record<SessionActivity, string> = {
+      working: "Working",
+      idle: "",
+      waiting_for_approval: "Needs your approval",
+      waiting_for_model_choice: "Needs a model choice",
+      failed: "Last turn failed",
+    };
+    dot.title = titles[session.activity];
     item.append(dot);
   }
   item.addEventListener("click", () => void openSession(session.id));
@@ -926,8 +948,63 @@ function accountCard(status: AccountStatus): HTMLElement {
   return card;
 }
 
+interface AttentionItem {
+  session: SessionRow;
+  reason: string;
+  tone: "amber" | "red" | "blue";
+  rank: number;
+  at: number;
+}
+
+/** What in each session waits on the user: an approval, a model choice, a failed turn, or a reply they have not read. */
+function attentionItems(): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  for (const session of app.sessions) {
+    const lastSeen = seen[session.id] ?? 0;
+    if (session.activity === "waiting_for_approval") {
+      items.push({ session, reason: `Wants to run ${session.approval ?? "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
+    } else if (session.activity === "waiting_for_model_choice") {
+      items.push({ session, reason: "Out of usage. Pick another model to continue.", tone: "amber", rank: 1, at: session.updatedAt });
+    } else if (session.failedAt && session.failedAt > lastSeen) {
+      items.push({ session, reason: "Its last turn failed.", tone: "red", rank: 2, at: session.failedAt });
+    } else if (session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
+      items.push({ session, reason: session.parentId ? "Sub-session finished. New reply." : "New reply.", tone: "blue", rank: 3, at: session.repliedAt });
+    }
+  }
+  return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
+}
+
+function attentionSection(): HTMLElement {
+  const items = attentionItems();
+  if (items.length === 0) return panelSection("Needs attention", el("div", "panel-empty", "Nothing is waiting on you."));
+  return panelSection(
+    "Needs attention",
+    ...items.map((item) => {
+      const row = el("button", "attention-row");
+      row.type = "button";
+      const words = el("span", "grow");
+      words.append(el("span", "title", item.session.title), el("span", "reason", item.reason));
+      row.append(el("span", `dot ${item.tone}`), words);
+      row.addEventListener("click", () => void openSession(item.session.id));
+      return row;
+    }),
+  );
+}
+
+function todoSection(): HTMLElement | null {
+  if (todos.length === 0) return null;
+  const done = todos.filter((item) => item.status === "done").length;
+  const heading = el("h2", "with-action", "To-do");
+  heading.append(el("span", "count", `${done} of ${todos.length} done`));
+  const list = el("ol", "todos");
+  for (const item of todos) list.append(el("li", item.status, item.text));
+  return panelSection(heading, list);
+}
+
 function renderPanel(): void {
-  const sections: HTMLElement[] = [];
+  const sections: HTMLElement[] = [attentionSection()];
+  const steps = todoSection();
+  if (steps) sections.push(steps);
   if (current) {
     const session = current;
     const rows = [panelRow("computer", "This computer"), panelRow("folder", shortPath(session.cwd))];
@@ -1035,6 +1112,9 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "queue") {
     queued = event.texts;
     renderQueue();
+  } else if (event.kind === "todos") {
+    todos = event.items;
+    renderPanel();
   }
 }
 
@@ -1146,6 +1226,8 @@ async function openSession(id: string): Promise<void> {
   banner.hidden = true;
   approvals = data.approvals;
   queued = data.queued ?? [];
+  todos = data.todos ?? [];
+  markSeen(id);
   void finishRename(false);
   const staging = el("div");
   const built = data.toolCalls.map((call) => ({ call, node: toolNode(call.name, call.summary) }));
@@ -1177,6 +1259,8 @@ async function openSession(id: string): Promise<void> {
 
 async function refresh(): Promise<void> {
   app = await api<AppState>("/api/state");
+  if (firstVisit && Object.keys(seen).length === 0) app.sessions.forEach((session) => markSeen(session.id));
+  if (current && document.visibilityState === "visible") markSeen(current.id);
   const mine = app.sessions.find((session) => session.id === current?.id);
   if (mine && current && titleInput.hidden) current = { ...current, title: mine.title };
   renderSessions();

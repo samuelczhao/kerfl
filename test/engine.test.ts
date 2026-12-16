@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Config } from "../src/server/config.ts";
 import { Engine, type AdoptingDriver, type UiEvent } from "../src/server/engine.ts";
+import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
 
@@ -403,4 +404,34 @@ test("messages sent during a turn wait, then go out together as the next turn", 
     "also this\n\nand this",
   ]);
   expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toEqual({ kind: "queue", texts: [] });
+});
+
+test("an agent's to-do list is kept with its session and sent to the page", async () => {
+  const ctx = setup(() => reply("ok", "native"));
+  const call = (items: unknown) =>
+    handleMcp(ctx.engine, ctx.store, ctx.session.id, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_todos", arguments: { items } } });
+
+  await call([
+    { text: "Read the code", status: "done" },
+    { text: "Fix the bug", status: "in_progress" },
+  ]);
+  const refused = (await call([{ text: "Ship it", status: "finished" }])) as { result: { isError?: boolean } };
+
+  expect(ctx.store.getTodos(ctx.session.id).map((item) => item.status)).toEqual(["done", "in_progress"]);
+  expect(ctx.events.some((event) => event.kind === "todos" && event.items.length === 2)).toBe(true);
+  expect(refused.result.isError).toBe(true);
+});
+
+test("a failed turn marks the session failed until its next turn starts", async () => {
+  let fail = true;
+  const ctx = setup(() => (fail ? { outcome: { status: "error", detail: "boom" }, nativeSessionId: null, text: "" } : reply("ok", "native")));
+
+  await ctx.engine.send(ctx.session.id, "first");
+  expect(ctx.engine.activity(ctx.session.id)).toBe("failed");
+  expect(ctx.engine.failedAt(ctx.session.id)).not.toBeNull();
+
+  fail = false;
+  await ctx.engine.send(ctx.session.id, "second");
+  expect(ctx.engine.activity(ctx.session.id)).toBe("idle");
+  expect(ctx.engine.failedAt(ctx.session.id)).toBeNull();
 });

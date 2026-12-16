@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Access, Effort, Message, MessageRole, Session, ToolCall, Vendor, VendorCursor } from "./types.ts";
+import type { Access, Effort, Message, MessageRole, Session, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -33,6 +33,7 @@ export class Store {
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
     if (!columns.includes("branch")) this.db.exec("ALTER TABLE sessions ADD COLUMN branch TEXT");
     if (!columns.includes("effort")) this.db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
+    if (!columns.includes("todos")) this.db.exec("ALTER TABLE sessions ADD COLUMN todos TEXT");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
@@ -110,6 +111,21 @@ export class Store {
       .query("UPDATE sessions SET title = ?, vendor = ?, account_id = ?, model = ?, effort = ?, access = ?, updated_at = ? WHERE id = ?")
       .run(next.title, next.vendor, next.accountId, next.model, next.effort, next.access, next.updatedAt, id);
     return next;
+  }
+
+  setTodos(id: string, items: TodoItem[]): void {
+    this.db.query("UPDATE sessions SET todos = ? WHERE id = ?").run(JSON.stringify(items), id);
+  }
+
+  getTodos(id: string): TodoItem[] {
+    const row = this.db.query("SELECT todos FROM sessions WHERE id = ?").get(id) as { todos: string | null } | null;
+    return row?.todos ? (JSON.parse(row.todos) as TodoItem[]) : [];
+  }
+
+  /** When each session last got a reply from its agent, in epoch milliseconds. */
+  lastReplyTimes(): Map<string, number> {
+    const rows = this.db.query("SELECT session_id, MAX(created_at) AS at FROM messages WHERE role = 'assistant' GROUP BY session_id").all() as { session_id: string; at: number }[];
+    return new Map(rows.map((row) => [row.session_id, row.at]));
   }
 
   getSession(id: string): Session | null {

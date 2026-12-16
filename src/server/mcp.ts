@@ -1,5 +1,7 @@
 import type { Engine } from "./engine.ts";
+import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
+import { TODO_STATUSES, type TodoItem, type TodoStatus } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -59,6 +61,29 @@ const TOOLS = [
     },
   },
   {
+    name: "update_todos",
+    description:
+      "Keep the to-do list the user sees beside this conversation. For any task with more than one step, send the whole list " +
+      "when you start, then send it again each time a step starts or finishes. Keep each step to a few words.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              text: { type: "string", description: "The step, in a few words." },
+              status: { type: "string", enum: [...TODO_STATUSES] },
+            },
+            required: ["text", "status"],
+          },
+        },
+      },
+      required: ["items"],
+    },
+  },
+  {
     name: "approve",
     description: "Used by KerfL itself to ask the user before an action runs. Not for you to call.",
     inputSchema: {
@@ -73,6 +98,17 @@ const TOOLS = [
 export function waitsOnUser(request: unknown): boolean {
   const call = request as RpcRequest | null;
   return call?.method === "tools/call" && call.params?.name === "approve";
+}
+
+/** Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. */
+export function parseTodos(value: unknown): TodoItem[] {
+  if (!Array.isArray(value)) throw new Error("items must be a list of steps.");
+  return value.slice(0, 30).map((item) => {
+    const step = item as { text?: unknown; status?: unknown };
+    if (typeof step.text !== "string" || !step.text.trim()) throw new Error("Each step needs text.");
+    if (!(TODO_STATUSES as readonly unknown[]).includes(step.status)) throw new Error(`Each step's status is one of ${TODO_STATUSES.join(", ")}.`);
+    return { text: truncate(step.text.trim(), 200), status: step.status as TodoStatus };
+  });
 }
 
 function text(value: string, isError = false) {
@@ -110,6 +146,10 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     );
   }
   if (name === "list_sessions") return text(JSON.stringify(engine.family(sessionId), null, 2));
+  if (name === "update_todos") {
+    engine.setTodos(sessionId, parseTodos(args.items));
+    return text("Updated.");
+  }
   if (name === "send_message") {
     if (typeof args.text !== "string" || !args.text.trim()) throw new Error("text is required.");
     engine.sendBetween(sessionId, resolveTarget(engine, sessionId, args.session), args.text);
@@ -150,7 +190,7 @@ export async function handleMcp(
       serverInfo: { name: "kerfl", version: "0.1.0" },
       instructions:
         "KerfL sessions: start sub-sessions for independent work and exchange messages with them. " +
-        "A sub-session's report arrives on its own when its turn ends.",
+        "A sub-session's report arrives on its own when its turn ends. Keep the user's to-do list with update_todos.",
     });
   }
   if (request.method === "ping") return reply({});

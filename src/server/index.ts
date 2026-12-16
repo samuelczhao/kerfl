@@ -236,14 +236,21 @@ const server = Bun.serve({
     "/api/state": {
       GET: handle(() => {
         void engine.refreshIdentities(60_000);
+        const replies = store.lastReplyTimes();
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
-          sessions: store.listSessions().map((session) => ({
-            ...session,
-            activity: engine.activity(session.id),
-            terminal: engine.hasTerminal(session.id),
-          })),
+          sessions: store.listSessions().map((session) => {
+            const approval = engine.pendingApprovals(session.id)[0];
+            return {
+              ...session,
+              activity: engine.activity(session.id),
+              terminal: engine.hasTerminal(session.id),
+              approval: approval ? `${approval.tool}: ${approval.summary}` : null,
+              repliedAt: replies.get(session.id) ?? null,
+              failedAt: engine.failedAt(session.id),
+            };
+          }),
           home: homedir(),
         });
       }),
@@ -286,6 +293,7 @@ const server = Bun.serve({
           queued: engine.queuedTexts(session.id),
           terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),
+          todos: store.getTodos(session.id),
         });
       }),
       PATCH: handle(async (request) => {

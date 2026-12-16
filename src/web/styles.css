@@ -370,8 +370,18 @@ body.resizing #panel {
 }
 
 .dot.waiting_for_model_choice,
-.dot.waiting_for_approval {
+.dot.waiting_for_approval,
+.dot.amber {
   background: var(--amber);
+}
+
+.dot.failed,
+.dot.red {
+  background: var(--red);
+}
+
+.dot.blue {
+  background: var(--blue);
 }
 
 @keyframes pulse {
@@ -895,6 +905,97 @@ button.panel-row {
 
 button.panel-row:hover {
   background: var(--hover);
+}
+
+.panel-empty {
+  color: var(--muted);
+}
+
+.attention-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: calc(100% + 12px);
+  margin: 0 -6px;
+  padding: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+.attention-row:hover {
+  background: var(--hover);
+}
+
+.attention-row .dot {
+  margin-top: 7px;
+}
+
+.attention-row .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.attention-row .title,
+.attention-row .reason {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-row .reason {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.panel-section h2 .count {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.todos {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todos li {
+  position: relative;
+  padding: 3px 0 3px 24px;
+}
+
+.todos li::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--faint);
+  border-radius: 50%;
+}
+
+.todos li.in_progress::before {
+  border-color: var(--blue);
+  background: radial-gradient(circle, var(--blue) 0 3px, transparent 3.5px);
+}
+
+.todos li.in_progress {
+  font-weight: 500;
+}
+
+.todos li.done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.todos li.done::before {
+  border-color: var(--green);
+  background: var(--green);
 }
 
 .added {
