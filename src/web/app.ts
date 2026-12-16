@@ -372,7 +372,9 @@ function renderControls(): void {
     : terminalOpen
       ? "This session is open in the terminal. Type there, or end the terminal."
       : running
-        ? "Working… a message sent now goes after this turn. /btw asks on the side."
+        ? current.vendor === "claude"
+          ? "Working… a message sent now reaches Claude right away. /btw asks on the side."
+          : "Working… a message sent now goes after this turn. /btw asks on the side."
         : "Ask for something, or type / for commands";
   sendButton.hidden = running && !promptEl.value.trim();
   stopButton.hidden = !running || Boolean(promptEl.value.trim());
@@ -1357,8 +1359,8 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "message") {
     if (event.message.role === "assistant") {
       transcript.querySelectorAll(".msg.assistant:not([data-seq])").forEach((node) => node.remove());
-      liveText = null;
     }
+    liveText = null;
     addNode(messageNode(event.message));
   } else if (event.kind === "state") {
     const finished = running && !event.running;

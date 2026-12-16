@@ -148,6 +148,8 @@ export class Engine {
   private readonly subscribers = new Map<string, Set<(event: UiEvent) => void>>();
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
+  /** For a running turn whose agent can read more input, hands it another user message. */
+  private readonly steering = new Map<string, (text: string) => boolean>();
   private readonly inbox = new Map<string, string[]>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued = new Map<string, string[]>();
@@ -302,6 +304,11 @@ export class Engine {
   async send(sessionId: string, text: string): Promise<void> {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) {
+      if (this.steering.get(sessionId)?.(text)) {
+        const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text });
+        this.emit(sessionId, { kind: "message", message });
+        return;
+      }
       this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
       this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
       return;
@@ -746,6 +753,7 @@ export class Engine {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running.delete(sessionId);
+      this.steering.delete(sessionId);
       for (const entry of [...this.approvals.values()]) {
         if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
       }
@@ -804,6 +812,10 @@ export class Engine {
       access: session.access,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
       signal,
+      onSteerable: (send) => {
+        if (send) this.steering.set(sessionId, send);
+        else this.steering.delete(sessionId);
+      },
       onEvent: (event) => {
         if (event.type === "usage") {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };

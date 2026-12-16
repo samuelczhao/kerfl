@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnv, runLines, summarizeInput, truncate } from "../spawn.ts";
+import { childEnv, runLines, summarizeInput, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
   Account,
@@ -55,6 +55,14 @@ function modeArgs(access: Access): string[] {
   return ["--permission-mode", access === "edit" ? "acceptEdits" : "manual"];
 }
 
+/**
+ * One user message in Claude Code's stream-json input. The turn's input stays open until its first result, so a
+ * message written meanwhile joins the running turn, or gets its own answer right after it.
+ */
+function userLine(text: string): string {
+  return `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
+}
+
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
 function permissionArgs(access: Access, canAsk: boolean): string[] {
   if (access === "full") return modeArgs(access);
@@ -74,7 +82,10 @@ export class ClaudeStream {
   private result: { isError: boolean; text: string } | null = null;
   private synthetic = "";
 
-  constructor(private readonly onEvent: (event: AgentEvent) => void) {}
+  constructor(
+    private readonly onEvent: (event: AgentEvent) => void,
+    private readonly onResult: () => void = () => {},
+  ) {}
 
   push(line: string): void {
     let event: Record<string, any>;
@@ -136,6 +147,7 @@ export class ClaudeStream {
         this.onEvent({ type: "text", text: this.synthetic });
       }
       if (this.result.isError && this.text.trim() === this.result.text.trim()) this.text = "";
+      this.onResult();
     }
   }
 
@@ -390,7 +402,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
-    const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", ...permissions];
+    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", ...permissions];
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
@@ -401,15 +413,25 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     }
 
     const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;
-    const stream = new ClaudeStream(request.onEvent);
+    let pipe: StdinPipe | null = null;
+    const closeInput = () => {
+      pipe?.end();
+      request.onSteerable?.(null);
+    };
+    const stream = new ClaudeStream(request.onEvent, closeInput);
     const exit = await runLines({
       cmd,
       cwd: request.cwd,
       env: childEnv(request.account, extra),
-      stdin: request.prompt,
+      stdin: userLine(request.prompt),
       signal: request.signal,
       onLine: (line) => stream.push(line),
+      keepStdinOpen: (opened) => {
+        pipe = opened;
+        request.onSteerable?.((text) => opened.write(userLine(text)));
+      },
     });
+    closeInput();
     return {
       outcome: stream.outcome(exit),
       nativeSessionId: stream.nativeSessionId ?? request.nativeSessionId,

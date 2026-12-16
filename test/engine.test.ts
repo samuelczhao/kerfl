@@ -406,6 +406,40 @@ test("messages sent during a turn wait, then go out together as the next turn", 
   expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toEqual({ kind: "queue", texts: [] });
 });
 
+test("a message sent during a turn goes straight into it when the agent can read more input", async () => {
+  let release!: () => void;
+  const steered: string[] = [];
+  const ctx = setup(async (request) => {
+    if (request.prompt !== "first") return reply("done later", "claude-native");
+    request.onSteerable?.((text) => {
+      steered.push(text);
+      return true;
+    });
+    await new Promise<void>((resolve) => (release = resolve));
+    request.onSteerable?.(null);
+    return reply("done both", "claude-native");
+  });
+
+  const first = ctx.engine.send(ctx.session.id, "first");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await ctx.engine.send(ctx.session.id, "and this");
+  expect(steered).toEqual(["and this"]);
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+
+  release();
+  await first;
+  await ctx.engine.send(ctx.session.id, "later");
+  expect(steered).toEqual(["and this"]);
+  expect(ctx.claudeCalls).toHaveLength(2);
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => `${message.role}:${message.text}`)).toEqual([
+    "user:first",
+    "user:and this",
+    "assistant:done both",
+    "user:later",
+    "assistant:done later",
+  ]);
+});
+
 test("an agent's to-do list is kept with its session and sent to the page", async () => {
   const ctx = setup(() => reply("ok", "native"));
   const call = (items: unknown) =>

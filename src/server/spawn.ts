@@ -21,7 +21,16 @@ export interface LineProcess {
   aborted: boolean;
 }
 
-/** Runs a command, feeds it `stdin`, and calls `onLine` for each stdout line as it arrives. */
+/** A running command's stdin, left open for more input: `write` returns false once it is closed. */
+export interface StdinPipe {
+  write(text: string): boolean;
+  end(): void;
+}
+
+/**
+ * Runs a command, feeds it `stdin`, and calls `onLine` for each stdout line as it arrives. Stdin is closed after
+ * `stdin` unless `keepStdinOpen` is given, which then receives the pipe and must end it.
+ */
 export async function runLines(options: {
   cmd: string[];
   cwd: string;
@@ -29,6 +38,7 @@ export async function runLines(options: {
   stdin: string;
   signal: AbortSignal;
   onLine(line: string): void;
+  keepStdinOpen?(pipe: StdinPipe): void;
 }): Promise<LineProcess> {
   const proc = Bun.spawn(options.cmd, {
     cwd: options.cwd,
@@ -46,7 +56,32 @@ export async function runLines(options: {
   else options.signal.addEventListener("abort", onAbort, { once: true });
 
   proc.stdin.write(options.stdin);
-  await proc.stdin.end();
+  let pipeOpen = Boolean(options.keepStdinOpen);
+  const endPipe = () => {
+    if (!pipeOpen) return;
+    pipeOpen = false;
+    try {
+      void proc.stdin.end();
+    } catch {}
+  };
+  if (options.keepStdinOpen) {
+    proc.stdin.flush();
+    options.keepStdinOpen({
+      write(text) {
+        if (!pipeOpen) return false;
+        try {
+          proc.stdin.write(text);
+          proc.stdin.flush();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      end: endPipe,
+    });
+  } else {
+    await proc.stdin.end();
+  }
 
   const stderrPromise = new Response(proc.stderr).text();
   const decoder = new TextDecoder();
@@ -64,6 +99,7 @@ export async function runLines(options: {
   if (buffer.trim()) options.onLine(buffer.trim());
 
   const exitCode = await proc.exited;
+  endPipe();
   options.signal.removeEventListener("abort", onAbort);
   const stderr = await stderrPromise;
   return { exitCode, stderrTail: stderr.slice(-2000), aborted };

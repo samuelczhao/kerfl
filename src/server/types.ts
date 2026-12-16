@@ -76,6 +76,11 @@ export interface TurnRequest {
   toolServerUrl: string | null;
   signal: AbortSignal;
   onEvent(event: AgentEvent): void;
+  /**
+   * Called with a way to hand the agent another user message while this turn runs, and with null once it can
+   * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it.
+   */
+  onSteerable?(send: ((text: string) => boolean) | null): void;
 }
 
 export interface TurnResult {
