@@ -481,6 +481,42 @@ body.resizing #panel {
   min-height: 0;
 }
 
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: default;
+}
+
+.context-meter[hidden] {
+  display: none;
+}
+
+.context-meter circle {
+  fill: none;
+  stroke-width: 2.2;
+}
+
+.context-meter .track {
+  stroke: var(--border);
+}
+
+.context-meter .fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+.context-meter.filling {
+  color: var(--amber);
+}
+
+.context-meter.full {
+  color: var(--red);
+}
+
 #find-bar {
   position: absolute;
   top: 52px;

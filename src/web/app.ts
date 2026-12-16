@@ -360,7 +360,29 @@ function renderSelects(): void {
   if (current) accessSelect.value = current.access;
 }
 
+const contextMeter = $("context-meter");
+
+function compactTokens(tokens: number): string {
+  return tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
+}
+
+/** A ring by the model picker showing how full the open session's context window is. */
+function renderContext(): void {
+  const used = current?.contextUsed ?? null;
+  const window = current?.contextWindow ?? null;
+  contextMeter.hidden = !used || !window;
+  if (!used || !window) return;
+  const share = Math.min(used / window, 1);
+  const percent = Math.round(share * 100);
+  const radius = 6;
+  const around = 2 * Math.PI * radius;
+  contextMeter.className = `context-meter${share >= 0.9 ? " full" : share >= 0.7 ? " filling" : ""}`;
+  contextMeter.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="${radius}" class="track"/><circle cx="8" cy="8" r="${radius}" class="fill" stroke-dasharray="${(share * around).toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 8 8)"/></svg><span>${percent}%</span>`;
+  contextMeter.title = `Context: ${compactTokens(used)} of ${compactTokens(window)} tokens used. /compact frees space.`;
+}
+
 function renderControls(): void {
+  renderContext();
   titleEl.textContent = current?.title ?? "No session open";
   renameButton.hidden = !current;
   forkButton.hidden = !current;
@@ -1526,6 +1548,11 @@ function setThinking(value: boolean): void {
 }
 
 function onAgentEvent(event: AgentEvent): void {
+  if (event.type === "context") {
+    if (current) current = { ...current, contextUsed: event.used, contextWindow: event.window };
+    renderContext();
+    return;
+  }
   if (event.type !== "thinking") setThinking(false);
   if (event.type === "thinking") {
     setThinking(true);

@@ -34,6 +34,8 @@ export class Store {
     if (!columns.includes("branch")) this.db.exec("ALTER TABLE sessions ADD COLUMN branch TEXT");
     if (!columns.includes("effort")) this.db.exec("ALTER TABLE sessions ADD COLUMN effort TEXT");
     if (!columns.includes("todos")) this.db.exec("ALTER TABLE sessions ADD COLUMN todos TEXT");
+    if (!columns.includes("context_used")) this.db.exec("ALTER TABLE sessions ADD COLUMN context_used INTEGER");
+    if (!columns.includes("context_window")) this.db.exec("ALTER TABLE sessions ADD COLUMN context_window INTEGER");
     if (!columns.includes("imported_from")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_from TEXT");
     if (!columns.includes("imported_until")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_until INTEGER");
     if (!columns.includes("archived_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
@@ -61,7 +63,18 @@ export class Store {
     createdAt?: number;
   }): Session {
     const now = input.createdAt ?? Date.now();
-    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, effort: null, ...input, archivedAt: null, createdAt: now, updatedAt: now };
+    const session: Session = {
+      id: crypto.randomUUID(),
+      parentId: null,
+      branch: null,
+      effort: null,
+      ...input,
+      archivedAt: null,
+      contextUsed: null,
+      contextWindow: null,
+      createdAt: now,
+      updatedAt: now,
+    };
     this.db
       .query(
         `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch, effort)
@@ -121,6 +134,10 @@ export class Store {
       .query("UPDATE sessions SET title = ?, vendor = ?, account_id = ?, model = ?, effort = ?, access = ?, updated_at = ? WHERE id = ?")
       .run(next.title, next.vendor, next.accountId, next.model, next.effort, next.access, next.updatedAt, id);
     return next;
+  }
+
+  setContext(id: string, used: number, window: number | null): void {
+    this.db.query("UPDATE sessions SET context_used = ?, context_window = ? WHERE id = ?").run(used, window, id);
   }
 
   setTodos(id: string, items: TodoItem[]): void {
@@ -308,6 +325,8 @@ function toSession(row: Record<string, any>): Session {
     parentId: row.parent_id ?? null,
     branch: row.branch ?? null,
     archivedAt: row.archived_at ?? null,
+    contextUsed: row.context_used ?? null,
+    contextWindow: row.context_window ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

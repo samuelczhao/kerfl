@@ -45,6 +45,8 @@ export type AgentEvent =
   | { type: "tool"; id: string; name: string; summary: string; title?: string; change?: string; parent?: string }
   | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
+  /** How much of the model's context window the conversation now fills, in tokens. */
+  | { type: "context"; used: number; window: number | null }
   | { type: "notice"; text: string };
 
 export type TurnOutcome =
@@ -210,6 +212,9 @@ export interface Session {
   branch: string | null;
   /** When the user archived it; archived sessions are left out of the sidebar list. */
   archivedAt: number | null;
+  /** Tokens the conversation filled in its model's context window after its last turn, and that window's size. */
+  contextUsed: number | null;
+  contextWindow: number | null;
   createdAt: number;
   updatedAt: number;
 }

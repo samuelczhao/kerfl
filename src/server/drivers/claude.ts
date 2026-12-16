@@ -109,6 +109,7 @@ export class ClaudeStream {
   private limit: { resetsAt: number | null; detail: string } | null = null;
   private result: { isError: boolean; text: string } | null = null;
   private synthetic = "";
+  private context: { used: number; model: string } | null = null;
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
@@ -137,6 +138,11 @@ export class ClaudeStream {
       if (event.message?.model === "<synthetic>") {
         for (const block of event.message?.content ?? []) if (block.type === "text" && block.text) this.synthetic += block.text;
         return;
+      }
+      const usage = event.message?.usage;
+      if (!parent.parent && usage) {
+        const used = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce((sum, key) => sum + (Number(usage[key]) || 0), 0);
+        if (used > 0) this.context = { used, model: String(event.message?.model ?? "") };
       }
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
@@ -183,6 +189,11 @@ export class ClaudeStream {
         this.onEvent({ type: "text", text: this.synthetic });
       }
       if (this.result.isError && this.text.trim() === this.result.text.trim()) this.text = "";
+      if (this.context) {
+        const models = (event.modelUsage ?? {}) as Record<string, { contextWindow?: unknown }>;
+        const window = Number(models[this.context.model]?.contextWindow) || null;
+        this.onEvent({ type: "context", used: this.context.used, window });
+      }
       this.onResult();
     }
   }

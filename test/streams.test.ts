@@ -220,3 +220,14 @@ test("a step's summary is the field that says what it is about, not the whole in
   expect(summarizeInput({ items: [{ content: "Read notes" }], intro: "Checking the notes first." })).toBe("Checking the notes first.");
   expect(summarizeInput({ limit: 5 })).toBe('{"limit":5}');
 });
+
+test("at the end of a turn the stream reports how full the main conversation's context window is", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const usage = (input: number) => ({ input_tokens: input, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 20 });
+  stream.push(JSON.stringify({ type: "assistant", message: { model: "claude-sonnet-5-5", usage: usage(5), content: [{ type: "text", text: "hi" }] } }));
+  stream.push(JSON.stringify({ type: "assistant", parent_tool_use_id: "task-1", message: { model: "claude-haiku-5-5", usage: usage(90000), content: [] } }));
+  stream.push(JSON.stringify({ type: "assistant", message: { model: "claude-sonnet-5-5", usage: usage(7), content: [] } }));
+  stream.push(JSON.stringify({ type: "result", is_error: false, result: "hi", modelUsage: { "claude-sonnet-5-5": { contextWindow: 1000000 }, "claude-haiku-5-5": { contextWindow: 200000 } } }));
+  expect(events.filter((event) => event.type === "context")).toEqual([{ type: "context", used: 1127, window: 1000000 }]);
+});

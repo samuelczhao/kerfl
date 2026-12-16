@@ -929,6 +929,7 @@ export class Engine {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
+        if (event.type === "context") this.store.setContext(sessionId, event.used, event.window);
         if (event.type === "tool") {
           openTools.set(event.id, {
             callId: event.id,
