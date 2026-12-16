@@ -62,12 +62,17 @@ function permissionArgs(access: Access, canAsk: boolean): string[] {
   return [...modeArgs(access), "--permission-prompt-tool", APPROVAL_TOOL];
 }
 
-/** Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. */
+/**
+ * Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. Claude Code answers a
+ * built-in command such as /context with a "<synthetic>" message; its text is shown only when the turn
+ * succeeded with nothing else said, because limit and login errors arrive the same way.
+ */
 export class ClaudeStream {
   nativeSessionId: string | null = null;
   text = "";
   private limit: { resetsAt: number | null; detail: string } | null = null;
   private result: { isError: boolean; text: string } | null = null;
+  private synthetic = "";
 
   constructor(private readonly onEvent: (event: AgentEvent) => void) {}
 
@@ -82,7 +87,10 @@ export class ClaudeStream {
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
     if (event.type === "assistant") {
-      if (event.message?.model === "<synthetic>") return;
+      if (event.message?.model === "<synthetic>") {
+        for (const block of event.message?.content ?? []) if (block.type === "text" && block.text) this.synthetic += block.text;
+        return;
+      }
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
           if (!parent.parent) this.text += (this.text ? "\n\n" : "") + block.text;
@@ -123,6 +131,10 @@ export class ClaudeStream {
       this.onEvent({ type: "notice", text: truncate(String(event.content), 300) });
     } else if (event.type === "result") {
       this.result = { isError: Boolean(event.is_error), text: String(event.result ?? "") };
+      if (!this.result.isError && !this.text && this.synthetic.trim()) {
+        this.text = this.synthetic;
+        this.onEvent({ type: "text", text: this.synthetic });
+      }
       if (this.result.isError && this.text.trim() === this.result.text.trim()) this.text = "";
     }
   }

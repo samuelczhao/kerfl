@@ -146,3 +146,18 @@ test("Claude Code's handshake answer becomes the / menu, with MCP prompts typed 
     { name: "mcp__weather__today", label: "weather:today (MCP)", description: "Today's weather", argumentHint: "", source: "MCP", builtin: false },
   ]);
 });
+
+test("a built-in command's answer is shown, while a limit message sent the same way is not", () => {
+  const events: AgentEvent[] = [];
+  const answered = new ClaudeStream((event) => events.push(event));
+  answered.push(JSON.stringify({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: "## Context Usage" }] } }));
+  answered.push(JSON.stringify({ type: "result", is_error: false, result: "## Context Usage" }));
+  expect(answered.text).toBe("## Context Usage");
+  expect(events).toEqual([{ type: "text", text: "## Context Usage" }]);
+
+  const limited = new ClaudeStream((event) => events.push(event));
+  limited.push(JSON.stringify({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your limit" }] } }));
+  limited.push(JSON.stringify({ type: "result", is_error: true, result: "You've hit your limit" }));
+  expect(limited.text).toBe("");
+  expect(events).toHaveLength(1);
+});
