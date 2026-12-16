@@ -39,6 +39,7 @@ const ICONS: Record<string, string> = {
   plus: '<path d="M10 4v12M4 10h12"/>',
   search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8-4 1z"/>',
+  archive: '<rect x="3" y="4" width="14" height="4" rx="1"/><path d="M4.5 8v7a1 1 0 001 1h9a1 1 0 001-1V8M8.5 11h3"/>',
   mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.5 10a5.5 5.5 0 0011 0M10 15.5V18"/>',
   "arrow-up": '<path d="M10 16V4M5 9l5-5 5 5"/>',
   stop: '<rect x="5.5" y="5.5" width="9" height="9" rx="2" fill="currentColor" stroke="none"/>',
@@ -91,6 +92,8 @@ const titleEl = $("session-title");
 const titleInput = $<HTMLInputElement>("title-input");
 const renameButton = $<HTMLButtonElement>("rename");
 const forkButton = $<HTMLButtonElement>("fork");
+const archiveButton = $<HTMLButtonElement>("archive");
+let showArchived = false;
 const terminalToggle = $<HTMLButtonElement>("terminal-toggle");
 const terminalView = $("terminal-view");
 const terminalHost = $("terminal-host");
@@ -236,6 +239,7 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
   item.style.paddingLeft = `${10 + depth * 18}px`;
   item.setAttribute("aria-current", String(session.id === current?.id));
   item.append(el("span", "title", session.title));
+  item.classList.toggle("archived", Boolean(session.archivedAt));
   if (children.length > 0) {
     const twist = el("span", "twist");
     twist.setAttribute("aria-expanded", String(!collapsedSessions.has(session.id)));
@@ -271,10 +275,10 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
   return item;
 }
 
-function sessionRows(session: SessionRow, depth: number): HTMLElement[] {
-  const children = app.sessions.filter((candidate) => candidate.parentId === session.id).sort((a, b) => a.createdAt - b.createdAt);
+function sessionRows(session: SessionRow, depth: number, listed: Set<string>): HTMLElement[] {
+  const children = app.sessions.filter((candidate) => candidate.parentId === session.id && listed.has(candidate.id)).sort((a, b) => a.createdAt - b.createdAt);
   const open = !collapsedSessions.has(session.id);
-  return [sessionItem(session, depth, children), ...(open ? children.flatMap((child) => sessionRows(child, depth + 1)) : [])];
+  return [sessionItem(session, depth, children), ...(open ? children.flatMap((child) => sessionRows(child, depth + 1, listed)) : [])];
 }
 
 /** Sessions the user started, newest activity first; sub-sessions nest under the session that started them. */
@@ -289,9 +293,16 @@ function renderSessions(): void {
     sessionList.replaceChildren(...(matches.length > 0 ? matches.map((session) => sessionItem(session, 0, [])) : [el("p", "empty", "No matches.")]));
     return;
   }
-  const ids = new Set(app.sessions.map((session) => session.id));
-  const roots = app.sessions.filter((session) => !session.parentId || !ids.has(session.parentId));
-  sessionList.replaceChildren(...roots.flatMap((root) => sessionRows(root, 0)));
+  const listed = app.sessions.filter((session) => showArchived || !session.archivedAt);
+  const ids = new Set(listed.map((session) => session.id));
+  const roots = listed.filter((session) => !session.parentId || !ids.has(session.parentId));
+  const archived = app.sessions.filter((session) => session.archivedAt).length;
+  const toggle = el("button", "archived-toggle", showArchived ? "Hide archived" : `Archived (${archived})`);
+  toggle.addEventListener("click", () => {
+    showArchived = !showArchived;
+    renderSessions();
+  });
+  sessionList.replaceChildren(...roots.flatMap((root) => sessionRows(root, 0, ids)), ...(archived > 0 ? [toggle] : []));
 }
 
 /** Every account at a glance: one usage bar each. Which account the open session uses is picked under the message box. */
@@ -344,6 +355,9 @@ function renderControls(): void {
   titleEl.textContent = current?.title ?? "No session open";
   renameButton.hidden = !current;
   forkButton.hidden = !current;
+  archiveButton.hidden = !current;
+  archiveButton.classList.toggle("active", Boolean(current?.archivedAt));
+  archiveButton.title = current?.archivedAt ? "Archived. Click to bring it back to the list." : "Archive this session and its sub-sessions";
   terminalToggle.hidden = !current;
   terminalToggle.disabled = running && !terminalOpen;
   terminalToggle.classList.toggle("active", Boolean(terminalPane));
@@ -1069,6 +1083,7 @@ interface AttentionItem {
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const session of app.sessions) {
+    if (session.archivedAt) continue;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
     if (session.activity === "waiting_for_approval") {
       items.push({ session, reason: `Wants to run ${session.approval ?? "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
@@ -1904,6 +1919,17 @@ function showFolderDialog(): void {
   newError.hidden = true;
   newDialog.showModal();
 }
+
+archiveButton.addEventListener("click", async () => {
+  if (!current) return;
+  try {
+    current = await api<Session>(`/api/sessions/${current.id}/archive`, "POST", { archived: !current.archivedAt });
+    renderControls();
+    await refresh();
+  } catch (error) {
+    note(errorText(error));
+  }
+});
 
 $("new-session").addEventListener("click", (event) => {
   if (event.shiftKey) showFolderDialog();

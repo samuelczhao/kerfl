@@ -36,6 +36,7 @@ export class Store {
     if (!columns.includes("todos")) this.db.exec("ALTER TABLE sessions ADD COLUMN todos TEXT");
     if (!columns.includes("imported_from")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_from TEXT");
     if (!columns.includes("imported_until")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_until INTEGER");
+    if (!columns.includes("archived_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
@@ -56,7 +57,7 @@ export class Store {
     createdAt?: number;
   }): Session {
     const now = input.createdAt ?? Date.now();
-    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, effort: null, ...input, createdAt: now, updatedAt: now };
+    const session: Session = { id: crypto.randomUUID(), parentId: null, branch: null, effort: null, ...input, archivedAt: null, createdAt: now, updatedAt: now };
     this.db
       .query(
         `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch, effort)
@@ -202,6 +203,21 @@ export class Store {
       : { nativeSessionId: null, seenSeq: 0, forkOnResume: false };
   }
 
+  /** Replaces a session's messages with `messages`, numbered in order. */
+  replaceMessages(sessionId: string, messages: { role: MessageRole; vendor: Vendor | null; accountId: string | null; text: string; createdAt: number }[]): void {
+    this.db.transaction(() => {
+      this.db.query("DELETE FROM messages WHERE session_id = ?").run(sessionId);
+      const insert = this.db.query("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?)");
+      messages.forEach((message, index) => insert.run(sessionId, index + 1, message.role, message.vendor, message.accountId, message.text, message.createdAt));
+    })();
+  }
+
+  /** Archives the sessions at `at`, or brings them back when `at` is null. */
+  setArchived(ids: string[], at: number | null): void {
+    const update = this.db.query("UPDATE sessions SET archived_at = ? WHERE id = ?");
+    for (const id of ids) update.run(at, id);
+  }
+
   /** The session brought over from another app's conversation `source`, with the time of the last turn copied. */
   findImported(source: string): { session: Session; until: number } | null {
     const row = this.db.query("SELECT * FROM sessions WHERE imported_from = ?").get(source) as Record<string, any> | null;
@@ -244,6 +260,7 @@ function toSession(row: Record<string, any>): Session {
     access: row.access,
     parentId: row.parent_id ?? null,
     branch: row.branch ?? null,
+    archivedAt: row.archived_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

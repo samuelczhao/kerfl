@@ -380,6 +380,23 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/archive": {
+      POST: handle(async (request) => {
+        const input = await body(request);
+        const family = [store.requireSession(request.params.id), ...store.listDescendants(request.params.id)];
+        const archive = input.archived !== false;
+        if (archive && family.some((member) => engine.isRunning(member.id) || engine.hasTerminal(member.id))) {
+          throw new HttpError(409, "Stop it first: this session or one of its sub-sessions is working or has a terminal open.");
+        }
+        store.setArchived(
+          family.map((member) => member.id),
+          archive ? Date.now() : null,
+        );
+        engine.notifyChanged();
+        return json(store.requireSession(request.params.id));
+      }),
+    },
+
     "/api/sessions/:id/fork": {
       POST: handle((request) => {
         guardWrite(request);

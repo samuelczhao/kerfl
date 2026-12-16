@@ -155,6 +155,8 @@ export interface Session {
   parentId: string | null;
   /** The branch of the git worktree created for this session, when it has its own. */
   branch: string | null;
+  /** When the user archived it; archived sessions are left out of the sidebar list. */
+  archivedAt: number | null;
   createdAt: number;
   updatedAt: number;
 }

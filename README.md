@@ -14,6 +14,9 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   agent can work anywhere on the Mac. ⌘ ⇧ N (or Shift-click **New**) picks the folder and account instead; a
   project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
   sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
+- **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
+  end of the list shows them again, dimmed; open one and click the box to bring it back. A session that is working
+  or has a terminal open must be stopped first.
 - **From Claude app** opens every session that is open in the Claude app's Code tab, sub-sessions included, with
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
   never writes to them. A brought-over session resumes as a fork of the app's conversation, so the app's copy stays

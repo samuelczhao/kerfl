@@ -338,6 +338,24 @@ body.resizing #panel {
   background: var(--hover);
 }
 
+.session-item.archived .title {
+  opacity: 0.55;
+}
+
+.archived-toggle {
+  margin: 6px 0 2px;
+  padding: 5px 10px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.archived-toggle:hover {
+  color: var(--text);
+}
+
 .session-item[aria-current="true"] {
   background: var(--selected);
 }
