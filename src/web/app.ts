@@ -970,7 +970,9 @@ function renderUsageBanner(): void {
     renderUsageBanner();
   });
   const detail = [limited ? null : status.label, resets ? `Resets ${when(resets)}` : null].filter(Boolean).join(" · ");
-  usageBanner.replaceChildren(icon("clock"), el("strong", undefined, headline), el("span", undefined, detail), el("span", "spacer"), close);
+  const text = el("span", "usage-text");
+  text.append(el("strong", undefined, headline), detail ? ` ${detail}` : "");
+  usageBanner.replaceChildren(icon("clock"), text, close);
   usageBanner.hidden = false;
 }
 

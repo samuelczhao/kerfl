@@ -742,8 +742,19 @@ code {
 }
 
 .notice.usage strong {
+  margin-right: 6px;
   color: var(--text);
   font-weight: 500;
+}
+
+.notice.usage > svg,
+.notice.usage > button {
+  flex: none;
+}
+
+.usage-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .approval pre {
