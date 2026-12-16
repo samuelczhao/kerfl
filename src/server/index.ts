@@ -282,7 +282,7 @@ const server = Bun.serve({
             accountId: account.id,
             model: typeof input.model === "string" && input.model ? input.model : (starting?.model ?? null),
             effort: input.effort === undefined ? (starting?.effort ?? null) : asEffort(input.effort),
-            access: input.access ? asAccess(input.access) : "ask",
+            access: input.access ? asAccess(input.access) : "auto",
           }),
           201,
         );

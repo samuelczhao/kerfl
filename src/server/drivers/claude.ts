@@ -23,12 +23,42 @@ const LOGGED_OUT_TEXT = /not logged in|please run \/login|invalid api key|authen
 
 const APPROVAL_TOOL = "mcp__kerfl__approve";
 
+/**
+ * Rules for Claude Code's auto mode, whose classifier judges each action against them: work freely on this
+ * Mac, computer use included, but stop before anything that touches production or spends money. Claude
+ * Code's built-in rules stay in force alongside these.
+ */
+export const AUTO_MODE_SETTINGS = JSON.stringify({
+  autoMode: {
+    environment: [
+      "$defaults",
+      "This is the user's own Mac. They want the agent to read and write files anywhere on it, run local commands, builds and tests, and use computer use on local apps without asking first.",
+    ],
+    allow: [
+      "$defaults",
+      "Reading or writing files anywhere on this Mac, outside the working folder included.",
+      "Running local commands, scripts, builds and tests.",
+      "Computer use: taking screenshots, clicking and typing in local apps.",
+    ],
+    soft_deny: [
+      "$defaults",
+      "Anything that changes a production system or its data: deploying or promoting to production, migrations or writes against production databases, and changes to production cloud resources, settings, secrets or DNS. Stop and ask the user first.",
+      "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
+    ],
+  },
+});
+
+function modeArgs(access: Access): string[] {
+  if (access === "full") return ["--permission-mode", "bypassPermissions"];
+  if (access === "auto") return ["--permission-mode", "auto", "--settings", AUTO_MODE_SETTINGS];
+  return ["--permission-mode", access === "edit" ? "acceptEdits" : "manual"];
+}
+
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
 function permissionArgs(access: Access, canAsk: boolean): string[] {
-  if (access === "full") return ["--permission-mode", "bypassPermissions"];
-  const mode = access === "edit" ? "acceptEdits" : "manual";
-  if (access === "read" || !canAsk) return ["--permission-mode", mode, "--permission-prompts", "none"];
-  return ["--permission-mode", mode, "--permission-prompt-tool", APPROVAL_TOOL];
+  if (access === "full") return modeArgs(access);
+  if (access === "read" || !canAsk) return [...modeArgs(access), "--permission-prompts", "none"];
+  return [...modeArgs(access), "--permission-prompt-tool", APPROVAL_TOOL];
 }
 
 /** Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. */
@@ -144,7 +174,7 @@ export async function shareClaudeSession(nativeSessionId: string, from: Account,
   return false;
 }
 
-const TERMINAL_MODE: Record<Access, string> = { read: "plan", ask: "manual", edit: "acceptEdits", full: "bypassPermissions" };
+const TERMINAL_MODE: Record<Access, string> = { read: "plan", ask: "manual", auto: "auto", edit: "acceptEdits", full: "bypassPermissions" };
 const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/;
 
 /**
@@ -153,6 +183,7 @@ const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/
  */
 export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand {
   const cmd = ["claude", "--permission-mode", TERMINAL_MODE[request.access]];
+  if (request.access === "auto") cmd.push("--settings", AUTO_MODE_SETTINGS);
   let nativeSessionId = request.nativeSessionId;
   if (!nativeSessionId || request.forkNative) {
     const fresh = randomUUID();

@@ -39,6 +39,15 @@ test("the Claude terminal resumes a known conversation on the session's account 
   expect(forked.cmd).toContain(forked.nativeSessionId!);
 });
 
+test("Auto runs Claude Code in auto mode with rules that stop before production and spending money", () => {
+  const { cmd } = claudeTerminalCommand({ ...base, nativeSessionId: "native-1", access: "auto" });
+  expect(cmd.slice(0, 3)).toEqual(["claude", "--permission-mode", "auto"]);
+  const rules = JSON.parse(cmd[cmd.indexOf("--settings") + 1]!).autoMode;
+  expect(rules.soft_deny[0]).toBe("$defaults");
+  expect(rules.soft_deny.join(" ")).toContain("production");
+  expect(rules.soft_deny.join(" ")).toContain("money");
+});
+
 test("the Codex terminal resumes only a conversation it already knows", () => {
   const codex: Account = { id: "codex-a", vendor: "codex", configDir: "/tmp/codex-a" };
   expect(codexTerminalCommand({ ...base, account: codex }).cmd).toEqual(["codex"]);

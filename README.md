@@ -95,9 +95,15 @@ Each session has an access level, set from the menu under the message box:
 | Level | What the agent may do |
 |---|---|
 | Read only | Anything that would need a yes is refused. |
-| Ask before edits and commands | Asks before each one. The default. |
-| Edit freely, ask before commands | Edits files without asking; asks before commands. |
+| Ask first | Asks before each edit and command. |
+| Auto | Reads, writes, runs commands and uses computer use anywhere on the Mac without asking, but stops before anything that touches production or spends money. The default. |
+| Edit freely | Edits files without asking; asks before commands. |
 | Full access | Never asks. |
+
+Auto is Claude Code's auto mode (`--permission-mode auto`): a classifier judges each action against the rules
+in `AUTO_MODE_SETTINGS` in `src/server/drivers/claude.ts`, passed with `--settings`, on top of Claude Code's
+built-in rules. When it blocks something, the agent says what was blocked and waits for you to say go ahead.
+Codex has no such classifier, so Auto runs Codex in its write sandbox (`-s workspace-write`).
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session

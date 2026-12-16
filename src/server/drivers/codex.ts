@@ -4,10 +4,11 @@ import type { Access, AgentEvent, Driver, Effort, TerminalCommand, TerminalReque
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
 
-/** `codex exec` cannot ask the user mid-turn, so `ask` runs read-only. */
+/** `codex exec` cannot ask the user mid-turn, so `ask` runs read-only and `auto` stays in Codex's write sandbox. */
 const SANDBOX_ARGS: Record<Access, string[]> = {
   read: ["-s", "read-only"],
   ask: ["-s", "read-only"],
+  auto: ["-s", "workspace-write"],
   edit: ["-s", "workspace-write"],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };
@@ -91,6 +92,7 @@ function toolSummary(item: Record<string, any>): string {
 const TERMINAL_SANDBOX_ARGS: Record<Access, string[]> = {
   read: ["-s", "read-only"],
   ask: [],
+  auto: ["-s", "workspace-write", "-a", "on-request"],
   edit: ["-s", "workspace-write"],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };
