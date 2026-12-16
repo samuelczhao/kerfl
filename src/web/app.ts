@@ -1483,6 +1483,17 @@ async function endTerminal(): Promise<void> {
   }
 }
 
+const DRAFTS_KEY = "kerfl-drafts";
+const drafts = new Map<string, string>(Object.entries(JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? "{}") as Record<string, string>));
+
+/** Keeps what is typed in the message box per session, across switching sessions and reloading the page. */
+function saveDraft(): void {
+  if (!current) return;
+  if (promptEl.value) drafts.set(current.id, promptEl.value);
+  else drafts.delete(current.id);
+  localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
+}
+
 async function openSession(id: string): Promise<void> {
   source?.close();
   const data = await api<SessionDetail>(`/api/sessions/${id}`);
@@ -1490,6 +1501,8 @@ async function openSession(id: string): Promise<void> {
   terminalPane = null;
   terminalHost.replaceChildren();
   current = data.session;
+  promptEl.value = drafts.get(current.id) ?? "";
+  growPrompt();
   folder = data.folder;
   running = data.running;
   terminalOpen = data.terminal;
@@ -1723,6 +1736,7 @@ function renderCommandMenu(): void {
 /** Fills the command in; with `run`, also sends it when it needs nothing more after its name. */
 function pickCommand(command: MenuCommand, run: boolean): void {
   promptEl.value = `/${command.name} `;
+  saveDraft();
   hideCommandMenu();
   growPrompt();
   renderControls();
@@ -1763,6 +1777,7 @@ async function submitPrompt(): Promise<void> {
   const handled = runCommand(text);
   if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
   promptEl.value = "";
+  saveDraft();
   footNote.textContent = "";
   growPrompt();
   renderControls();
@@ -1772,6 +1787,7 @@ async function submitPrompt(): Promise<void> {
     await api(`/api/sessions/${current.id}/messages`, "POST", { text });
   } catch (error) {
     promptEl.value = text;
+    saveDraft();
     note(errorText(error));
   }
 }
@@ -1816,6 +1832,7 @@ function toggleDictation(): void {
       else interim += result[0]!.transcript;
     }
     promptEl.value = before + spoken + interim;
+    saveDraft();
     growPrompt();
     renderControls();
   };
@@ -1852,6 +1869,7 @@ $("composer").addEventListener("submit", (event) => {
 });
 
 promptEl.addEventListener("input", () => {
+  saveDraft();
   growPrompt();
   renderControls();
   updateCommandMenu();
