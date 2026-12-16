@@ -715,6 +715,30 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
   flush();
 }
 
+const sentText = new WeakMap<Element, string>();
+/** How far back Up has gone through the open session's sent messages; -1 while not recalling. */
+let recallAt = -1;
+
+/** Up in an empty box brings back the messages sent in this session, newest first; Down goes forward again. */
+function recallKey(event: KeyboardEvent): boolean {
+  if (event.shiftKey || event.altKey || event.metaKey || event.ctrlKey || event.isComposing) return false;
+  const up = event.key === "ArrowUp";
+  if (!up && event.key !== "ArrowDown") return false;
+  if (recallAt === -1 && (!up || promptEl.value !== "")) return false;
+  const caret = promptEl.selectionStart ?? 0;
+  if (up ? promptEl.value.slice(0, caret).includes("\n") : promptEl.value.slice(caret).includes("\n")) return false;
+  const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentText.get(node)).filter((text): text is string => Boolean(text)).reverse();
+  const next = recallAt + (up ? 1 : -1);
+  if (next >= sent.length) return up;
+  recallAt = next;
+  promptEl.value = next === -1 ? "" : sent[next]!;
+  const end = up ? 0 : promptEl.value.length;
+  promptEl.setSelectionRange(end, end);
+  growPrompt();
+  renderControls();
+  return true;
+}
+
 async function retryTurn(button: HTMLButtonElement): Promise<void> {
   if (!current) return;
   button.disabled = true;
@@ -747,6 +771,7 @@ function messageNode(message: Message): HTMLElement {
     retry.addEventListener("click", () => void retryTurn(retry));
     node.append(icon("alert"), el("span", "grow", message.text), retry);
   } else if (message.role === "user") {
+    sentText.set(node, message.text);
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
@@ -1863,6 +1888,7 @@ function saveDraft(): void {
 
 async function openSession(id: string): Promise<void> {
   source?.close();
+  recallAt = -1;
   const data = await api<SessionDetail>(`/api/sessions/${id}`);
   terminalPane?.dispose();
   terminalPane = null;
@@ -2329,6 +2355,7 @@ async function submitPrompt(): Promise<void> {
   if (!current || (!text && files.length === 0)) return;
   const handled = files.length === 0 && runCommand(text);
   if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
+  recallAt = -1;
   promptEl.value = "";
   saveDraft();
   footNote.textContent = "";
@@ -2457,6 +2484,7 @@ $("composer").addEventListener("submit", (event) => {
 });
 
 promptEl.addEventListener("input", () => {
+  recallAt = -1;
   saveDraft();
   growPrompt();
   renderControls();
@@ -2467,7 +2495,7 @@ promptEl.addEventListener("click", updateCommandMenu);
 promptEl.addEventListener("blur", hideCommandMenu);
 
 promptEl.addEventListener("keydown", (event) => {
-  if (commandMenuKey(event)) {
+  if (commandMenuKey(event) || recallKey(event)) {
     event.preventDefault();
   } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
