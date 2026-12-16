@@ -1672,3 +1672,24 @@ dialog select {
 .diff .del {
   color: var(--red);
 }
+
+.accounts-popover {
+  position: absolute;
+  bottom: 58px;
+  left: 10px;
+  z-index: 20;
+  width: min(360px, calc(100% - 20px));
+  max-height: min(560px, calc(100% - 80px));
+  overflow-y: auto;
+  padding: 14px 16px 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+
+.accounts-popover .panel-section {
+  margin-bottom: 0;
+  border-bottom: 0;
+}

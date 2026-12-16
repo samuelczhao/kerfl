@@ -77,6 +77,7 @@ const appEl = $("app");
 const sessionList = $("session-list");
 const searchInput = $<HTMLInputElement>("search");
 const accountChip = $("account-chip");
+const accountsPopover = $("accounts-popover");
 const transcript = $("transcript");
 const scroller = $("scroll");
 const banner = $("banner");
@@ -1164,8 +1165,19 @@ function overviewSections(): HTMLElement[] {
       );
     }
   }
-  sections.push(panelSection(accountsHeading(), ...app.accounts.map(accountCard)));
   return sections;
+}
+
+/** Fills the accounts pop-up above the account chip, when it is open. */
+function renderAccounts(): void {
+  if (accountsPopover.hidden) return;
+  accountsPopover.replaceChildren(panelSection(accountsHeading(), ...app.accounts.map(accountCard)));
+}
+
+function toggleAccounts(show = accountsPopover.hidden): void {
+  accountsPopover.hidden = !show;
+  accountChip.setAttribute("aria-expanded", String(show));
+  renderAccounts();
 }
 
 function renderPanel(): void {
@@ -1177,6 +1189,7 @@ function renderPanel(): void {
   if (tab) children.push(tab.body);
   else children.push(...overviewSections());
   panel.replaceChildren(...children);
+  renderAccounts();
 }
 
 /* Live events */
@@ -1703,10 +1716,15 @@ window.addEventListener("resize", () => {
 $("hide-sidebar").addEventListener("click", () => setPane("no-sidebar", true));
 $("show-sidebar").addEventListener("click", () => setPane("no-sidebar", false));
 $("toggle-panel").addEventListener("click", () => togglePanel());
-accountChip.addEventListener("click", () => togglePanel(true));
+accountChip.addEventListener("click", () => toggleAccounts());
+document.addEventListener("click", (event) => {
+  const target = event.target as Node;
+  if (!accountsPopover.hidden && !accountsPopover.contains(target) && !accountChip.contains(target)) toggleAccounts(false);
+});
 narrowWindow.addEventListener("change", () => appEl.classList.remove("panel-over"));
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && appEl.classList.contains("panel-over")) appEl.classList.remove("panel-over");
+  if (event.key === "Escape" && !accountsPopover.hidden) toggleAccounts(false);
+  else if (event.key === "Escape" && appEl.classList.contains("panel-over")) appEl.classList.remove("panel-over");
 });
 setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
 setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");
