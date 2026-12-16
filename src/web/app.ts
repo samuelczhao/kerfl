@@ -746,11 +746,21 @@ function messageNode(message: Message): HTMLElement {
     retry.append(icon("retry"), el("span", undefined, "Retry"));
     retry.addEventListener("click", () => void retryTurn(retry));
     node.append(icon("alert"), el("span", "grow", message.text), retry);
+  } else if (message.role === "user") {
+    const bubble = el("div", "bubble", message.text);
+    if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
+    node.append(bubble);
   } else node.textContent = message.text;
-  if (message.attachments?.length) node.prepend(attachmentStrip(message.attachments));
+  if (message.attachments?.length && message.role !== "user") node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
   const at = new Date(message.createdAt);
-  if (message.role === "assistant" || message.role === "note") {
+  if (message.role === "user") {
+    const bar = el("div", "msg-actions");
+    const time = el("span", "msg-time", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+    time.title = at.toLocaleString();
+    bar.append(time, copyButton(() => message.text, "Copy message", "icon-button small"));
+    node.append(bar);
+  } else if (message.role === "assistant" || message.role === "note") {
     const bar = el("div", "msg-actions");
     const time = el("span", "msg-time", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
     time.title = at.toLocaleString();
