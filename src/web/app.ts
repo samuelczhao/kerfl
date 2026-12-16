@@ -225,7 +225,7 @@ function usageText(status: AccountStatus): string {
   if (status.availability === "logged_out") return "not logged in";
   if (status.availability === "limited") return status.limitedUntil ? `out until ${when(status.limitedUntil)}` : "out of usage";
   if (status.usage?.utilization != null) return `${Math.round(status.usage.utilization * 100)}% of ${windowName(status.usage.window)} limit`;
-  return "ready";
+  return status.vendor === "claude" ? "usage not checked yet" : "ready";
 }
 
 /* Sidebar */
