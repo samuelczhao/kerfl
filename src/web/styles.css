@@ -1781,3 +1781,14 @@ dialog select {
   flex: 1;
   overflow-wrap: anywhere;
 }
+
+.chip-bars {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.chip-bars .meter {
+  width: 18px;
+  margin-top: 0;
+}

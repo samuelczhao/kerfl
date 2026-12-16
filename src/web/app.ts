@@ -44,6 +44,7 @@ const ICONS: Record<string, string> = {
   folder: '<path d="M3 6.5A1.5 1.5 0 014.5 5H8l2 2h5.5A1.5 1.5 0 0117 8.5v6a1.5 1.5 0 01-1.5 1.5h-11A1.5 1.5 0 013 14.5z"/>',
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="7" r="2"/><path d="M6 7v6M14 9c0 3-8 1-8 4"/>',
   computer: '<rect x="3" y="4" width="14" height="9" rx="1.5"/><path d="M2 16h16"/>',
+  people: '<circle cx="8" cy="7.5" r="2.75"/><path d="M3 16c.6-2.6 2.6-4 5-4s4.4 1.4 5 4"/><path d="M13 5.2a2.5 2.5 0 0 1 0 4.6M14.5 12.3c1.3.6 2.2 1.9 2.5 3.7"/>',
   clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4l3 2"/>',
   close: '<path d="M5 5l10 10M15 5L5 15"/>',
   copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
@@ -291,15 +292,20 @@ function renderSessions(): void {
   sessionList.replaceChildren(...roots.flatMap((root) => sessionRows(root, 0)));
 }
 
+/** Every account at a glance: one usage bar each. Which account the open session uses is picked under the message box. */
 function renderAccountChip(): void {
-  const status = account(current?.accountId) ?? app.accounts[0];
-  if (!status) {
-    accountChip.replaceChildren();
-    return;
+  const shown = app.accounts.filter((status) => app.vendors.includes(status.vendor));
+  const bars = el("span", "chip-bars");
+  for (const status of shown) {
+    const used = status.availability === "limited" ? 1 : (status.usage?.utilization ?? null);
+    const bar = el("span", "meter");
+    const fill = el("span", used == null ? "" : used >= 1 ? "full" : used >= USAGE_WARNING ? "high" : "");
+    fill.style.width = `${used == null ? 0 : Math.max(4, Math.min(100, Math.round(used * 100)))}%`;
+    bar.append(fill);
+    bars.append(bar);
   }
-  const who = el("span", "who", status.label);
-  if (status.plan) who.append(el("span", "plan", ` · ${capital(status.plan)}`));
-  accountChip.replaceChildren(el("span", "avatar", status.label[0] ?? "?"), who);
+  accountChip.title = ["Show accounts", ...shown.map((status) => `${status.label}: ${usageText(status)}`)].join("\n");
+  accountChip.replaceChildren(icon("people"), el("span", "who", "Accounts"), bars);
 }
 
 /* Top bar and controls */

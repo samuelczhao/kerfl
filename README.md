@@ -43,8 +43,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 
 ## Usage
 
-Click your account at the bottom of the sidebar to see every account's latest usage reading: how much of the
-plan limit is used, when it resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
+**Accounts** at the bottom of the sidebar shows one usage bar per account; click it to see every account's latest
+reading: how much of the plan limit is used, when it resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
 first re-reads which email each account folder is logged into, so a new `/login` shows up, then takes a fresh
 reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
 KerfL never does it on its own. Claude Code reports the limit that is closest to running out
