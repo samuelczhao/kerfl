@@ -730,6 +730,17 @@ del {
   overflow-wrap: anywhere;
 }
 
+.msg.user > .bubble.folded {
+  max-height: 240px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+
+.fold-toggle {
+  margin-top: 4px;
+  font-size: 12px;
+}
+
 .msg.user > .msg-actions {
   margin-bottom: -18px;
 }

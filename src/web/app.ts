@@ -716,6 +716,8 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
 }
 
 const sentText = new WeakMap<Element, string>();
+const LONG_MESSAGE_LINES = 12;
+const LONG_MESSAGE_CHARS = 1200;
 /** How far back Up has gone through the open session's sent messages; -1 while not recalling. */
 let recallAt = -1;
 
@@ -775,6 +777,16 @@ function messageNode(message: Message): HTMLElement {
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
+    if (message.text.split("\n").length > LONG_MESSAGE_LINES || message.text.length > LONG_MESSAGE_CHARS) {
+      bubble.classList.add("folded");
+      const more = el("button", "link fold-toggle", "Show more");
+      more.type = "button";
+      more.addEventListener("click", () => {
+        const folded = bubble.classList.toggle("folded");
+        more.textContent = folded ? "Show more" : "Show less";
+      });
+      node.append(more);
+    }
   } else node.textContent = message.text;
   if (message.attachments?.length && message.role !== "user") node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
@@ -2853,6 +2865,11 @@ function showFindMatch(): void {
   highlights.set("find-current", new HighlightClass(match));
   for (let node = match.startContainer.parentElement; node && node !== transcript; node = node.parentElement) {
     if (node instanceof HTMLDetailsElement) node.open = true;
+    if (node.classList.contains("folded")) {
+      node.classList.remove("folded");
+      const toggle = node.parentElement?.querySelector(".fold-toggle");
+      if (toggle) toggle.textContent = "Show less";
+    }
   }
   match.startContainer.parentElement?.scrollIntoView({ block: "center" });
 }
