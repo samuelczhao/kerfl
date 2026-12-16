@@ -4,6 +4,7 @@ import { join } from "node:path";
 import index from "../web/index.html";
 import { KeepAwake } from "./awake.ts";
 import { loadConfig, kerflHome } from "./config.ts";
+import { startingModel } from "./defaults.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
@@ -256,14 +257,15 @@ const server = Bun.serve({
         const vendor = input.vendor ? asVendor(input.vendor) : config.accounts[0]!.vendor;
         const account = config.accounts.find((candidate) => (input.accountId ? candidate.id === input.accountId : candidate.vendor === vendor));
         if (!account || account.vendor !== vendor) throw new HttpError(400, `No ${vendor} account configured.`);
+        const starting = startingModel(vendor, false);
         return json(
           store.createSession({
             title: "New session",
             cwd,
             vendor,
             accountId: account.id,
-            model: typeof input.model === "string" && input.model ? input.model : null,
-            effort: input.effort === undefined ? null : asEffort(input.effort),
+            model: typeof input.model === "string" && input.model ? input.model : (starting?.model ?? null),
+            effort: input.effort === undefined ? (starting?.effort ?? null) : asEffort(input.effort),
             access: input.access ? asAccess(input.access) : "ask",
           }),
           201,

@@ -146,6 +146,28 @@ test("a sub-session starts on its parent's account and its report comes back as 
   expect(ctx.engine.family(ctx.session.id).map((member) => [member.relation, member.activity])).toEqual([["child", "idle"]]);
 });
 
+test("a sub-session starts on Opus at extra high, whatever its parent runs on", async () => {
+  const ctx = setup(() => reply("ok", "native"));
+  ctx.store.updateSession(ctx.session.id, { model: "sonnet", effort: "low" });
+
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Side task", prompt: "do the side task" });
+  await settle(ctx);
+
+  expect([child.model, child.effort]).toEqual(["opus", "xhigh"]);
+  const childCall = ctx.claudeCalls.find((call) => call.prompt.includes("do the side task"));
+  expect([childCall?.model, childCall?.effort]).toEqual(["opus", "xhigh"]);
+});
+
+test("a session that moves back to Claude from another vendor starts on Claude's starting model", async () => {
+  const ctx = setup(() => reply("claude reply", "claude-native"));
+
+  await ctx.engine.switchTo(ctx.session.id, "codex");
+  expect(ctx.store.requireSession(ctx.session.id).model).toBeNull();
+  await ctx.engine.switchTo(ctx.session.id, "claude", "claude-a");
+
+  expect(ctx.store.requireSession(ctx.session.id).model).toBe("fable");
+});
+
 test("once one session finds an account out of usage, the rest of the family skips that account", async () => {
   const ctx = setup((request) => (request.account.id === "claude-a" ? limit : reply("ok on b", "claude-native")));
 

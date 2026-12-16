@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { Config } from "./config.ts";
+import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
@@ -341,7 +342,8 @@ export class Engine {
       if (member.id === sessionId && busy.length > 0) {
         note += ` Still working on ${this.label(session.accountId)}: ${busy.map((item) => `"${item.title}"`).join(", ")}.`;
       }
-      const updated = this.store.updateSession(member.id, { vendor, accountId: target.id, model: vendor === member.vendor ? member.model : null });
+      const model = vendor === member.vendor ? member.model : (startingModel(vendor, member.parentId !== null)?.model ?? null);
+      const updated = this.store.updateSession(member.id, { vendor, accountId: target.id, model });
       this.system(member.id, note);
       this.emit(member.id, { kind: "state", running: false, session: updated });
       if (member.id !== sessionId) moved.push(updated);
@@ -543,13 +545,14 @@ export class Engine {
       cwd = path;
     }
 
+    const starting = startingModel(parent.vendor, true) ?? { model: parent.model, effort: parent.effort };
     const child = this.store.createSession({
       title: truncate(request.title, 60),
       cwd,
       vendor: parent.vendor,
       accountId: parent.accountId,
-      model: parent.model,
-      effort: parent.effort,
+      model: starting.model,
+      effort: starting.effort,
       access: parent.access,
       parentId,
       branch,

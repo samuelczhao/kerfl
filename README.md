@@ -13,6 +13,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
   the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex.
+  A new Claude session starts on Fable at extra high, and a sub-session on Opus at extra high; both names
+  follow that family's newest model. Codex sessions keep Codex's own defaults.
 - **Stop**: the button in the message box, Esc, or `/stop`.
 - **Side question**: `/btw your question`, also while a turn is running. The answer shows in a card and is not
   added to the session. Claude answers from a fork of its own conversation, in plan mode.
