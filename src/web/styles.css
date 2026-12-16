@@ -1528,3 +1528,147 @@ dialog select {
 .keys dd {
   margin: 0;
 }
+
+/* Side panel tabs */
+
+.panel-tabs {
+  display: flex;
+  gap: 4px;
+  margin: -6px -8px 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.panel-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+
+.panel-tab:hover {
+  background: var(--hover);
+}
+
+.panel-tab.active {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.panel-tab .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-tab .close {
+  color: var(--faint);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.panel-tab .close:hover {
+  color: var(--text);
+}
+
+.panel-section.env {
+  padding-bottom: 10px;
+}
+
+.env-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.env-line .where {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+}
+
+.env-line .where svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+.env-line .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-line .where .path + svg {
+  margin-left: 6px;
+}
+
+.env-line .changes {
+  display: inline-flex;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.env-line .changes:hover {
+  background: var(--hover);
+}
+
+.panel-doc h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.panel-doc .untracked {
+  margin: 0 0 14px;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.panel-doc .diff {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.diff .file {
+  display: inline-block;
+  margin-top: 10px;
+  font-weight: 600;
+}
+
+.diff .meta,
+.diff .hunk {
+  color: var(--muted);
+}
+
+.diff .add {
+  color: var(--green);
+}
+
+.diff .del {
+  color: var(--red);
+}

@@ -52,3 +52,26 @@ export async function folderStatus(cwd: string): Promise<FolderStatus | null> {
     linesRemoved: rows.reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
   };
 }
+
+const DIFF_CHARS = 400_000;
+
+export interface FolderDiff {
+  diff: string;
+  untracked: string[];
+  truncated: boolean;
+}
+
+/** The uncommitted changes of a working folder against its last commit, or null when it is not a git repository with a commit. */
+export async function folderDiff(cwd: string): Promise<FolderDiff | null> {
+  const head = await git(cwd, ["rev-parse", "--verify", "HEAD"]);
+  if (!head.ok) return null;
+  const [diff, untracked] = await Promise.all([
+    git(cwd, ["diff", "--no-color", "--no-ext-diff", "HEAD"]),
+    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+  ]);
+  return {
+    diff: diff.out.slice(0, DIFF_CHARS),
+    untracked: untracked.out ? untracked.out.split("\n") : [],
+    truncated: diff.out.length > DIFF_CHARS,
+  };
+}

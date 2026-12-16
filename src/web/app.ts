@@ -1,5 +1,5 @@
 import type { AccountStatus, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
-import type { FolderStatus } from "../server/git.ts";
+import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Message, Session, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -1001,35 +1001,152 @@ function todoSection(): HTMLElement | null {
   return panelSection(heading, list);
 }
 
-function renderPanel(): void {
-  const sections: HTMLElement[] = [attentionSection()];
-  const steps = todoSection();
-  if (steps) sections.push(steps);
+interface PanelTab {
+  id: string;
+  title: string;
+  body: HTMLElement;
+}
+
+const panelTabs = new Map<string, PanelTab[]>();
+const activePanelTab = new Map<string, string>();
+
+function tabsFor(sessionId: string): PanelTab[] {
+  let tabs = panelTabs.get(sessionId);
+  if (!tabs) panelTabs.set(sessionId, (tabs = []));
+  return tabs;
+}
+
+/** Opens a tab in the side panel for the open session, replacing a tab with the same id, and shows the panel. */
+function openPanelTab(tab: PanelTab): void {
+  if (!current) return;
+  const tabs = tabsFor(current.id);
+  const index = tabs.findIndex((candidate) => candidate.id === tab.id);
+  if (index >= 0) tabs[index] = tab;
+  else tabs.push(tab);
+  activePanelTab.set(current.id, tab.id);
+  togglePanel(true);
+  renderPanel();
+}
+
+function closePanelTab(id: string): void {
+  if (!current) return;
+  panelTabs.set(current.id, tabsFor(current.id).filter((tab) => tab.id !== id));
+  if (activePanelTab.get(current.id) === id) activePanelTab.delete(current.id);
+  renderPanel();
+}
+
+function panelTabBar(tabs: PanelTab[], active: string): HTMLElement {
+  const bar = el("div", "panel-tabs");
+  const choose = (id: string) => {
+    if (!current) return;
+    activePanelTab.set(current.id, id);
+    renderPanel();
+  };
+  const overview = el("button", `panel-tab${active === "overview" ? " active" : ""}`, "Overview");
+  overview.type = "button";
+  overview.addEventListener("click", () => choose("overview"));
+  bar.append(overview);
+  for (const tab of tabs) {
+    const button = el("button", `panel-tab${active === tab.id ? " active" : ""}`);
+    button.type = "button";
+    button.title = tab.title;
+    const close = el("span", "close", "×");
+    close.title = "Close";
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closePanelTab(tab.id);
+    });
+    button.append(el("span", "label", tab.title), close);
+    button.addEventListener("click", () => choose(tab.id));
+    bar.append(button);
+  }
+  return bar;
+}
+
+function environmentLine(session: Session): HTMLElement {
+  const line = el("div", "env-line");
+  const where = el("span", "where");
+  const branch = folder?.branch ?? session.branch;
+  where.append(icon("folder"), el("span", "path", shortPath(session.cwd)));
+  if (branch) where.append(icon("branch"), el("span", "path", branch));
+  where.title = [session.cwd, branch].filter(Boolean).join(" · ");
+  line.append(where);
+  if (folder && folder.filesChanged > 0) {
+    const changes = el("button", "changes");
+    changes.type = "button";
+    changes.title = "Show the uncommitted changes";
+    changes.append(
+      el("span", undefined, `${folder.filesChanged} file${folder.filesChanged === 1 ? "" : "s"}`),
+      el("span", "added", `+${folder.linesAdded}`),
+      el("span", "removed", `−${folder.linesRemoved}`),
+    );
+    changes.addEventListener("click", () => void showChanges());
+    line.append(changes);
+  } else {
+    line.append(el("span", "clean", folder ? "No changes" : "Not a git repo"));
+  }
+  return line;
+}
+
+const DIFF_LINE_CLASSES: [string, string][] = [
+  ["diff --git", "file"],
+  ["+++", "meta"],
+  ["---", "meta"],
+  ["index ", "meta"],
+  ["@@", "hunk"],
+  ["+", "add"],
+  ["-", "del"],
+];
+
+async function showChanges(): Promise<void> {
+  if (!current) return;
+  const sessionId = current.id;
+  const body = el("div", "panel-doc", "Loading…");
+  openPanelTab({ id: "changes", title: "Changes", body });
+  try {
+    const data = await api<FolderDiff>(`/api/sessions/${sessionId}/diff`);
+    const nodes: HTMLElement[] = [];
+    if (data.untracked.length > 0) {
+      const list = el("ul", "untracked");
+      for (const file of data.untracked) list.append(el("li", undefined, file));
+      nodes.push(el("h3", undefined, "New files"), list);
+    }
+    if (data.diff) {
+      const pre = el("pre", "diff");
+      for (const text of data.diff.split("\n")) {
+        const kind = DIFF_LINE_CLASSES.find(([prefix]) => text.startsWith(prefix))?.[1];
+        pre.append(el("span", kind, `${text}\n`));
+      }
+      nodes.push(el("h3", undefined, "Changed files"), pre);
+    }
+    if (data.truncated) nodes.push(el("p", "panel-empty", "The diff is too long to show in full."));
+    body.replaceChildren(...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "No uncommitted changes.")]));
+  } catch (error) {
+    body.textContent = errorText(error);
+  }
+}
+
+function overviewSections(): HTMLElement[] {
+  const sections: HTMLElement[] = [];
   if (current) {
     const session = current;
-    const rows = [panelRow("computer", "This computer"), panelRow("folder", shortPath(session.cwd))];
-    const branch = folder?.branch ?? session.branch;
-    if (branch) rows.push(panelRow("branch", branch));
+    const top = el("section", "panel-section env");
+    top.append(environmentLine(session));
     const parent = app.sessions.find((candidate) => candidate.id === session.parentId);
     if (parent) {
       const link = el("button", "panel-row");
       link.type = "button";
       link.append(icon("task"), el("span", "grow", `Sub-session of ${parent.title}`));
       link.addEventListener("click", () => void openSession(parent.id));
-      rows.push(link);
+      top.append(link);
     }
-    sections.push(panelSection("Environment", ...rows));
-
-    if (!folder) {
-      sections.push(panelSection("Changes", panelRow("diff", "Not a git repository")));
-    } else if (folder.filesChanged === 0) {
-      sections.push(panelSection("Changes", panelRow("diff", "No uncommitted changes")));
-    } else {
-      const tail = el("span");
-      tail.append(el("span", "added", `+${folder.linesAdded}`), " ", el("span", "removed", `−${folder.linesRemoved}`));
-      sections.push(panelSection("Changes", panelRow("diff", `${folder.filesChanged} file${folder.filesChanged === 1 ? "" : "s"}`, tail)));
-    }
-
+    sections.push(top);
+  }
+  sections.push(attentionSection());
+  const steps = todoSection();
+  if (steps) sections.push(steps);
+  if (current) {
+    const session = current;
     const children = app.sessions.filter((candidate) => candidate.parentId === session.id);
     if (children.length > 0) {
       sections.push(
@@ -1048,7 +1165,18 @@ function renderPanel(): void {
     }
   }
   sections.push(panelSection(accountsHeading(), ...app.accounts.map(accountCard)));
-  panel.replaceChildren(...sections);
+  return sections;
+}
+
+function renderPanel(): void {
+  const tabs = current ? tabsFor(current.id) : [];
+  const wanted = current ? activePanelTab.get(current.id) : undefined;
+  const tab = tabs.find((candidate) => candidate.id === wanted);
+  const children: HTMLElement[] = [];
+  if (tabs.length > 0) children.push(panelTabBar(tabs, tab?.id ?? "overview"));
+  if (tab) children.push(tab.body);
+  else children.push(...overviewSections());
+  panel.replaceChildren(...children);
 }
 
 /* Live events */

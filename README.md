@@ -29,6 +29,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
   waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
+- The top line shows the session's folder and branch, and how many files have uncommitted changes. Click the
+  changes to read the diff in a tab of the panel.
 - **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
   Claude Code has no to-do tool in the print mode KerfL runs it in.
 

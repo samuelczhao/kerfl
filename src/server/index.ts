@@ -8,7 +8,7 @@ import { startingModel } from "./defaults.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder, folderStatus } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { Store } from "./store.ts";
@@ -364,6 +364,16 @@ const server = Bun.serve({
       POST: handle((request) => {
         guardWrite(request);
         return json(engine.fork(request.params.id), 201);
+      }),
+    },
+
+    "/api/sessions/:id/diff": {
+      GET: handle(async (request) => {
+        const session = store.getSession(request.params.id);
+        if (!session) throw new HttpError(404, "No such session.");
+        const diff = await folderDiff(session.cwd);
+        if (!diff) throw new HttpError(404, "This folder is not a git repository with a commit.");
+        return json(diff);
       }),
     },
 
