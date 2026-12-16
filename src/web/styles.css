@@ -1706,3 +1706,55 @@ dialog select {
   font: inherit;
   font-size: 14px;
 }
+
+.tool summary .open-file {
+  margin-left: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.tool summary .open-file:hover {
+  background: var(--hover);
+}
+
+.file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.file-head .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-head .link {
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
+}
+
+.file-body iframe {
+  width: 100%;
+  height: calc(100vh - 120px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.file-body img {
+  max-width: 100%;
+  border-radius: 8px;
+}

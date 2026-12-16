@@ -31,6 +31,9 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
 - The top line shows the session's folder and branch, and how many files have uncommitted changes. Click the
   changes to read the diff in a tab of the panel.
+- **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
+  step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
+  reach KerfL. The panel shows only files inside the session's folder or written by its agent.
 - **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
   Claude Code has no to-do tool in the print mode KerfL runs it in.
 

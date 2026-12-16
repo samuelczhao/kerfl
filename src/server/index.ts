@@ -11,6 +11,7 @@ import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from 
 import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
+import { previewFile, previewHeaders } from "./preview.ts";
 import { Store } from "./store.ts";
 import { clampSize, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, EFFORTS, VENDORS, type Access, type Effort, type Vendor } from "./types.ts";
@@ -374,6 +375,19 @@ const server = Bun.serve({
         const diff = await folderDiff(session.cwd);
         if (!diff) throw new HttpError(404, "This folder is not a git repository with a commit.");
         return json(diff);
+      }),
+    },
+
+    "/api/sessions/:id/files/*": {
+      GET: handle((request) => {
+        const session = store.getSession(request.params.id);
+        if (!session) throw new HttpError(404, "No such session.");
+        const prefix = `/api/sessions/${request.params.id}/files`;
+        const path = decodeURIComponent(new URL(request.url).pathname.slice(prefix.length));
+        const summaries = store.listToolCalls(session.id).map((call) => call.summary);
+        const file = previewFile(path, session.cwd, summaries);
+        if (!file) throw new HttpError(404, "KerfL shows only web pages, Markdown, images and PDFs in this session's folder or made by its agent.");
+        return new Response(Bun.file(file.path), { headers: previewHeaders(file.contentType) });
       }),
     },
 

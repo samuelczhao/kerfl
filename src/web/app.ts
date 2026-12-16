@@ -48,6 +48,7 @@ const ICONS: Record<string, string> = {
   close: '<path d="M5 5l10 10M15 5L5 15"/>',
   copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
+  file: '<path d="M5 3h6l4 4v10H5z"/><path d="M11 3v4h4"/>',
   task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   terminal: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   pull: '<circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="15" r="1.8"/><path d="M6 6.8v6.4M14 13.2V8.5a2 2 0 00-2-2H9.5M11 5l-1.5 1.5L11 8"/>',
@@ -121,6 +122,7 @@ let liveText: HTMLElement | null = null;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
 let todos: TodoItem[] = [];
+let madeFiles: string[] = [];
 let workingSince = 0;
 let workingTimer: ReturnType<typeof setInterval> | undefined;
 const workingEl = el("div", "working");
@@ -648,8 +650,96 @@ function toolNode(name: string, summary: string): HTMLDetailsElement {
   node.dataset.tool = name;
   const head = el("summary");
   head.append(el("b", undefined, name), ` ${summary}`);
+  for (const path of previewablePaths(name, summary)) {
+    const open = el("button", "open-file", "Open");
+    open.type = "button";
+    open.title = `Show ${path} in the side panel`;
+    open.addEventListener("click", (event) => {
+      event.preventDefault();
+      openFile(path);
+    });
+    head.append(open);
+  }
   node.append(head, el("pre"));
   return node;
+}
+
+const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const PREVIEWABLE = /(?:^|[\s,])([^\s,]+\.(?:html?|md|markdown|png|jpe?g|gif|webp|svg|pdf))(?=$|[\s,])/gi;
+
+/** The previewable files a file-writing tool call names, as absolute paths. */
+function previewablePaths(name: string, summary: string): string[] {
+  if (!FILE_TOOLS.has(name)) return [];
+  const paths = [...summary.matchAll(PREVIEWABLE)].map((match) => match[1]!);
+  return paths.map((path) => (path.startsWith("/") ? path : `${current?.cwd ?? ""}/${path.replace(/^\.\//, "")}`));
+}
+
+function noteMadeFiles(name: string, summary: string): void {
+  for (const path of previewablePaths(name, summary)) {
+    madeFiles = [path, ...madeFiles.filter((known) => known !== path)];
+  }
+}
+
+function fileUrl(sessionId: string, path: string): string {
+  return `/api/sessions/${sessionId}/files${path.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** Shows a web page, Markdown file, image or PDF from the session in a tab of the side panel. */
+function openFile(path: string): void {
+  if (!current) return;
+  const sessionId = current.id;
+  const name = path.split("/").at(-1) ?? path;
+  const body = el("div", "panel-doc file-view");
+  const head = el("div", "file-head");
+  const reload = el("button", "link", "Reload");
+  reload.type = "button";
+  const where = el("span", "path", shortPath(path));
+  where.title = path;
+  head.append(where, reload);
+  const view = el("div", "file-body");
+  body.append(head, view);
+  const show = () => {
+    const url = `${fileUrl(sessionId, path)}?t=${Date.now()}`;
+    const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
+    if (extension === "md" || extension === "markdown") {
+      view.textContent = "Loading…";
+      void fetch(url)
+        .then(async (response) => {
+          if (!response.ok) throw new Error((await response.json()).error ?? "Could not open the file.");
+          view.replaceChildren(renderRichText(await response.text()));
+        })
+        .catch((error) => (view.textContent = errorText(error)));
+    } else if (["png", "jpg", "jpeg", "gif", "webp", "svg"].includes(extension)) {
+      const image = el("img");
+      image.src = url;
+      image.alt = name;
+      view.replaceChildren(image);
+    } else {
+      const frame = el("iframe");
+      if (extension !== "pdf") frame.setAttribute("sandbox", "allow-scripts");
+      frame.src = url;
+      frame.title = name;
+      view.replaceChildren(frame);
+    }
+  };
+  reload.addEventListener("click", show);
+  show();
+  openPanelTab({ id: `file:${path}`, title: name, body });
+}
+
+function filesSection(): HTMLElement | null {
+  if (madeFiles.length === 0) return null;
+  return panelSection(
+    "Files",
+    ...madeFiles.slice(0, 8).map((path) => {
+      const row = el("button", "panel-row");
+      row.type = "button";
+      row.title = path;
+      row.append(icon("file"), el("span", "grow", path.split("/").at(-1) ?? path));
+      row.addEventListener("click", () => openFile(path));
+      return row;
+    }),
+  );
 }
 
 /** A subagent's card: its steps and words go inside, its final report at the bottom. */
@@ -1146,6 +1236,8 @@ function overviewSections(): HTMLElement[] {
   sections.push(attentionSection());
   const steps = todoSection();
   if (steps) sections.push(steps);
+  const files = filesSection();
+  if (files) sections.push(files);
   if (current) {
     const session = current;
     const children = app.sessions.filter((candidate) => candidate.parentId === session.id);
@@ -1184,11 +1276,13 @@ function renderPanel(): void {
   const tabs = current ? tabsFor(current.id) : [];
   const wanted = current ? activePanelTab.get(current.id) : undefined;
   const tab = tabs.find((candidate) => candidate.id === wanted);
-  const children: HTMLElement[] = [];
-  if (tabs.length > 0) children.push(panelTabBar(tabs, tab?.id ?? "overview"));
-  if (tab) children.push(tab.body);
-  else children.push(...overviewSections());
-  panel.replaceChildren(...children);
+  const bar = tabs.length > 0 ? panelTabBar(tabs, tab?.id ?? "overview") : null;
+  if (tab && tab.body.parentElement === panel) {
+    for (const child of [...panel.children]) if (child !== tab.body) child.remove();
+    if (bar) panel.insertBefore(bar, tab.body);
+  } else {
+    panel.replaceChildren(...(bar ? [bar] : []), ...(tab ? [tab.body] : overviewSections()));
+  }
   renderAccounts();
 }
 
@@ -1209,6 +1303,9 @@ function onAgentEvent(event: AgentEvent): void {
   } else if (event.type === "tool") {
     if (!event.parent) liveText = null;
     const row = toolNode(event.name, event.summary);
+    const before = madeFiles.length;
+    noteMadeFiles(event.name, event.summary);
+    if (madeFiles.length !== before) renderPanel();
     toolRows.set(event.id, row);
     appendTool(containerFor(event.parent), row);
   } else if (event.type === "tool_result") {
@@ -1368,6 +1465,8 @@ async function openSession(id: string): Promise<void> {
   approvals = data.approvals;
   queued = data.queued ?? [];
   todos = data.todos ?? [];
+  madeFiles = [];
+  for (const call of data.toolCalls) noteMadeFiles(call.name, call.summary);
   markSeen(id);
   void finishRename(false);
   const staging = el("div");
