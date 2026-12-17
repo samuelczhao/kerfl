@@ -36,6 +36,7 @@ export class Store {
     if (!columns.includes("todos")) this.db.exec("ALTER TABLE sessions ADD COLUMN todos TEXT");
     if (!columns.includes("context_used")) this.db.exec("ALTER TABLE sessions ADD COLUMN context_used INTEGER");
     if (!columns.includes("context_window")) this.db.exec("ALTER TABLE sessions ADD COLUMN context_window INTEGER");
+    if (!columns.includes("suggestion")) this.db.exec("ALTER TABLE sessions ADD COLUMN suggestion TEXT");
     if (!columns.includes("imported_from")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_from TEXT");
     if (!columns.includes("imported_until")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_until INTEGER");
     if (!columns.includes("archived_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
@@ -73,6 +74,7 @@ export class Store {
       archivedAt: null,
       contextUsed: null,
       contextWindow: null,
+      suggestion: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -139,6 +141,10 @@ export class Store {
 
   setContext(id: string, used: number, window: number | null): void {
     this.db.query("UPDATE sessions SET context_used = ?, context_window = ? WHERE id = ?").run(used, window, id);
+  }
+
+  setSuggestion(id: string, text: string | null): void {
+    this.db.query("UPDATE sessions SET suggestion = ? WHERE id = ?").run(text, id);
   }
 
   setTodos(id: string, items: TodoItem[]): void {
@@ -336,6 +342,7 @@ function toSession(row: Record<string, any>): Session {
     archivedAt: row.archived_at ?? null,
     contextUsed: row.context_used ?? null,
     contextWindow: row.context_window ?? null,
+    suggestion: row.suggestion ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

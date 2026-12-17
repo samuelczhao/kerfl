@@ -600,3 +600,41 @@ test("a failed turn leaves an error note, and retry runs the same message again 
   expect(after.map((message) => message.role)).toEqual(["user", "system", "assistant"]);
   expect(ctx.claudeCalls.map((call) => call.prompt)).toEqual(["hello", "hello"]);
 });
+
+test("after a turn the user started, a guess at their next message is kept until the next turn starts", async () => {
+  const ctx = setup(() => reply("Pillow reads EXIF dates.", "claude-native"));
+  const asked: string[] = [];
+  ctx.claudeDriver.suggestNext = async (_account, exchange) => {
+    asked.push(`${exchange.asked} => ${exchange.answered}`);
+    return "write the rename script";
+  };
+
+  await ctx.engine.send(ctx.session.id, "which library reads EXIF dates?");
+  await settle(ctx);
+  expect(asked).toEqual(["which library reads EXIF dates? => Pillow reads EXIF dates."]);
+  expect(ctx.store.requireSession(ctx.session.id).suggestion).toBe("write the rename script");
+
+  ctx.claudeDriver.suggestNext = async () => null;
+  await ctx.engine.send(ctx.session.id, "thanks");
+  expect(ctx.store.requireSession(ctx.session.id).suggestion).toBeNull();
+});
+
+test("no guess is kept for a sub-session's own turns, or once something newer happened in the session", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  let release: (text: string) => void = () => {};
+  const calls: string[] = [];
+  ctx.claudeDriver.suggestNext = (_account, exchange) => {
+    calls.push(exchange.asked);
+    return new Promise((resolve) => (release = resolve));
+  };
+
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Side task", prompt: "do the side task" });
+  await settle(ctx);
+  expect(calls.some((text) => text.includes("do the side task"))).toBe(false);
+
+  await ctx.engine.send(child.id, "and then?");
+  ctx.store.appendMessage(child.id, { role: "note", vendor: null, accountId: null, text: "news from the parent" });
+  release("keep going");
+  await settle(ctx);
+  expect(ctx.store.requireSession(child.id).suggestion).toBeNull();
+});

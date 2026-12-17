@@ -106,6 +106,7 @@ const terminalLabel = $("terminal-label");
 const statusEl = $("session-status");
 const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
+const suggestHint = $<HTMLButtonElement>("suggest-hint");
 const stopButton = $<HTMLButtonElement>("stop");
 const micButton = $<HTMLButtonElement>("mic");
 const attachButton = $<HTMLButtonElement>("attach");
@@ -459,16 +460,17 @@ function renderControls(): void {
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
   statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : "Working";
   promptEl.disabled = !current || terminalOpen;
-  promptEl.placeholder = !current
+  const placeholder = !current
     ? "Open or start a session"
     : terminalOpen
       ? "This session is open in the terminal. Type there, or end the terminal."
-      : running
-        ? current.vendor === "claude"
-          ? "Working… a message sent now reaches Claude right away. /btw asks on the side."
-          : "Working… a message sent now goes after this turn. /btw asks on the side."
-        : "Ask for something, @ for files, / for commands";
+      : offeredSuggestion() ?? "Ask for something, @ for files, / for commands";
+  if (promptEl.placeholder !== placeholder) {
+    promptEl.placeholder = placeholder;
+    growPrompt();
+  }
   const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
+  suggestHint.hidden = !offeredSuggestion() || hasInput;
   sendButton.hidden = running && !hasInput;
   stopButton.hidden = !running || hasInput;
   sendButton.disabled = !current;
@@ -2433,9 +2435,16 @@ function commandMenuKey(event: KeyboardEvent): boolean {
   return false;
 }
 
+/** Sizes the message box to its text, or to the suggestion it shows while empty. */
 function growPrompt(): void {
   promptEl.style.height = "auto";
-  promptEl.style.height = `${Math.min(promptEl.scrollHeight, 260)}px`;
+  let height = promptEl.scrollHeight;
+  if (!promptEl.value && offeredSuggestion()) {
+    promptEl.value = promptEl.placeholder;
+    height = promptEl.scrollHeight;
+    promptEl.value = "";
+  }
+  promptEl.style.height = `${Math.min(height, 260)}px`;
 }
 
 interface PendingFile {
@@ -2448,6 +2457,24 @@ interface PendingFile {
 const ATTACHABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"]);
 /** Files waiting in the message box, per session, until the message is sent. */
 const pendingFiles = new Map<string, PendingFile[]>();
+
+/** The agent's guess at the next message, while it can be offered: the session is idle and the box is empty. */
+function offeredSuggestion(): string | null {
+  if (!current?.suggestion || running || terminalOpen || promptEl.value) return null;
+  return current.suggestion;
+}
+
+function acceptSuggestion(): boolean {
+  const suggestion = offeredSuggestion();
+  if (!suggestion) return false;
+  promptEl.value = suggestion;
+  promptEl.focus();
+  promptEl.setSelectionRange(suggestion.length, suggestion.length);
+  saveDraft();
+  growPrompt();
+  renderControls();
+  return true;
+}
 
 function attachedFiles(): PendingFile[] {
   return current ? (pendingFiles.get(current.id) ?? []) : [];
@@ -2688,6 +2715,8 @@ promptEl.addEventListener("keydown", (event) => {
   } else if (event.key === "Tab" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     cycleAccess();
+  } else if (event.key === "Tab" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && acceptSuggestion()) {
+    event.preventDefault();
   } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     void submitPrompt();
@@ -2697,6 +2726,8 @@ promptEl.addEventListener("keydown", (event) => {
 });
 
 stopButton.addEventListener("click", stopTurn);
+suggestHint.addEventListener("mousedown", (event) => event.preventDefault());
+suggestHint.addEventListener("click", () => void acceptSuggestion());
 scroller.addEventListener("scroll", () => {
   pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   jumpButton.hidden = pinned;

@@ -173,6 +173,8 @@ export interface Driver {
   listCommands?(account: Account, cwd: string, signal: AbortSignal): Promise<SlashCommand[]>;
   /** A short title for a conversation that opens with `text`, or null when the vendor could not write one. */
   nameSession?(account: Account, text: string, signal: AbortSignal): Promise<string | null>;
+  /** A one-line guess at what the user will type after this exchange, or null when there is no clear next step. */
+  suggestNext?(account: Account, exchange: { asked: string; answered: string }, signal: AbortSignal): Promise<string | null>;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */
@@ -220,6 +222,8 @@ export interface Session {
   /** Tokens the conversation filled in its model's context window after its last turn, and that window's size. */
   contextUsed: number | null;
   contextWindow: number | null;
+  /** The agent's guess at the user's next message after its last turn, shown in the empty message box. */
+  suggestion: string | null;
   createdAt: number;
   updatedAt: number;
 }

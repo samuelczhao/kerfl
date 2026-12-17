@@ -408,6 +408,25 @@ export class Engine {
       .catch((error) => console.error(`[${sessionId}] title`, error));
   }
 
+  /**
+   * Has a small model guess the user's next message after a turn they started, on the session's own account when
+   * that can, else any account that can. The guess is kept only while nothing has happened in the session since.
+   */
+  private suggestNext(sessionId: string, asked: string, answered: string): void {
+    const session = this.store.requireSession(sessionId);
+    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.suggestNext);
+    const status = ready.find((candidate) => candidate.id === session.accountId) ?? ready[0];
+    if (!status) return;
+    const lastSeq = this.store.lastSeq(sessionId);
+    this.drivers[status.vendor]!.suggestNext!(this.account(status.id), { asked, answered }, AbortSignal.timeout(TITLE_TIMEOUT_MS))
+      .then((suggestion) => {
+        if (!suggestion || this.isRunning(sessionId) || this.store.lastSeq(sessionId) !== lastSeq) return;
+        this.store.setSuggestion(sessionId, suggestion);
+        this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
+      })
+      .catch((error) => console.error(`[${sessionId}] suggestion`, error));
+  }
+
   /** Has the session's current vendor carry on with the last request, without a new user message. */
   async pickUp(sessionId: string): Promise<void> {
     if (this.isRunning(sessionId)) throw new Error("This session is already running a turn.");
@@ -860,6 +879,7 @@ export class Engine {
     this.running.set(sessionId, controller);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
+    this.store.setSuggestion(sessionId, null);
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
     this.changed();
     let end: AttemptEnd = "failed";
@@ -891,6 +911,7 @@ export class Engine {
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
       if (origin === "session" && session.parentId) this.report(session, end, replies);
+      if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
       this.sendQueued(sessionId, end);
       this.drain(sessionId);
     }

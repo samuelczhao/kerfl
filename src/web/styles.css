@@ -1391,6 +1391,23 @@ code {
   gap: 4px;
 }
 
+.suggest-hint {
+  margin-right: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.suggest-hint:hover {
+  background: var(--hover);
+  color: inherit;
+}
+
 .round-button {
   display: inline-grid;
   place-items: center;

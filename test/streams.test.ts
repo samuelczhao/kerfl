@@ -247,3 +247,13 @@ test("a compaction is reported with its sizes, and the context shrinks to the si
   expect(compactedNote(true, 9727, 4714)).toBe("Conversation compacted (10k → 5k tokens).");
   expect(compactedNote(false, null, null)).toBe("The conversation was getting long, so it was compacted.");
 });
+
+test("a suggested next message is kept only when it is one short line", () => {
+  const { cleanSuggestion } = require("../src/server/drivers/claude.ts") as typeof import("../src/server/drivers/claude.ts");
+  expect(cleanSuggestion('{"next": "  write the rename script "}')).toBe("write the rename script");
+  expect(cleanSuggestion('Sure: {"next": "\\"yes, go ahead\\""}')).toBe("yes, go ahead");
+  expect(cleanSuggestion('{"next": ""}')).toBeNull();
+  expect(cleanSuggestion('{"next": "one\\ntwo"}')).toBeNull();
+  expect(cleanSuggestion(`{"next": "${"word ".repeat(40)}"}`)).toBeNull();
+  expect(cleanSuggestion("write the rename script")).toBeNull();
+});
