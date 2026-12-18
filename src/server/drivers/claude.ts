@@ -144,6 +144,8 @@ export class ClaudeStream {
   text = "";
   private limit: { resetsAt: number | null; detail: string } | null = null;
   private result: { isError: boolean; text: string } | null = null;
+  private sent = 1;
+  private results = 0;
   private synthetic = "";
   private context: { used: number; model: string } | null = null;
 
@@ -241,8 +243,19 @@ export class ClaudeStream {
         const window = Number(models[this.context.model]?.contextWindow) || null;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
+      this.results++;
       this.onResult();
     }
+  }
+
+  /** Counts a message sent into the running turn, which Claude Code may answer with a result of its own. */
+  noteSent(): void {
+    this.sent++;
+  }
+
+  /** Whether every message sent has had its result, so nothing more is coming. */
+  get done(): boolean {
+    return this.results >= this.sent;
   }
 
   outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
@@ -611,9 +624,14 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
       onLine: (line) => stream.push(line),
+      finished: () => stream.done,
       keepStdinOpen: (opened) => {
         pipe = opened;
-        request.onSteerable?.((text, attachments) => opened.write(userLine(text, attachments)));
+        request.onSteerable?.((text, attachments) => {
+          const sent = opened.write(userLine(text, attachments));
+          if (sent) stream.noteSent();
+          return sent;
+        });
         if (!request.planOnly) {
           request.onAccessSetter?.((access) => {
             const line = modeRequest(access);

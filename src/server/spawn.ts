@@ -27,9 +27,13 @@ export interface StdinPipe {
   end(): void;
 }
 
+const LINGER_MS = 60_000;
+
 /**
  * Runs a command, feeds it `stdin`, and calls `onLine` for each stdout line as it arrives. Stdin is closed after
- * `stdin` unless `keepStdinOpen` is given, which then receives the pipe and must end it.
+ * `stdin` unless `keepStdinOpen` is given, which then receives the pipe and must end it. Once `finished` returns
+ * true the run counts as over: the process is left to exit on its own (and stopped if it is still there a minute
+ * later), so a slow shutdown does not hold up the caller.
  */
 export async function runLines(options: {
   cmd: string[];
@@ -39,6 +43,7 @@ export async function runLines(options: {
   signal: AbortSignal;
   onLine(line: string): void;
   keepStdinOpen?(pipe: StdinPipe): void;
+  finished?(): boolean;
 }): Promise<LineProcess> {
   const proc = Bun.spawn(options.cmd, {
     cwd: options.cwd,
@@ -86,15 +91,27 @@ export async function runLines(options: {
   const stderrPromise = new Response(proc.stderr).text();
   const decoder = new TextDecoder();
   let buffer = "";
-  for await (const chunk of proc.stdout) {
+  let finishedEarly = false;
+  read: for await (const chunk of proc.stdout) {
     buffer += decoder.decode(chunk, { stream: true });
     let newline = buffer.indexOf("\n");
     while (newline !== -1) {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
       if (line) options.onLine(line);
+      if (options.finished?.()) {
+        finishedEarly = true;
+        break read;
+      }
       newline = buffer.indexOf("\n");
     }
+  }
+  if (finishedEarly) {
+    endPipe();
+    options.signal.removeEventListener("abort", onAbort);
+    const linger = setTimeout(() => proc.kill("SIGTERM"), LINGER_MS);
+    void proc.exited.then(() => clearTimeout(linger));
+    return { exitCode: 0, stderrTail: "", aborted };
   }
   if (buffer.trim()) options.onLine(buffer.trim());
 
