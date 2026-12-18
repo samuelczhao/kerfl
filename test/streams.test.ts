@@ -257,3 +257,35 @@ test("a suggested next message is kept only when it is one short line", () => {
   expect(cleanSuggestion(`{"next": "${"word ".repeat(40)}"}`)).toBeNull();
   expect(cleanSuggestion("write the rename script")).toBeNull();
 });
+
+test("Claude: input stays open while a background task runs, and the turn ends after the follow-up answer", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const task = { task_id: "b1", task_type: "local_bash", description: "sleep" };
+
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [task] });
+  line({ type: "assistant", message: { content: [{ type: "text", text: "STARTED" }] } });
+  line({ type: "result", subtype: "success", result: "STARTED" });
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+
+  line({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(false);
+
+  line({ type: "assistant", message: { content: [{ type: "text", text: "DONE" }] } });
+  line({ type: "result", subtype: "success", result: "DONE" });
+  expect(stream.done).toBe(true);
+  expect(inputEnded).toBe(1);
+});
+
+test("Claude: a turn with no background task ends its input at the result and is done", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } }));
+  stream.push(JSON.stringify({ type: "result", subtype: "success", result: "hi" }));
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});

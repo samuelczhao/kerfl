@@ -146,6 +146,10 @@ export class ClaudeStream {
   private result: { isError: boolean; text: string } | null = null;
   private sent = 1;
   private results = 0;
+  private backgroundTasks = 0;
+  private idle = false;
+  private awaitingWake = false;
+  private inputEnded = false;
   private synthetic = "";
   private context: { used: number; model: string } | null = null;
 
@@ -164,7 +168,14 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
+    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.idle = false;
     if (event.type === "system" && !parent.parent) {
+      if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
+        if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
+        this.backgroundTasks = event.tasks.length;
+        if (this.backgroundTasks === 0 && this.idle) this.endInput();
+      }
+      if (event.subtype === "task_notification" && this.idle) this.awaitingWake = true;
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
       if (event.subtype === "compact_boundary") {
         const meta = event.compact_metadata ?? {};
@@ -244,7 +255,9 @@ export class ClaudeStream {
         this.onEvent({ type: "context", used: this.context.used, window });
       }
       this.results++;
-      this.onResult();
+      this.idle = true;
+      this.awaitingWake = false;
+      if (this.backgroundTasks === 0) this.endInput();
     }
   }
 
@@ -253,9 +266,23 @@ export class ClaudeStream {
     this.sent++;
   }
 
-  /** Whether every message sent has had its result, so nothing more is coming. */
+  /**
+   * Whether nothing more is coming: input has ended, every message sent has had its result, no background task
+   * is running, and no finished task is about to wake the agent for a follow-up answer.
+   */
   get done(): boolean {
-    return this.results >= this.sent;
+    return this.inputEnded && this.results >= this.sent && this.backgroundTasks === 0 && !this.awaitingWake;
+  }
+
+  /**
+   * Ends the agent's input once a turn has its result and no background task is running. While tasks run, input
+   * stays open so a message from the user reaches the agent at once; when they finish, the agent answers their
+   * results on its own before it exits.
+   */
+  private endInput(): void {
+    if (this.inputEnded) return;
+    this.inputEnded = true;
+    this.onResult();
   }
 
   outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
