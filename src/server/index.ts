@@ -364,6 +364,8 @@ const server = Bun.serve({
           approvals: engine.pendingApprovals(session.id),
           running: engine.isRunning(session.id),
           since: engine.runningSince(session.id),
+          live: engine.liveEvents(session.id),
+          eventCount: engine.eventCount(session.id),
           queued: engine.queuedTexts(session.id),
           terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),

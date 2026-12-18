@@ -30,6 +30,10 @@ interface SessionDetail {
   running: boolean;
   /** When the running turn started, in ms. */
   since: number | null;
+  /** What the running turn has shown so far that is not stored yet, in order. */
+  live: AgentEvent[];
+  /** The `n` of the last event sent before this detail was read. */
+  eventCount: number;
   queued: string[];
   terminal: boolean;
   folder: FolderStatus | null;
@@ -2093,17 +2097,53 @@ function saveDraft(): void {
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
 }
 
-async function openSession(id: string): Promise<void> {
+let openCount = 0;
+
+/**
+ * Shows a session: its stored history, then what its running turn has shown so far, then events as they come.
+ * The event stream opens before the session is read, and events the read already covers are skipped, so nothing
+ * that happens in between is lost. `resync` reloads the open session after the engine connection came back,
+ * keeping the message box, the terminal and, unless it was following the end, the scroll position.
+ */
+async function openSession(id: string, resync = false): Promise<void> {
+  const opening = ++openCount;
   source?.close();
-  recallAt = -1;
-  const data = await api<SessionDetail>(`/api/sessions/${id}`);
-  terminalPane?.dispose();
-  terminalPane = null;
-  terminalHost.replaceChildren();
+  const events = new EventSource(`/api/sessions/${id}/events`);
+  source = events;
+  const early: UiEvent[] = [];
+  let covered: number | null = null;
+  events.onmessage = (message) => {
+    const event = JSON.parse(message.data) as UiEvent;
+    if (covered === null) early.push(event);
+    else if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
+  };
+  let connected = false;
+  events.onopen = () => {
+    if (connected && source === events && current?.id === id) void openSession(id, true);
+    connected = true;
+  };
+  if (!resync) recallAt = -1;
+  let data: SessionDetail;
+  try {
+    data = await api<SessionDetail>(`/api/sessions/${id}`);
+  } catch (error) {
+    if (opening === openCount) note(errorText(error));
+    return;
+  }
+  if (opening !== openCount) return;
+  const keepScroll = resync && !pinned;
+  const scrollTop = scroller.scrollTop;
+  if (!resync) {
+    terminalPane?.dispose();
+    terminalPane = null;
+    terminalHost.replaceChildren();
+  }
   current = data.session;
-  promptEl.value = drafts.get(current.id) ?? "";
-  growPrompt();
-  renderAttached();
+  if (!resync) {
+    promptEl.value = drafts.get(current.id) ?? "";
+    growPrompt();
+    renderAttached();
+  }
   folder = data.folder;
   running = data.running;
   terminalOpen = data.terminal;
@@ -2121,7 +2161,10 @@ async function openSession(id: string): Promise<void> {
   markSeen(id);
   void finishRename(false);
   const staging = el("div");
-  const built = data.toolCalls.map((call) => ({ call, node: toolNode(call.name, call.summary, call.title, call.change) }));
+  const liveCalls = new Set(data.live.flatMap((event) => (event.type === "tool" ? [event.id] : [])));
+  const built = data.toolCalls
+    .filter((call) => !call.callId || !liveCalls.has(call.callId))
+    .map((call) => ({ call, node: toolNode(call.name, call.summary, call.title, call.change) }));
   const byCallId = new Map(built.filter(({ call }) => call.callId).map(({ call, node }) => [call.callId!, node]));
   const addCallsUpTo = (seq: number) => {
     while (built.length > 0 && built[0]!.call.afterSeq <= seq) {
@@ -2137,13 +2180,19 @@ async function openSession(id: string): Promise<void> {
   }
   addCallsUpTo(Number.POSITIVE_INFINITY);
   transcript.replaceChildren(...staging.children);
+  for (const event of data.live) onAgentEvent(event);
+  covered = data.eventCount;
+  for (const event of early) if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
   renderApprovals();
   renderQueue();
-  source = new EventSource(`/api/sessions/${id}/events`);
-  source.onmessage = (message) => onUiEvent(JSON.parse(message.data) as UiEvent);
   renderSessions();
   renderControls();
-  toBottom();
+  if (keepScroll) {
+    scroller.scrollTop = scrollTop;
+    pinned = false;
+    jumpButton.hidden = false;
+  } else toBottom();
+  if (resync) return;
   if (terminalOpen) showTerminal();
   else promptEl.focus();
 }

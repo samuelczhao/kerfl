@@ -404,7 +404,7 @@ test("messages sent during a turn wait, then go out together as the next turn", 
     "first",
     "also this\n\nand this",
   ]);
-  expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toEqual({ kind: "queue", texts: [] });
+  expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toMatchObject({ kind: "queue", texts: [] });
 });
 
 test("a message sent during a turn goes straight into it when the agent can read more input", async () => {
@@ -678,4 +678,42 @@ test("changing a session's access during a turn is passed to the running agent a
   ctx.store.updateSession(ctx.session.id, { access: "ask" });
   ctx.engine.accessChanged(ctx.session.id);
   expect(applied).toEqual(["auto"]);
+});
+
+test("a page opened mid-turn gets the turn's text and steps so far, including a step still running", async () => {
+  let finish: () => void = () => {};
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve) => {
+        request.onEvent({ type: "text_delta", text: "Looking " });
+        request.onEvent({ type: "text_delta", text: "now." });
+        request.onEvent({ type: "text", text: "Looking now." });
+        request.onEvent({ type: "tool", id: "t1", name: "Bash", summary: "ls" });
+        request.onEvent({ type: "tool_result", id: "t1", ok: true, summary: "a.ts" });
+        request.onEvent({ type: "tool", id: "t2", name: "Bash", summary: "sleep 25" });
+        request.onEvent({ type: "text_delta", text: "Wait" });
+        request.onEvent({ type: "text_delta", text: "ing" });
+        finish = () => resolve(reply("done", "claude-native"));
+      }),
+  );
+  const turn = ctx.engine.send(ctx.session.id, "check the folder");
+  await Bun.sleep(5);
+
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([
+    { type: "text", text: "Looking now." },
+    { type: "tool", id: "t1", name: "Bash", summary: "ls" },
+    { type: "tool_result", id: "t1", ok: true, summary: "a.ts" },
+    { type: "tool", id: "t2", name: "Bash", summary: "sleep 25" },
+    { type: "text_delta", text: "Waiting" },
+  ]);
+  const seen: number[] = [];
+  const stop = ctx.engine.subscribe(ctx.session.id, (event) => seen.push(event.n ?? 0));
+  const counted = ctx.engine.eventCount(ctx.session.id);
+  finish();
+  await turn;
+  stop();
+
+  expect(seen.length).toBeGreaterThan(0);
+  expect(Math.min(...seen)).toBe(counted + 1);
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([]);
 });

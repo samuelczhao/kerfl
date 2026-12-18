@@ -114,7 +114,8 @@ function agentQuestions(input: unknown): AgentQuestion[] | undefined {
   }));
 }
 
-export type UiEvent =
+/** What an open page is told about a session. Each one carries `n`, its place in the session's stream since the engine started. */
+export type UiEvent = (
   | { kind: "message"; message: Message }
   | { kind: "approval"; request: ApprovalRequest }
   | { kind: "approval_resolved"; id: string }
@@ -124,7 +125,8 @@ export type UiEvent =
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "queue"; texts: string[] }
   | { kind: "todos"; items: TodoItem[] }
-  | { kind: "accounts"; accounts: AccountStatus[] };
+  | { kind: "accounts"; accounts: AccountStatus[] }
+) & { n?: number };
 
 /** A driver that can make a conversation begun under one account resumable under another of the same vendor. */
 export interface AdoptingDriver extends Driver {
@@ -197,6 +199,8 @@ export class Engine {
   private readonly running = new Map<string, AbortController>();
   private readonly startedAt = new Map<string, number>();
   private readonly accessSetters = new Map<string, (access: Access) => boolean>();
+  private readonly live = new Map<string, AgentEvent[]>();
+  private readonly eventCounts = new Map<string, number>();
   /** For a running turn whose agent can read more input, hands it another user message. */
   private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
@@ -886,6 +890,7 @@ export class Engine {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
     this.startedAt.set(sessionId, Date.now());
+    this.live.set(sessionId, []);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.store.setSuggestion(sessionId, null);
@@ -911,6 +916,7 @@ export class Engine {
     } finally {
       this.running.delete(sessionId);
       this.startedAt.delete(sessionId);
+      this.live.delete(sessionId);
       this.steering.delete(sessionId);
       this.accessSetters.delete(sessionId);
       for (const entry of [...this.approvals.values()]) {
@@ -1004,6 +1010,7 @@ export class Engine {
           openTools.delete(event.id);
           if (open) this.store.appendToolCall(sessionId, { ...open, result: event.summary, ok: event.ok });
         }
+        this.noteLive(sessionId, event);
         this.emit(sessionId, { kind: "agent", event });
       },
     });
@@ -1137,8 +1144,37 @@ export class Engine {
   }
 
   private emit(sessionId: string, event: UiEvent): void {
-    const sent: UiEvent = event.kind === "state" ? { ...event, since: this.runningSince(sessionId) } : event;
+    const n = this.eventCount(sessionId) + 1;
+    this.eventCounts.set(sessionId, n);
+    const sent: UiEvent = event.kind === "state" ? { ...event, since: this.runningSince(sessionId), n } : { ...event, n };
     for (const listener of this.subscribers.get(sessionId) ?? []) listener(sent);
+  }
+
+  /** The `n` of the last event sent for a session, so a page that loads the session now can skip what it already has. */
+  eventCount(sessionId: string): number {
+    return this.eventCounts.get(sessionId) ?? 0;
+  }
+
+  /**
+   * What the running turn has shown so far that is not stored yet: its text, and its steps including those still
+   * running. A page that opens the session mid-turn replays these after the stored history. Empty while idle.
+   */
+  liveEvents(sessionId: string): AgentEvent[] {
+    return [...(this.live.get(sessionId) ?? [])];
+  }
+
+  private noteLive(sessionId: string, event: AgentEvent): void {
+    const events = this.live.get(sessionId);
+    if (!events) return;
+    const last = events.at(-1);
+    if (event.type === "text_delta") {
+      if (last?.type === "text_delta") events[events.length - 1] = { ...last, text: last.text + event.text };
+      else events.push(event);
+    } else if (event.type === "text" && !event.parent && last?.type === "text_delta") {
+      events[events.length - 1] = event;
+    } else if (event.type === "text" || event.type === "tool" || event.type === "tool_result") {
+      events.push(event);
+    }
   }
 
   /** Applies a session's new access level to its running turn at once, where the vendor allows that. */
