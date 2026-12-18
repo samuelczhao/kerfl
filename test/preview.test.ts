@@ -56,3 +56,13 @@ test("code and other text files are shown as plain text, but hidden files, key f
   expect(previewFile(join(cwd, "server.pem"), cwd, [])).toBeNull();
   expect(previewFile(join(cwd, "blob.bin"), cwd, [])).toBeNull();
 });
+
+test("videos and sound in the session's folder are served to play in the panel, hidden folders included", () => {
+  const { cwd } = folders();
+  mkdirSync(join(cwd, ".dev-env"));
+  writeFileSync(join(cwd, ".dev-env", "clickthrough.mp4"), Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]));
+  writeFileSync(join(cwd, "voice.m4a"), Buffer.from([0, 1, 2]));
+
+  expect(previewFile(join(cwd, ".dev-env", "clickthrough.mp4"), cwd, [])?.contentType).toBe("video/mp4");
+  expect(previewFile(join(cwd, "voice.m4a"), cwd, [])?.contentType).toBe("audio/mp4");
+});

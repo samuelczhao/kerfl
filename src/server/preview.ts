@@ -1,7 +1,7 @@
 import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, sep } from "node:path";
 
-/** Files the side panel can show on their own: web pages, Markdown, images and PDFs. */
+/** Files the side panel can show on their own: web pages, Markdown, images, PDFs, videos and sound. */
 export const PREVIEW_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".htm": "text/html; charset=utf-8",
@@ -14,6 +14,13 @@ export const PREVIEW_TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".svg": "image/svg+xml",
   ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".wav": "audio/wav",
 };
 
 /** Files a previewed web page may load beside it. */
@@ -29,6 +36,7 @@ const ASSET_TYPES: Record<string, string> = {
 };
 
 const MAX_BYTES = 50 * 1024 * 1024;
+const MEDIA_MAX_BYTES = 8 * 1024 * 1024 * 1024;
 const TEXT_MAX_BYTES = 2 * 1024 * 1024;
 const TEXT_SNIFF_BYTES = 8192;
 const KEY_FILE = /\.(pem|key|p12|pfx|keystore|jks)$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/i;
@@ -57,7 +65,7 @@ export interface PreviewFile {
 
 /**
  * Whether `path` may be served to the side panel for a session, and as what. It must be a previewable file or a
- * page asset of at most 50 MB, or any other text file of at most 2 MB that is not hidden or a key, served as plain text; and it must be
+ * page asset of at most 50 MB (a video or sound file of at most 8 GB, which plays as it loads), or any other text file of at most 2 MB that is not hidden or a key, served as plain text; and it must be
  * inside the session's folder or written by the session's agent, which `toolSummaries` records. Returns null
  * for anything else.
  */
@@ -81,7 +89,8 @@ export function previewFile(path: string, cwd: string, toolSummaries: string[]):
   const shown = inside ? real.slice(root.length + 1) : real;
   const servesText = !known && !isPrivate(shown) && stat.size <= TEXT_MAX_BYTES && looksLikeText(real);
   const contentType = known ?? (servesText ? "text/plain; charset=utf-8" : null);
-  if (!contentType || stat.size > MAX_BYTES) return null;
+  const media = /^(video|audio)\//.test(contentType ?? "");
+  if (!contentType || stat.size > (media ? MEDIA_MAX_BYTES : MAX_BYTES)) return null;
   const written = toolSummaries.some((summary) => summary.includes(path) || summary.includes(real));
   return inside || written ? { path: real, contentType } : null;
 }

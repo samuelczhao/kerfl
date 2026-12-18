@@ -2574,9 +2574,21 @@ dialog select {
   background: #fff;
 }
 
-.file-body img {
+.file-body img,
+.file-body video {
   max-width: 100%;
   border-radius: 8px;
+}
+
+.file-body video {
+  display: block;
+  width: 100%;
+  max-height: calc(100vh - 140px);
+  background: #000;
+}
+
+.file-body audio {
+  width: 100%;
 }
 
 .wrong-login {

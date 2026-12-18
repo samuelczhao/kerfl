@@ -984,7 +984,10 @@ function fileUrl(sessionId: string, path: string): string {
   return `/api/sessions/${sessionId}/files${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Shows a file from the session in a tab of the side panel: web pages, Markdown, images and PDFs as themselves, other text as coloured code. */
+const VIDEO_EXTENSIONS = new Set(["mp4", "m4v", "mov", "webm"]);
+const AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "wav"]);
+
+/** Shows a file from the session in a tab of the side panel: pages, Markdown, images, PDFs and media as themselves, other text as coloured code. */
 function openFile(path: string): void {
   if (!current) return;
   const sessionId = current.id;
@@ -1017,6 +1020,13 @@ function openFile(path: string): void {
       image.src = url;
       image.alt = name;
       view.replaceChildren(image);
+    } else if (VIDEO_EXTENSIONS.has(extension) || AUDIO_EXTENSIONS.has(extension)) {
+      const player = el(VIDEO_EXTENSIONS.has(extension) ? "video" : "audio") as HTMLMediaElement;
+      player.controls = true;
+      player.preload = "metadata";
+      player.src = url;
+      player.addEventListener("error", () => (view.textContent = "KerfL could not play this file. It may be too large, or in a format the window cannot play."));
+      view.replaceChildren(player);
     } else if (!["html", "htm", "pdf"].includes(extension)) {
       view.textContent = "Loading…";
       void fetch(url)
