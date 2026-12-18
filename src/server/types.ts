@@ -83,6 +83,8 @@ export interface TurnRequest {
   access: Access;
   /** A tool server (streamable HTTP MCP) to offer the agent for this turn, or null for none. */
   toolServerUrl: string | null;
+  /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
+  guidance?: string | null;
   signal: AbortSignal;
   onEvent(event: AgentEvent): void;
   /** Files the user attached to `prompt`. */
@@ -115,6 +117,8 @@ export interface TerminalRequest {
   /** What the vendor's app has not seen of the shared transcript, sent as its first prompt; null for nothing. */
   catchUp: string | null;
   toolServerUrl: string | null;
+  /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
+  guidance?: string | null;
 }
 
 /** How to start a vendor's own interactive app. `nativeSessionId` is the conversation it will write to, when that is known up front. */

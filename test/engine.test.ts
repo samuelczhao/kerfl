@@ -717,3 +717,29 @@ test("a page opened mid-turn gets the turn's text and steps so far, including a 
   expect(Math.min(...seen)).toBe(counted + 1);
   expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([]);
 });
+
+test("a top-level session is told to lead and hand work to sub-sessions, and a sub-session to do its task and report", async () => {
+  const ctx = setup((request) => reply("ok", "native"));
+  await ctx.engine.send(ctx.session.id, "scope these tickets");
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Scope", prompt: "scope ticket 14" });
+  await Bun.sleep(5);
+
+  const lead = ctx.claudeCalls.find((call) => call.prompt.includes("scope these tickets"));
+  const sub = ctx.claudeCalls.find((call) => call.prompt.includes("scope ticket 14"));
+  expect(lead?.guidance).toContain("You are the lead session");
+  expect(lead?.guidance).toContain("Do not use the Agent tool");
+  expect(sub?.guidance).toContain("You are a sub-session");
+  expect(child.parentId).toBe(ctx.session.id);
+});
+
+test("only open sub-sessions count toward the limit, so archiving finished ones makes room", async () => {
+  const ctx = setup((request) => reply("ok", "native"));
+  const children = [];
+  for (let index = 0; index < 8; index++) children.push(await ctx.engine.startChild(ctx.session.id, { title: `Task ${index}`, prompt: "go" }));
+  await Bun.sleep(5);
+  await expect(ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" })).rejects.toThrow("open at once");
+
+  ctx.store.setArchived([children[0]!.id], Date.now());
+  const extra = await ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" });
+  expect(extra.parentId).toBe(ctx.session.id);
+});

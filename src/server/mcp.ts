@@ -1,4 +1,5 @@
 import type { Engine } from "./engine.ts";
+import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import { TODO_STATUSES, type TodoItem, type TodoStatus } from "./types.ts";
@@ -15,7 +16,8 @@ const TOOLS = [
     name: "start_session",
     description:
       "Start a sub-session: another agent session that works on its own task and reports back to you when its turn ends. " +
-      "Use it for independent work that can run alongside yours. The brief is all it knows, so state the goal, the files or area, and what done looks like. " +
+      "Use it for any piece of work that takes more than a few tool calls, in place of the Agent tool: a sub-session shows in KerfL's sidebar, " +
+      "where the user can open and steer it, and you stay free while it works. The brief is all it knows, so state the goal, the files or area, and what done looks like. " +
       "Returns at once; the report arrives later as a message from KerfL.",
     inputSchema: {
       type: "object",
@@ -188,9 +190,7 @@ export async function handleMcp(
       protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "kerfl", version: "0.1.0" },
-      instructions:
-        "KerfL sessions: start sub-sessions for independent work and exchange messages with them. " +
-        "A sub-session's report arrives on its own when its turn ends. Keep the user's to-do list with update_todos.",
+      instructions: sessionGuidance(store.getSession(sessionId) ?? { parentId: null }),
     });
   }
   if (request.method === "ping") return reply({});

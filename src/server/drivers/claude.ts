@@ -332,6 +332,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   if (request.toolServerUrl) {
     cmd.push("--mcp-config", JSON.stringify({ mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } }), "--allowedTools", "mcp__kerfl");
   }
+  if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
   if (request.catchUp) cmd.push("--", request.catchUp);
   const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
@@ -608,6 +609,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       const servers = { mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } };
       cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl");
     }
+    if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
     const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;
     let pipe: StdinPipe | null = null;

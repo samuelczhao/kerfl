@@ -4,6 +4,7 @@ import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
+import { sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import type { Access, Account, AccountIdentity, Attachment, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
@@ -540,6 +541,7 @@ export class Engine {
       access: session.access,
       catchUp,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
+      guidance: sessionGuidance(session),
     });
     this.terminals.set(sessionId, {
       vendor: session.vendor,
@@ -717,7 +719,9 @@ export class Engine {
   async startChild(parentId: string, request: ChildRequest): Promise<Session> {
     const parent = this.store.requireSession(parentId);
     if (this.depth(parent) + 1 > MAX_DEPTH) throw new Error(`Sub-sessions can be nested at most ${MAX_DEPTH} deep.`);
-    if (this.store.listChildren(parentId).length >= MAX_CHILDREN) throw new Error(`A session can have at most ${MAX_CHILDREN} sub-sessions.`);
+    if (this.store.listChildren(parentId).filter((child) => !child.archivedAt).length >= MAX_CHILDREN) {
+      throw new Error(`A session can have at most ${MAX_CHILDREN} sub-sessions open at once. Archive finished ones to start more.`);
+    }
 
     let cwd = request.cwd ?? parent.cwd;
     let branch: string | null = null;
@@ -978,6 +982,7 @@ export class Engine {
       effort: session.effort,
       access: session.access,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
+      guidance: sessionGuidance(session),
       signal,
       attachments,
       onSteerable: (send) => {
