@@ -896,10 +896,26 @@ function stepWords(name: string, summary: string, title: string | null): { verb:
   if (name === "BashOutput" || name === "TaskOutput") return { verb: "Checked on a background command" };
   if (name === "KillShell" || name === "KillBash" || name === "TaskStop") return { verb: "Stopped a background task" };
   if (name === "LS") return { verb: "Listed", object: shortPath(summary), code: true };
-  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
-  if (mcp) return { verb: `${mcp[2]!.replace(/_/g, " ")} (${mcp[1]!.replace(/_/g, " ")})`, object: summary };
+  const mcp = mcpTool(name);
+  if (mcp) return { verb: `${mcp.action} (${mcp.server})`, object: summary };
   return { verb: name, object: summary };
 }
+
+/** An MCP tool's server and action in words: "mcp__claude_ai_Vercel__list_teams" is Vercel, "list teams". */
+function mcpTool(name: string): { server: string; action: string } | null {
+  const parts = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (!parts) return null;
+  const server = parts[1]!.replace(/^claude_ai_/, "").replace(/^plugin_[^_]+_/, "").replace(/_/g, " ");
+  return { server: server.charAt(0).toUpperCase() + server.slice(1), action: parts[2]!.replace(/_/g, " ") };
+}
+
+/** A tool's name as an approval card shows it. */
+function toolTitle(name: string): string {
+  const mcp = mcpTool(name);
+  return mcp ? `${mcp.server}: ${mcp.action}` : name;
+}
+
+const ASKING_MODES: Partial<Record<Session["access"], string>> = { ask: "Ask first", edit: "Edit freely" };
 
 function changeView(change: string): { view: HTMLElement; added: number; removed: number } {
   const view = el("div", "diff");
@@ -1292,7 +1308,7 @@ function renderApprovals(): void {
       if (request.plan !== undefined) return planCard(request, request.plan);
       const card = el("div", "approval");
       const question = el("p");
-      question.append("Allow ", el("b", undefined, request.tool), "?");
+      question.append("Allow ", el("b", undefined, toolTitle(request.tool)), "?");
       const choices = el("div", "choices");
       const choice = (label: string, decision: ApprovalDecision, className: string) => {
         const button = el("button", className, label);
@@ -1301,9 +1317,22 @@ function renderApprovals(): void {
         choices.append(button);
       };
       choice("Allow", "allow", "button primary");
-      if (request.canAlwaysAllow) choice(`Always allow ${request.tool} here`, "allow_always", "button");
+      if (request.canAlwaysAllow) choice(`Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
       choice("Deny", "deny", "button");
       card.append(question, el("pre", undefined, request.detail), choices);
+      const mode = current ? ASKING_MODES[current.access] : undefined;
+      if (mode) {
+        const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
+        const useAuto = el("button", "link-button", "Use Auto mode");
+        useAuto.type = "button";
+        useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
+        useAuto.addEventListener("click", () => {
+          accessSelect.value = "auto";
+          void patchSession({ access: "auto" }).then(renderApprovals);
+        });
+        why.append(useAuto);
+        card.append(why);
+      }
       return card;
     }),
   );
@@ -1470,7 +1499,7 @@ function attentionItems(): AttentionItem[] {
     if (session.archivedAt) continue;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
     if (session.activity === "waiting_for_approval") {
-      items.push({ session, reason: `Wants to run ${session.approval ?? "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
+      items.push({ session, reason: `Wants to run ${session.approval ? toolTitle(session.approval) : "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
     } else if (session.activity === "waiting_for_model_choice") {
       items.push({ session, reason: "Out of usage. Pick another model to continue.", tone: "amber", rank: 1, at: session.updatedAt });
     } else if (session.failedAt && session.failedAt > lastSeen) {
@@ -1954,7 +1983,7 @@ function newsFor(before: SessionRow, after: SessionRow): string | null {
   if (after.activity === "waiting_for_approval") {
     if (after.approval?.startsWith("AskUserQuestion")) return "Has a question for you.";
     if (after.approval?.startsWith("ExitPlanMode")) return "Has a plan for you to approve.";
-    return `Wants to run ${after.approval ?? "a tool"}.`;
+    return `Wants to run ${after.approval ? toolTitle(after.approval) : "a tool"}.`;
   }
   if (after.activity === "waiting_for_model_choice") return "Out of usage. Pick another model to continue.";
   if (after.activity === "failed") return "Its turn failed.";

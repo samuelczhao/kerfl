@@ -1089,6 +1089,23 @@ code {
   margin: 0 0 8px;
 }
 
+.approval p.approval-why {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
 .notice.usage {
   display: flex;
   align-items: center;
