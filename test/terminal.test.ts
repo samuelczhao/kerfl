@@ -24,7 +24,7 @@ const base: TerminalRequest = {
 
 test("the Claude terminal resumes a known conversation on the session's account and names a new one up front", () => {
   const resumed = claudeTerminalCommand({ ...base, nativeSessionId: "native-1", model: "opus", effort: "high", access: "edit" });
-  expect(resumed.cmd).toEqual(["claude", "--permission-mode", "acceptEdits", "--resume", "native-1", "--model", "opus", "--effort", "high"]);
+  expect(resumed.cmd).toEqual(["claude", "--permission-mode", "acceptEdits", "--resume", "native-1", "--model", "opus", "--effort", "high", "--chrome"]);
   expect(resumed.nativeSessionId).toBe("native-1");
   expect(resumed.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-b");
   expect(resumed.env.TERM).toBe("xterm-256color");

@@ -333,6 +333,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
     cmd.push("--mcp-config", JSON.stringify({ mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } }), "--allowedTools", "mcp__kerfl");
   }
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
+  cmd.push("--chrome");
   if (request.catchUp) cmd.push("--", request.catchUp);
   const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
@@ -600,7 +601,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
-    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", ...permissions];
+    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--chrome", ...permissions];
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
