@@ -119,7 +119,8 @@ export type UiEvent =
   | { kind: "approval"; request: ApprovalRequest }
   | { kind: "approval_resolved"; id: string }
   | { kind: "agent"; event: AgentEvent }
-  | { kind: "state"; running: boolean; session: Session; terminal?: boolean }
+  /** `since` is when the running turn started, in ms; null while idle. */
+  | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "queue"; texts: string[] }
   | { kind: "todos"; items: TodoItem[] }
@@ -194,6 +195,7 @@ export class Engine {
   private readonly subscribers = new Map<string, Set<(event: UiEvent) => void>>();
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
+  private readonly startedAt = new Map<string, number>();
   /** For a running turn whose agent can read more input, hands it another user message. */
   private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
@@ -232,6 +234,11 @@ export class Engine {
   onChange(listener: () => void): () => void {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
+  }
+
+  /** When the session's running turn started, in ms, or null while it is idle. */
+  runningSince(sessionId: string): number | null {
+    return this.running.has(sessionId) ? (this.startedAt.get(sessionId) ?? null) : null;
   }
 
   isRunning(sessionId: string): boolean {
@@ -877,6 +884,7 @@ export class Engine {
   private async runTurn(sessionId: string, prompt: string, promptSeq: number | null, origin: TurnOrigin, attachments: Attachment[] = []): Promise<void> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
+    this.startedAt.set(sessionId, Date.now());
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.store.setSuggestion(sessionId, null);
@@ -901,6 +909,7 @@ export class Engine {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`, true);
     } finally {
       this.running.delete(sessionId);
+      this.startedAt.delete(sessionId);
       this.steering.delete(sessionId);
       for (const entry of [...this.approvals.values()]) {
         if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
@@ -1122,7 +1131,8 @@ export class Engine {
   }
 
   private emit(sessionId: string, event: UiEvent): void {
-    for (const listener of this.subscribers.get(sessionId) ?? []) listener(event);
+    const sent: UiEvent = event.kind === "state" ? { ...event, since: this.runningSince(sessionId) } : event;
+    for (const listener of this.subscribers.get(sessionId) ?? []) listener(sent);
   }
 
   /** Tells every open page that a session changed outside a turn, such as a rename. */

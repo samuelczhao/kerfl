@@ -363,6 +363,7 @@ const server = Bun.serve({
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
           running: engine.isRunning(session.id),
+          since: engine.runningSince(session.id),
           queued: engine.queuedTexts(session.id),
           terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),

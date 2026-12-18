@@ -638,3 +638,20 @@ test("no guess is kept for a sub-session's own turns, or once something newer ha
   await settle(ctx);
   expect(ctx.store.requireSession(child.id).suggestion).toBeNull();
 });
+
+test("a running turn reports when it started, so a page opened later counts from the real start", async () => {
+  let seenDuring: number | null = null;
+  const ctx = setup(() => {
+    seenDuring = ctx.engine.runningSince(ctx.session.id);
+    return reply("done", "claude-native");
+  });
+  const before = Date.now();
+  await ctx.engine.send(ctx.session.id, "hello");
+
+  expect(seenDuring).not.toBeNull();
+  expect(seenDuring!).toBeGreaterThanOrEqual(before);
+  const states = ctx.events.filter((event) => event.kind === "state");
+  expect(states.find((event) => event.running)?.since).toBe(seenDuring);
+  expect(states.at(-1)?.since).toBeNull();
+  expect(ctx.engine.runningSince(ctx.session.id)).toBeNull();
+});

@@ -28,6 +28,8 @@ interface SessionDetail {
   toolCalls: ToolCall[];
   approvals: ApprovalRequest[];
   running: boolean;
+  /** When the running turn started, in ms. */
+  since: number | null;
   queued: string[];
   terminal: boolean;
   folder: FolderStatus | null;
@@ -1181,7 +1183,7 @@ function renderWorking(): void {
     return;
   }
   if (!workingSince) workingSince = Date.now();
-  const seconds = Math.floor((Date.now() - workingSince) / 1000);
+  const seconds = Math.max(0, Math.floor((Date.now() - workingSince) / 1000));
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
@@ -1886,6 +1888,7 @@ function onUiEvent(event: UiEvent): void {
     const finished = running && !event.running;
     current = event.session;
     running = event.running;
+    if (event.since) workingSince = event.since;
     if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
     else {
@@ -2065,7 +2068,7 @@ async function openSession(id: string): Promise<void> {
   folder = data.folder;
   running = data.running;
   terminalOpen = data.terminal;
-  workingSince = 0;
+  workingSince = data.since ?? 0;
   dropDraft();
   thinking = false;
   liveText = null;
