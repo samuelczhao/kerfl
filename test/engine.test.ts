@@ -743,3 +743,38 @@ test("only open sub-sessions count toward the limit, so archiving finished ones 
   const extra = await ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" });
   expect(extra.parentId).toBe(ctx.session.id);
 });
+
+test("sending a queued message now puts it into the turn when it can, and otherwise stops the turn so it goes first", async () => {
+  let steerable = false;
+  const steered: string[] = [];
+  let finish: () => void = () => {};
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve, reject) => {
+        request.onSteerable?.((text) => {
+          if (!steerable) return false;
+          steered.push(text);
+          return true;
+        });
+        request.signal.addEventListener("abort", () => resolve({ outcome: { status: "stopped" }, nativeSessionId: "native", text: "" }));
+        finish = () => resolve(reply("done", "native"));
+      }),
+  );
+  const turn = ctx.engine.send(ctx.session.id, "long job");
+  await Bun.sleep(5);
+  await ctx.engine.send(ctx.session.id, "first extra");
+  await ctx.engine.send(ctx.session.id, "second extra");
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["first extra", "second extra"]);
+
+  steerable = true;
+  expect(ctx.engine.sendQueuedNow(ctx.session.id, 1)).toBe("steered");
+  expect(steered).toEqual(["second extra"]);
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["first extra"]);
+
+  steerable = false;
+  expect(ctx.engine.sendQueuedNow(ctx.session.id, 0)).toBe("interrupted");
+  await turn;
+  await Bun.sleep(5);
+  expect(ctx.claudeCalls.at(-1)?.prompt).toContain("first extra");
+  finish();
+});

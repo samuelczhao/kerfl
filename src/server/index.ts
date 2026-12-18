@@ -400,6 +400,11 @@ const server = Bun.serve({
     },
 
     "/api/sessions/:id/queue/:index": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        store.requireSession(request.params.id);
+        return json({ result: engine.sendQueuedNow(request.params.id, Number(request.params.index)) });
+      }),
       DELETE: handle(async (request) => {
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));

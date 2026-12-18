@@ -2198,6 +2198,22 @@ dialog select {
   white-space: nowrap;
 }
 
+.queued-now {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.queued-now:hover {
+  background: var(--hover);
+}
+
 /* Shortcuts sheet */
 
 .keys {

@@ -1966,6 +1966,13 @@ function renderQueue(): void {
     ...queued.map((text, index) => {
       const row = el("div", "queued");
       row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
+      const now = el("button", "queued-now", "Send now");
+      now.type = "button";
+      now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
+      now.addEventListener("click", () => {
+        if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "POST", {}).catch((error) => note(errorText(error)));
+      });
+      row.append(now);
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));

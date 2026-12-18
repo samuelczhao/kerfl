@@ -463,6 +463,29 @@ export class Engine {
     this.emit(sessionId, { kind: "queue", texts });
   }
 
+  /**
+   * Sends one waiting message now instead of after the turn. It goes into the running turn when the agent can
+   * take it there; otherwise the turn is stopped and the message goes out first, with any others still waiting.
+   * Returns which of the two happened.
+   */
+  sendQueuedNow(sessionId: string, index: number): "steered" | "interrupted" | "none" {
+    const texts = this.queuedTexts(sessionId);
+    const text = texts[index];
+    if (text === undefined) return "none";
+    const files = texts.length === 1 ? (this.queuedFiles.get(sessionId) ?? []) : [];
+    if (this.steering.get(sessionId)?.(text, files)) {
+      if (files.length > 0) this.queuedFiles.delete(sessionId);
+      this.unqueue(sessionId, index);
+      const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments: files });
+      this.emit(sessionId, { kind: "message", message });
+      return "steered";
+    }
+    this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
+    this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+    if (this.isRunning(sessionId)) this.stop(sessionId);
+    return "interrupted";
+  }
+
   /** Sends what the user queued during the turn that just ended, unless the session is waiting on a model choice. */
   private sendQueued(sessionId: string, end: AttemptEnd): void {
     const texts = this.queuedTexts(sessionId);
