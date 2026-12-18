@@ -2731,8 +2731,33 @@ promptEl.addEventListener("keydown", (event) => {
 stopButton.addEventListener("click", stopTurn);
 suggestHint.addEventListener("mousedown", (event) => event.preventDefault());
 suggestHint.addEventListener("click", () => void acceptSuggestion());
+let lastScrollTop = 0;
+let scrollInputAt = 0;
+let scrollbarHeld = false;
+const noteScrollInput = () => (scrollInputAt = Date.now());
+scroller.addEventListener(
+  "wheel",
+  (event) => {
+    noteScrollInput();
+    if (event.deltaY < 0) pinned = false;
+  },
+  { passive: true },
+);
+scroller.addEventListener("touchmove", noteScrollInput, { passive: true });
+scroller.addEventListener("pointerdown", (event) => {
+  if (event.target === scroller) scrollbarHeld = true;
+});
+window.addEventListener("pointerup", () => (scrollbarHeld = false));
+scroller.addEventListener("keydown", (event) => {
+  if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) noteScrollInput();
+});
+/** The user scrolling up stops the view following new output; coming back to the bottom starts it again. */
 scroller.addEventListener("scroll", () => {
-  pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+  const top = scroller.scrollTop;
+  const byUser = scrollbarHeld || Date.now() - scrollInputAt < 1000;
+  if (byUser && top < lastScrollTop - 1) pinned = false;
+  else if (scroller.scrollHeight - top - scroller.clientHeight < 40) pinned = true;
+  lastScrollTop = top;
   jumpButton.hidden = pinned;
 });
 jumpButton.addEventListener("click", toBottom);
