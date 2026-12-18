@@ -92,6 +92,11 @@ export interface TurnRequest {
    * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it.
    */
   onSteerable?(send: ((text: string, attachments: Attachment[]) => boolean) | null): void;
+  /**
+   * Called with a way to change what the running agent may do without asking, and with null once it can no
+   * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
+   */
+  onAccessSetter?(set: ((access: Access) => boolean) | null): void;
 }
 
 export interface TurnResult {

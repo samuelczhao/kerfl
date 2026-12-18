@@ -378,6 +378,7 @@ const server = Bun.serve({
         if (input.effort !== undefined) patch.effort = asEffort(input.effort);
         if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim().slice(0, 200);
         const updated = store.updateSession(request.params.id, patch);
+        if (patch.access) engine.accessChanged(updated.id);
         engine.notifyChanged();
         return json(updated);
       }),

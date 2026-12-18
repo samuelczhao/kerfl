@@ -655,3 +655,27 @@ test("a running turn reports when it started, so a page opened later counts from
   expect(states.at(-1)?.since).toBeNull();
   expect(ctx.engine.runningSince(ctx.session.id)).toBeNull();
 });
+
+test("changing a session's access during a turn is passed to the running agent at once", async () => {
+  const applied: string[] = [];
+  let finish: () => void = () => {};
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve) => {
+        request.onAccessSetter?.((access) => {
+          applied.push(access);
+          return true;
+        });
+        finish = () => resolve(reply("done", "claude-native"));
+      }),
+  );
+  const turn = ctx.engine.send(ctx.session.id, "look something up");
+  await Bun.sleep(5);
+  ctx.store.updateSession(ctx.session.id, { access: "auto" });
+  ctx.engine.accessChanged(ctx.session.id);
+  finish();
+  await turn;
+  ctx.store.updateSession(ctx.session.id, { access: "ask" });
+  ctx.engine.accessChanged(ctx.session.id);
+  expect(applied).toEqual(["auto"]);
+});

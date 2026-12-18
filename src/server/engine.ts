@@ -6,7 +6,7 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Account, AccountIdentity, Attachment, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
+import type { Access, Account, AccountIdentity, Attachment, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -196,6 +196,7 @@ export class Engine {
   private readonly changeListeners = new Set<() => void>();
   private readonly running = new Map<string, AbortController>();
   private readonly startedAt = new Map<string, number>();
+  private readonly accessSetters = new Map<string, (access: Access) => boolean>();
   /** For a running turn whose agent can read more input, hands it another user message. */
   private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
@@ -911,6 +912,7 @@ export class Engine {
       this.running.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.steering.delete(sessionId);
+      this.accessSetters.delete(sessionId);
       for (const entry of [...this.approvals.values()]) {
         if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
       }
@@ -975,6 +977,10 @@ export class Engine {
       onSteerable: (send) => {
         if (send) this.steering.set(sessionId, send);
         else this.steering.delete(sessionId);
+      },
+      onAccessSetter: (set) => {
+        if (set) this.accessSetters.set(sessionId, set);
+        else this.accessSetters.delete(sessionId);
       },
       onEvent: (event) => {
         if (event.type === "usage") {
@@ -1133,6 +1139,11 @@ export class Engine {
   private emit(sessionId: string, event: UiEvent): void {
     const sent: UiEvent = event.kind === "state" ? { ...event, since: this.runningSince(sessionId) } : event;
     for (const listener of this.subscribers.get(sessionId) ?? []) listener(sent);
+  }
+
+  /** Applies a session's new access level to its running turn at once, where the vendor allows that. */
+  accessChanged(sessionId: string): void {
+    this.accessSetters.get(sessionId)?.(this.store.requireSession(sessionId).access);
   }
 
   /** Tells every open page that a session changed outside a turn, such as a rename. */

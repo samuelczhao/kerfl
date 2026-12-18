@@ -51,11 +51,25 @@ export const AUTO_MODE_SETTINGS = JSON.stringify({
   },
 });
 
+/** Auto mode's rules go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
 function modeArgs(access: Access): string[] {
-  if (access === "full") return ["--permission-mode", "bypassPermissions"];
-  if (access === "auto") return ["--permission-mode", "auto", "--settings", AUTO_MODE_SETTINGS];
-  if (access === "plan") return ["--permission-mode", "plan"];
-  return ["--permission-mode", access === "edit" ? "acceptEdits" : "manual"];
+  const mode = access === "full" ? "bypassPermissions" : cliMode(access);
+  return ["--permission-mode", mode, "--settings", AUTO_MODE_SETTINGS];
+}
+
+function cliMode(access: Exclude<Access, "full">): string {
+  if (access === "auto" || access === "plan") return access;
+  return access === "edit" ? "acceptEdits" : "manual";
+}
+
+/**
+ * Claude Code's request to change a running session's permission mode. Full access is not switched to this way:
+ * KerfL allows every request that reaches it while a session has full access.
+ */
+function modeRequest(access: Access): string | null {
+  if (access === "full") return null;
+  const request = { subtype: "set_permission_mode", mode: cliMode(access) };
+  return `${JSON.stringify({ type: "control_request", request_id: `kerfl-mode-${crypto.randomUUID()}`, request })}\n`;
 }
 
 /**
@@ -587,6 +601,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     const closeInput = () => {
       pipe?.end();
       request.onSteerable?.(null);
+      request.onAccessSetter?.(null);
     };
     const stream = new ClaudeStream(request.onEvent, closeInput);
     const exit = await runLines({
@@ -599,6 +614,12 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       keepStdinOpen: (opened) => {
         pipe = opened;
         request.onSteerable?.((text, attachments) => opened.write(userLine(text, attachments)));
+        if (!request.planOnly) {
+          request.onAccessSetter?.((access) => {
+            const line = modeRequest(access);
+            return line !== null && opened.write(line);
+          });
+        }
       },
     });
     closeInput();
