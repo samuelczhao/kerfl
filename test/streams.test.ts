@@ -289,3 +289,31 @@ test("Claude: a turn with no background task ends its input at the result and is
   expect(inputEnded).toBe(1);
   expect(stream.done).toBe(true);
 });
+
+test("Claude: the empty result sent on resuming a session whose tasks died does not end the turn", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "system", subtype: "task_notification", task_id: "w1", status: "stopped" });
+  line({ type: "result", subtype: "success", result: "", num_turns: 0, origin: { kind: "task-notification" } });
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+
+  line({ type: "assistant", message: { content: [{ type: "text", text: "They stopped; restarting them." }] } });
+  line({ type: "result", subtype: "success", result: "They stopped; restarting them.", num_turns: 1 });
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+  expect(stream.text).toBe("They stopped; restarting them.");
+});
+
+test("Claude: a message sent into the turn keeps its input open until that message is answered too", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  stream.noteSent();
+  stream.push(JSON.stringify({ type: "result", subtype: "success", result: "first" }));
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+  stream.push(JSON.stringify({ type: "result", subtype: "success", result: "second" }));
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});

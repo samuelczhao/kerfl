@@ -254,10 +254,10 @@ export class ClaudeStream {
         const window = Number(models[this.context.model]?.contextWindow) || null;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
-      this.results++;
-      this.idle = true;
+      if (event.origin?.kind !== "task-notification") this.results++;
+      this.idle = this.results >= this.sent;
       this.awaitingWake = false;
-      if (this.backgroundTasks === 0) this.endInput();
+      if (this.idle && this.backgroundTasks === 0) this.endInput();
     }
   }
 
@@ -268,7 +268,9 @@ export class ClaudeStream {
 
   /**
    * Whether nothing more is coming: input has ended, every message sent has had its result, no background task
-   * is running, and no finished task is about to wake the agent for a follow-up answer.
+   * is running, and no finished task is about to wake the agent for a follow-up answer. A result that answers a
+   * task notification, such as the empty one Claude Code sends on resuming a session whose tasks died with
+   * their process, answers no message.
    */
   get done(): boolean {
     return this.inputEnded && this.results >= this.sent && this.backgroundTasks === 0 && !this.awaitingWake;
