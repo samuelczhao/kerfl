@@ -1499,27 +1499,46 @@ function wrongLogin(status: AccountStatus): HTMLElement {
 }
 
 interface AttentionItem {
+  /** The main session the row is listed under. */
   session: SessionRow;
+  /** The session to open: the main session, or the sub-session where the user has to act. */
+  open: string;
   reason: string;
   tone: "amber" | "red" | "blue";
   rank: number;
   at: number;
 }
 
-/** What in each session waits on the user: an approval, a model choice, a failed turn, or a reply they have not read. */
+/** The main session a sub-session works for, however deep, or the session itself. */
+function mainSessionOf(session: SessionRow): SessionRow {
+  const byId = new Map(app.sessions.map((row) => [row.id, row]));
+  let main = session;
+  for (let parent = byId.get(main.parentId ?? ""); parent && parent.id !== session.id; parent = byId.get(parent.parentId ?? "")) main = parent;
+  return main;
+}
+
+/**
+ * What waits on the user, listed under main sessions: an approval, a model choice, a failed turn, or a reply they
+ * have not read. A sub-session's reply goes to its main session, which answers in turn, so only what the user
+ * must act on in a sub-session is listed, under its main session's name.
+ */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
   for (const session of app.sessions) {
     if (session.archivedAt) continue;
+    const main = mainSessionOf(session);
+    const sub = main.id === session.id ? null : `Its sub-session “${session.title}”`;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
+    const add = (reason: string, tone: AttentionItem["tone"], rank: number, at: number) => items.push({ session: main, open: session.id, reason, tone, rank, at });
     if (session.activity === "waiting_for_approval") {
-      items.push({ session, reason: `Wants to run ${session.approval ? toolTitle(session.approval) : "a tool"}`, tone: "amber", rank: 0, at: session.updatedAt });
+      const tool = session.approval ? toolTitle(session.approval) : "a tool";
+      add(sub ? `${sub} wants to run ${tool}.` : `Wants to run ${tool}`, "amber", 0, session.updatedAt);
     } else if (session.activity === "waiting_for_model_choice") {
-      items.push({ session, reason: "Out of usage. Pick another model to continue.", tone: "amber", rank: 1, at: session.updatedAt });
+      add(sub ? `${sub} is out of usage. Pick another model there.` : "Out of usage. Pick another model to continue.", "amber", 1, session.updatedAt);
     } else if (session.failedAt && session.failedAt > lastSeen) {
-      items.push({ session, reason: "Its last turn failed.", tone: "red", rank: 2, at: session.failedAt });
-    } else if (session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
-      items.push({ session, reason: session.parentId ? "Sub-session finished. New reply." : "New reply.", tone: "blue", rank: 3, at: session.repliedAt });
+      add(sub ? `${sub} failed its last turn.` : "Its last turn failed.", "red", 2, session.failedAt);
+    } else if (!sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
+      add("New reply.", "blue", 3, session.repliedAt);
     }
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
@@ -1536,7 +1555,7 @@ function attentionSection(): HTMLElement {
       const words = el("span", "grow");
       words.append(el("span", "title", item.session.title), el("span", "reason", item.reason));
       row.append(el("span", `dot ${item.tone}`), words);
-      row.addEventListener("click", () => void openSession(item.session.id));
+      row.addEventListener("click", () => void openSession(item.open));
       return row;
     }),
   );
