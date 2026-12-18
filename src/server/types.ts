@@ -95,6 +95,12 @@ export interface TurnRequest {
    */
   onSteerable?(send: ((text: string, attachments: Attachment[]) => boolean) | null): void;
   /**
+   * Called with each finished part of the reply while the turn runs: an answer as soon as it is complete, and what
+   * was said before the user sent another message into the turn. Text handed over here is left out of the
+   * result's `text`. A driver that never calls it returns the whole reply in `text`.
+   */
+  onReply?(text: string): void;
+  /**
    * Called with a way to change what the running agent may do without asking, and with null once it can no
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */

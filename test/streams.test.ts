@@ -317,3 +317,31 @@ test("Claude: a message sent into the turn keeps its input open until that messa
   expect(inputEnded).toBe(1);
   expect(stream.done).toBe(true);
 });
+
+test("with a reply handler, each answer is handed over as it finishes, and what came before a message sent mid-turn goes first", () => {
+  const replies: string[] = [];
+  const stream = new ClaudeStream(() => {}, () => {}, (text) => replies.push(text));
+  const said = (text: string) => stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } }));
+  const result = (text: string) => stream.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text }));
+
+  said("Looking now.");
+  stream.handOver();
+  stream.noteSent();
+  said("Found it.");
+  result("Found it.");
+  said("And the second answer.");
+  result("And the second answer.");
+
+  expect(replies).toEqual(["Looking now.", "Found it.", "And the second answer."]);
+  expect(stream.text).toBe("");
+});
+
+test("a reply handler gets no empty part, and a failed turn's text stays with its outcome", () => {
+  const replies: string[] = [];
+  const stream = new ClaudeStream(() => {}, () => {}, (text) => replies.push(text));
+  stream.handOver();
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Partway" }] } }));
+  stream.push(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: "API Error" }));
+  expect(replies).toEqual([]);
+  expect(stream.text).toBe("Partway");
+});

@@ -1921,12 +1921,11 @@ function onUiEvent(event: UiEvent): void {
   if (event.kind === "agent") {
     onAgentEvent(event.event);
   } else if (event.kind === "message") {
-    if (event.message.role === "assistant") {
-      dropDraft();
-      transcript.querySelectorAll(".msg.assistant:not([data-seq])").forEach((node) => node.remove());
-    }
+    const writing = event.message.role === "assistant" ? (draft?.node ?? null) : null;
+    if (event.message.role === "assistant") transcript.querySelectorAll(".msg.assistant:not([data-seq])").forEach((node) => node.remove());
     liveText = null;
     addNode(messageNode(event.message));
+    if (writing) ensureLiveText().append(writing);
   } else if (event.kind === "state") {
     const finished = running && !event.running;
     current = event.session;
@@ -1935,6 +1934,7 @@ function onUiEvent(event: UiEvent): void {
     if (event.terminal !== undefined) terminalOpen = event.terminal;
     if (running) banner.hidden = true;
     else {
+      dropDraft();
       thinking = false;
       compacting = false;
     }

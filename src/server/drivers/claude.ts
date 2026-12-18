@@ -151,12 +151,22 @@ export class ClaudeStream {
   private awaitingWake = false;
   private inputEnded = false;
   private synthetic = "";
+  private said = false;
   private context: { used: number; model: string } | null = null;
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
     private readonly onResult: () => void = () => {},
+    private readonly onReply: ((text: string) => void) | null = null,
   ) {}
+
+  /** Hands the reply written so far to `onReply`, when there is one, so it is saved before whatever comes next. */
+  handOver(): void {
+    if (!this.onReply || !this.text.trim()) return;
+    const text = this.text;
+    this.text = "";
+    this.onReply(text);
+  }
 
   push(line: string): void {
     let event: Record<string, any>;
@@ -206,7 +216,10 @@ export class ClaudeStream {
       }
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
-          if (!parent.parent) this.text += (this.text ? "\n\n" : "") + block.text;
+          if (!parent.parent) {
+            this.text += (this.text ? "\n\n" : "") + block.text;
+            this.said = true;
+          }
           this.onEvent({ type: "text", text: block.text, ...parent });
         } else if (block.type === "tool_use") {
           this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...toolDetail(block.name, block.input), ...parent });
@@ -244,11 +257,13 @@ export class ClaudeStream {
       this.onEvent({ type: "notice", text: truncate(String(event.content), 300) });
     } else if (event.type === "result") {
       this.result = { isError: Boolean(event.is_error), text: String(event.result ?? "") };
-      if (!this.result.isError && !this.text && this.synthetic.trim()) {
+      if (!this.result.isError && !this.said && this.synthetic.trim()) {
         this.text = this.synthetic;
+        this.said = true;
         this.onEvent({ type: "text", text: this.synthetic });
       }
       if (this.result.isError && this.text.trim() === this.result.text.trim()) this.text = "";
+      if (!this.result.isError) this.handOver();
       if (this.context) {
         const models = (event.modelUsage ?? {}) as Record<string, { contextWindow?: unknown }>;
         const window = Number(models[this.context.model]?.contextWindow) || null;
@@ -648,7 +663,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       request.onSteerable?.(null);
       request.onAccessSetter?.(null);
     };
-    const stream = new ClaudeStream(request.onEvent, closeInput);
+    const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null);
     const exit = await runLines({
       cmd,
       cwd: request.cwd,
@@ -660,6 +675,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       keepStdinOpen: (opened) => {
         pipe = opened;
         request.onSteerable?.((text, attachments) => {
+          stream.handOver();
           const sent = opened.write(userLine(text, attachments));
           if (sent) stream.noteSent();
           return sent;

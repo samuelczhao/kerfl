@@ -994,6 +994,7 @@ export class Engine {
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change">>();
+    let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
       cwd: session.cwd,
@@ -1015,6 +1016,13 @@ export class Engine {
       onAccessSetter: (set) => {
         if (set) this.accessSetters.set(sessionId, set);
         else this.accessSetters.delete(sessionId);
+      },
+      onReply: (text) => {
+        const message = this.store.appendMessage(sessionId, { role: "assistant", vendor: session.vendor, accountId: account.id, text });
+        handedOverSeq = message.seq;
+        replies.push(text);
+        this.settleLive(sessionId);
+        this.emit(sessionId, { kind: "message", message });
       },
       onEvent: (event) => {
         if (event.type === "usage") {
@@ -1053,6 +1061,8 @@ export class Engine {
       seenSeq = message.seq;
     } else if (result.outcome.status === "ok") {
       seenSeq = this.store.lastSeq(sessionId);
+    } else if (handedOverSeq !== null) {
+      seenSeq = handedOverSeq;
     }
     const stillBorrowed = Boolean(cursor.forkOnResume) && result.nativeSessionId === cursor.nativeSessionId;
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
@@ -1189,6 +1199,28 @@ export class Engine {
    */
   liveEvents(sessionId: string): AgentEvent[] {
     return [...(this.live.get(sessionId) ?? [])];
+  }
+
+  /**
+   * Drops from the running turn's live events what is now stored: its saved text, and each finished step whose
+   * enclosing steps have finished too, with the text written inside it. A text block still being written and the
+   * steps still running, with everything inside them, stay.
+   */
+  private settleLive(sessionId: string): void {
+    const events = this.live.get(sessionId);
+    if (!events) return;
+    const finished = new Set(events.flatMap((event) => (event.type === "tool_result" ? [event.id] : [])));
+    const parentOf = new Map(events.flatMap((event) => (event.type === "tool" ? [[event.id, event.parent] as const] : [])));
+    const settled = (id: string | undefined): boolean => {
+      for (let at = id; at !== undefined; at = parentOf.get(at)) if (!finished.has(at)) return false;
+      return true;
+    };
+    const stored = (event: AgentEvent): boolean => {
+      if (event.type === "tool" || event.type === "tool_result") return settled(event.id);
+      if (event.type === "text") return settled(event.parent);
+      return false;
+    };
+    this.live.set(sessionId, events.filter((event) => !stored(event)));
   }
 
   private noteLive(sessionId: string, event: AgentEvent): void {

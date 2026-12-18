@@ -441,6 +441,36 @@ test("a message sent during a turn goes straight into it when the agent can read
   ]);
 });
 
+test("each finished reply is saved as it comes, so a message sent into the turn sits between the replies", async () => {
+  let release!: () => void;
+  const ctx = setup(async (request) => {
+    request.onSteerable?.(() => true);
+    request.onEvent({ type: "tool", id: "t1", name: "Bash", summary: "ls" });
+    request.onEvent({ type: "tool_result", id: "t1", ok: true, summary: "ok" });
+    request.onEvent({ type: "tool", id: "t2", name: "Bash", summary: "sleep 60" });
+    request.onEvent({ type: "text", text: "First answer." });
+    request.onReply?.("First answer.");
+    await new Promise<void>((resolve) => (release = resolve));
+    request.onSteerable?.(null);
+    return reply("Second answer.", "claude-native");
+  });
+
+  const first = ctx.engine.send(ctx.session.id, "first");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([{ type: "tool", id: "t2", name: "Bash", summary: "sleep 60" }]);
+  await ctx.engine.send(ctx.session.id, "and this");
+  release();
+  await first;
+
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => `${message.role}:${message.text}`)).toEqual([
+    "user:first",
+    "assistant:First answer.",
+    "user:and this",
+    "assistant:Second answer.",
+  ]);
+  expect(ctx.store.getCursor(ctx.session.id, "claude").seenSeq).toBe(ctx.store.lastSeq(ctx.session.id));
+});
+
 test("an agent's to-do list is kept with its session and sent to the page", async () => {
   const ctx = setup(() => reply("ok", "native"));
   const call = (items: unknown) =>
