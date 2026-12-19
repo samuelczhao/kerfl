@@ -18,7 +18,9 @@ const BROWSER_GUIDANCE =
 /** How every session's agent keeps the user up to date in KerfL's window. */
 const PROGRESS_GUIDANCE =
   "For any request with more than one step, keep the to-do list with update_todos (kerfl server): it shows under your latest message, so send the whole list when you start and again as each step starts or finishes. " +
-  "When a turn changed files, ran commands or took several steps, call wrap_up just before your closing message.";
+  "When a turn changed files, ran commands or took several steps, call wrap_up just before your closing message. " +
+  "Show the user a chart, image, page or other file you made with send_file rather than only naming its path. When the work moves to a new phase, mark it with mark_chapter, a few times per session at most. " +
+  "When a message is about something the user did in their own shell (\"why did this fail?\", \"are the tests green?\"), look there with read_terminal.";
 
 /** What a top-level session's agent is told about its job: it leads, and sub-sessions do the work. */
 export const LEAD_GUIDANCE = [
