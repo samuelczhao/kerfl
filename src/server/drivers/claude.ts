@@ -146,6 +146,7 @@ export class ClaudeStream {
   private result: { isError: boolean; text: string } | null = null;
   private sent = 1;
   private results = 0;
+  private taken = 0;
   private backgroundTasks = 0;
   private idle = false;
   private awaitingWake = false;
@@ -225,6 +226,11 @@ export class ClaudeStream {
           this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...toolDetail(block.name, block.input), ...parent });
         }
       }
+    } else if (event.type === "user" && event.isReplay === true) {
+      if (!parent.parent) {
+        this.taken++;
+        this.idle = false;
+      }
     } else if (event.type === "user") {
       const content = event.message?.content;
       for (const block of Array.isArray(content) ? content : []) {
@@ -269,26 +275,32 @@ export class ClaudeStream {
         const window = Number(models[this.context.model]?.contextWindow) || null;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
-      if (event.origin?.kind !== "task-notification") this.results++;
-      this.idle = this.results >= this.sent;
+      const answersMessages = event.origin?.kind !== "task-notification";
+      if (answersMessages) this.results++;
+      this.idle = this.results >= this.sent || (answersMessages && this.taken >= this.sent);
       this.awaitingWake = false;
       if (this.idle && this.backgroundTasks === 0) this.endInput();
     }
   }
 
-  /** Counts a message sent into the running turn, which Claude Code may answer with a result of its own. */
+  /**
+   * Counts a message sent into the running turn. Claude Code answers it with a result of its own, or folds it into
+   * the answer it is writing; either way it echoes the message back when it takes it in.
+   */
   noteSent(): void {
     this.sent++;
+    this.idle = false;
   }
 
   /**
-   * Whether nothing more is coming: input has ended, every message sent has had its result, no background task
-   * is running, and no finished task is about to wake the agent for a follow-up answer. A result that answers a
+   * Whether nothing more is coming: input has ended, every message sent has been answered, no background task
+   * is running, and no finished task is about to wake the agent for a follow-up answer. A message counts as
+   * answered by its own result, or by a result that came after Claude Code took it in. A result that answers a
    * task notification, such as the empty one Claude Code sends on resuming a session whose tasks died with
    * their process, answers no message.
    */
   get done(): boolean {
-    return this.inputEnded && this.results >= this.sent && this.backgroundTasks === 0 && !this.awaitingWake;
+    return this.inputEnded && this.idle && this.backgroundTasks === 0 && !this.awaitingWake;
   }
 
   /**
@@ -645,7 +657,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
-    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--chrome", ...permissions];
+    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", "--chrome", ...permissions];
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);

@@ -318,6 +318,43 @@ test("Claude: a message sent into the turn keeps its input open until that messa
   expect(stream.done).toBe(true);
 });
 
+test("Claude: a message folded into the answer being written ends the turn with that one result", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const echo = (text: string) => line({ type: "user", isReplay: true, message: { role: "user", content: text } });
+
+  echo("run sleep 12, then say ONE");
+  stream.noteSent();
+  line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 12" } }] } });
+  line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "" }] } });
+  echo("also, what is 2+2?");
+  line({ type: "assistant", message: { content: [{ type: "text", text: "ONE\n\n4" }] } });
+  line({ type: "result", subtype: "success", result: "ONE\n\n4", num_turns: 2 });
+
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
+
+test("Claude: a message taken in after a result keeps the turn open until its own answer", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const echo = (text: string) => line({ type: "user", isReplay: true, message: { role: "user", content: text } });
+
+  echo("first");
+  stream.noteSent();
+  line({ type: "result", subtype: "success", result: "first answer" });
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+
+  echo("second");
+  line({ type: "assistant", message: { content: [{ type: "text", text: "second answer" }] } });
+  line({ type: "result", subtype: "success", result: "second answer" });
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
+
 test("with a reply handler, each answer is handed over as it finishes, and what came before a message sent mid-turn goes first", () => {
   const replies: string[] = [];
   const stream = new ClaudeStream(() => {}, () => {}, (text) => replies.push(text));
