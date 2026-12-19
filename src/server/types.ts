@@ -50,7 +50,9 @@ export type AgentEvent =
   | { type: "compacting" }
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
   | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
-  | { type: "notice"; text: string };
+  | { type: "notice"; text: string }
+  /** How many background tasks the agent has running, and whether it has answered everything and only waits on them. */
+  | { type: "background"; tasks: number; idle: boolean };
 
 export type TurnOutcome =
   | { status: "ok" }

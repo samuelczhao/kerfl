@@ -1234,6 +1234,9 @@ export class Engine {
       events[events.length - 1] = event;
     } else if (event.type === "text" || event.type === "tool" || event.type === "tool_result") {
       events.push(event);
+    } else if (event.type === "background") {
+      const kept = events.filter((earlier) => earlier.type !== "background");
+      events.splice(0, events.length, ...kept, event);
     }
   }
 

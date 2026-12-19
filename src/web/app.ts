@@ -464,7 +464,7 @@ function renderControls(): void {
   terminalView.hidden = !terminalPane;
   $("main").classList.toggle("in-terminal", Boolean(terminalPane));
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
-  statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : "Working";
+  statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
   const placeholder = !current
     ? "Open or start a session"
@@ -1217,7 +1217,8 @@ function renderWorking(): void {
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
-  const doing = approvals.length > 0 ? "Waiting for your approval" : compacting ? "Compacting the conversation" : thinking ? "Thinking" : "Working";
+  const waiting = backgroundWait === 1 ? "Waiting on a background task" : `Waiting on ${backgroundWait} background tasks`;
+  const doing = approvals.length > 0 ? "Waiting for your approval" : compacting ? "Compacting the conversation" : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
   workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
@@ -1876,6 +1877,8 @@ function dropDraft(): void {
 }
 
 let compacting = false;
+/** Background tasks the agent waits on after answering everything; zero while it is doing anything else. */
+let backgroundWait = 0;
 
 function setThinking(value: boolean): void {
   if (thinking === value) return;
@@ -1893,6 +1896,15 @@ function onAgentEvent(event: AgentEvent): void {
     compacting = event.type === "compacting";
     if (running) renderWorking();
     return;
+  }
+  if (event.type === "background") {
+    backgroundWait = event.idle ? event.tasks : 0;
+    if (running) renderWorking();
+    return;
+  }
+  if (event.type !== "usage" && event.type !== "notice" && backgroundWait > 0) {
+    backgroundWait = 0;
+    if (running) renderWorking();
   }
   if (event.type !== "thinking") setThinking(false);
   if (event.type === "thinking") {
@@ -1956,6 +1968,7 @@ function onUiEvent(event: UiEvent): void {
       dropDraft();
       thinking = false;
       compacting = false;
+      backgroundWait = 0;
     }
     renderControls();
     if (finished) void refreshFolder();
@@ -2176,6 +2189,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   workingSince = data.since ?? 0;
   dropDraft();
   thinking = false;
+  backgroundWait = 0;
   liveText = null;
   toolRows.clear();
   banner.hidden = true;

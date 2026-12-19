@@ -281,6 +281,19 @@ test("Claude: input stays open while a background task runs, and the turn ends a
   expect(inputEnded).toBe(1);
 });
 
+test("Claude: once everything is answered, the stream says the turn only waits on its background tasks", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }, { task_id: "b2" }] });
+  line({ type: "assistant", message: { content: [{ type: "text", text: "Started both." }] } });
+  line({ type: "result", subtype: "success", result: "Started both." });
+  expect(events.filter((event) => event.type === "background")).toEqual([
+    { type: "background", tasks: 2, idle: false },
+    { type: "background", tasks: 2, idle: true },
+  ]);
+});
+
 test("Claude: a turn with no background task ends its input at the result and is done", () => {
   let inputEnded = 0;
   const stream = new ClaudeStream(() => {}, () => inputEnded++);

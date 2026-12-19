@@ -184,6 +184,7 @@ export class ClaudeStream {
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
         if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
         this.backgroundTasks = event.tasks.length;
+        this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
         if (this.backgroundTasks === 0 && this.idle) this.endInput();
       }
       if (event.subtype === "task_notification" && this.idle) this.awaitingWake = true;
@@ -279,6 +280,7 @@ export class ClaudeStream {
       if (answersMessages) this.results++;
       this.idle = this.results >= this.sent || (answersMessages && this.taken >= this.sent);
       this.awaitingWake = false;
+      if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
       if (this.idle && this.backgroundTasks === 0) this.endInput();
     }
   }
