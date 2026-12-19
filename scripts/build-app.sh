@@ -22,6 +22,22 @@ swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$build/make
 "$build/make-icon" "$build/KerfL.iconset"
 iconutil -c icns -o "$app/Contents/Resources/KerfL.icns" "$build/KerfL.iconset"
 
+# KerfL Screen keeps its own signature from build to build: macOS ties its Screen Recording and
+# Accessibility permissions to that signature, so it is rebuilt only when its source changes.
+helper_hash=$(cat mac/screen-helper.swift mac/ScreenInfo.plist | shasum -a 256 | cut -c1-16)
+helper="$build/screen/$helper_hash/KerfL Screen.app"
+if [ ! -d "$helper" ]; then
+  echo "Compiling KerfL Screen"
+  rm -rf "$build/screen"
+  mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources"
+  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$helper/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
+  cp mac/ScreenInfo.plist "$helper/Contents/Info.plist"
+  cp "$app/Contents/Resources/KerfL.icns" "$helper/Contents/Resources/KerfL.icns"
+  codesign --force --sign - --identifier app.kerfl.screen "$helper"
+fi
+mkdir -p "$app/Contents/Helpers"
+ditto "$helper" "$app/Contents/Helpers/KerfL Screen.app"
+
 version="0.1.$(git rev-list --count HEAD)"
 sed "s/__VERSION__/$version/g" mac/Info.plist > "$app/Contents/Info.plist"
 codesign --force --sign - "$app/Contents/Resources/kerfl-engine"
