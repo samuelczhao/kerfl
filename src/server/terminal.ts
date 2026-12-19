@@ -1,4 +1,25 @@
 const SCROLLBACK_BYTES = 1024 * 1024;
+export const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
+
+/**
+ * What a terminal shows as plain text: its last `lines` lines, with colours and cursor codes removed, and each
+ * line as it ended up after carriage returns redrew it.
+ */
+export function terminalText(chunks: Uint8Array[], lines: number): string {
+  const decoder = new TextDecoder();
+  const raw = chunks.map((chunk) => decoder.decode(chunk, { stream: true })).join("") + decoder.decode();
+  const shown = raw
+    .replace(ANSI, "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      let text = line.slice(line.lastIndexOf("\r") + 1);
+      while (text.includes("\x08")) text = text.replace(/[^\x08]?\x08/, "");
+      return text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trimEnd();
+    });
+  while (shown.length > 0 && shown.at(-1) === "") shown.pop();
+  return shown.slice(-lines).join("\n");
+}
 const KILL_GRACE_MS = 3000;
 
 export interface TerminalSize {
@@ -44,6 +65,12 @@ export class Terminals {
 
   isOpen(key: string): boolean {
     return this.live.has(key);
+  }
+
+  /** What the program under `key` has printed, as far back as the scrollback reaches, or null when none is running. */
+  output(key: string): Uint8Array[] | null {
+    const entry = this.live.get(key);
+    return entry ? [...entry.scrollback] : null;
   }
 
   /**

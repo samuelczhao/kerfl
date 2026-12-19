@@ -15,7 +15,7 @@ import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { Store } from "./store.ts";
-import { clampSize, Terminals, type TerminalSize } from "./terminal.ts";
+import { ANSI, clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
@@ -32,8 +32,31 @@ const computer = new Computer(
   (sessionId, tool, ask, signal) => engine.requestApproval(sessionId, tool, {}, signal, ask),
   (sessionId) => store.requireSession(sessionId).access,
 );
+const shells = new Terminals();
+const SHELL_SIZE: TerminalSize = { cols: 120, rows: 32 };
+
+/** Starts the user's login shell for a session, in the session's folder. */
+function openShell(sessionId: string, size: TerminalSize): void {
+  const session = store.requireSession(sessionId);
+  const shell = process.env.SHELL || "/bin/zsh";
+  const cwd = existsSync(session.cwd) ? session.cwd : homedir();
+  const env = { ...process.env, TERM: "xterm-256color", COLORTERM: "truecolor" } as Record<string, string>;
+  shells.open(sessionId, { cmd: [shell, "-l"], cwd, env }, size, () => {});
+}
+
 const engine = new Engine(store, config, drivers, {
   computer,
+  shell: {
+    read: (sessionId, lines) => {
+      const output = shells.output(sessionId);
+      return output ? terminalText(output, lines) : null;
+    },
+    run: (sessionId, command) => {
+      if (!shells.isOpen(sessionId)) openShell(sessionId, SHELL_SIZE);
+      shells.write(sessionId, `${command}\r`);
+      engine.showShell(sessionId);
+    },
+  },
   checkpoint: checkpointWorkingFolder,
   toolServerUrl: (sessionId, options) => `http://127.0.0.1:${port}/mcp/${sessionId}${options?.refuseCalls ? "?side=1" : ""}`,
   createWorktree: addWorktree,
@@ -45,6 +68,8 @@ const terminals = new Terminals();
 
 interface TerminalSocket {
   sessionId: string;
+  /** `app` is the vendor's own app on the session's conversation; `shell` is the user's shell in the side panel. */
+  kind: "app" | "shell";
   size: TerminalSize;
   detach?: () => void;
 }
@@ -158,7 +183,6 @@ setInterval(() => {
   awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns());
 }, TERMINAL_WATCH_MS);
 
-const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]/g;
 const ACCOUNT_QUESTION = "belongstoanotheraccount";
 const ACCOUNT_QUESTION_WATCH_MS = 120_000;
 
@@ -549,13 +573,33 @@ const server = Bun.serve({
           return json({ error: error instanceof Error ? error.message : String(error) }, error instanceof HttpError ? error.status : 404);
         }
         const query = new URL(request.url).searchParams;
-        const data: TerminalSocket = { sessionId: request.params.id, size: clampSize(query.get("cols"), query.get("rows")) };
+        const data: TerminalSocket = { sessionId: request.params.id, kind: "app", size: clampSize(query.get("cols"), query.get("rows")) };
         if (server.upgrade(request, { data })) return undefined as unknown as Response;
         return json({ error: "Expected a WebSocket." }, 426);
       },
       DELETE: handle(async (request) => {
         guardWrite(request);
         await terminals.close(request.params.id);
+        return json({ ok: true });
+      }),
+    },
+
+    "/api/sessions/:id/shell": {
+      GET: (request: Bun.BunRequest<"/api/sessions/:id/shell">, server: Bun.Server<TerminalSocket>) => {
+        try {
+          guardSocket(request);
+          store.requireSession(request.params.id);
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : String(error) }, error instanceof HttpError ? error.status : 404);
+        }
+        const query = new URL(request.url).searchParams;
+        const data: TerminalSocket = { sessionId: request.params.id, kind: "shell", size: clampSize(query.get("cols"), query.get("rows")) };
+        if (server.upgrade(request, { data })) return undefined as unknown as Response;
+        return json({ error: "Expected a WebSocket." }, 426);
+      },
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        await shells.close(request.params.id);
         return json({ ok: true });
       }),
     },
@@ -654,6 +698,26 @@ const server = Bun.serve({
     data: {} as TerminalSocket,
     async open(socket) {
       const { sessionId, size } = socket.data;
+      if (socket.data.kind === "shell") {
+        try {
+          if (shells.isOpen(sessionId)) shells.resize(sessionId, size);
+          else openShell(sessionId, size);
+          const attached = shells.attach(sessionId, {
+            data: (chunk) => void socket.send(chunk),
+            exit: (exitCode) => {
+              socket.send(JSON.stringify({ type: "exit", exitCode }));
+              socket.close(1000);
+            },
+          });
+          if (!attached) throw new Error("The shell closed as it opened.");
+          socket.data.detach = attached.detach;
+          for (const chunk of attached.replay) socket.send(chunk);
+        } catch (error) {
+          socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : String(error) }));
+          socket.close(1011);
+        }
+        return;
+      }
       try {
         if (terminals.isOpen(sessionId)) terminals.resize(sessionId, size);
         else if (!movingTerminals.has(sessionId)) {
@@ -683,8 +747,9 @@ const server = Bun.serve({
       } catch {
         return;
       }
-      if (message.type === "input" && typeof message.data === "string") terminals.write(socket.data.sessionId, message.data);
-      if (message.type === "resize") terminals.resize(socket.data.sessionId, clampSize(message.cols, message.rows));
+      const target = socket.data.kind === "shell" ? shells : terminals;
+      if (message.type === "input" && typeof message.data === "string") target.write(socket.data.sessionId, message.data);
+      if (message.type === "resize") target.resize(socket.data.sessionId, clampSize(message.cols, message.rows));
     },
     close(socket) {
       socket.data.detach?.();
@@ -698,6 +763,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if (shuttingDown) return;
     shuttingDown = true;
     const open = store.listSessions().filter((session) => terminals.isOpen(session.id));
+    shells.killAll();
     const force = setTimeout(() => {
       terminals.killAll();
       process.exit(0);

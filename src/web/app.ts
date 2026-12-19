@@ -67,6 +67,7 @@ const ICONS: Record<string, string> = {
   file: '<path d="M5 3h6l4 4v10H5z"/><path d="M11 3v4h4"/>',
   task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   chapters: '<path d="M8 6h8M8 10h8M8 14h8"/><path d="M4 6h1M4 10h1M4 14h1"/>',
+  prompt: '<path d="M4 6l4 4-4 4M10 15h6"/>',
   terminal: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   pull: '<circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="15" r="1.8"/><path d="M6 6.8v6.4M14 13.2V8.5a2 2 0 00-2-2H9.5M11 5l-1.5 1.5L11 8"/>',
   issue: '<circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.3" fill="currentColor"/>',
@@ -110,6 +111,7 @@ const forkButton = $<HTMLButtonElement>("fork");
 const archiveButton = $<HTMLButtonElement>("archive");
 let showArchived = false;
 const terminalToggle = $<HTMLButtonElement>("terminal-toggle");
+const shellToggle = $<HTMLButtonElement>("shell-toggle");
 const terminalView = $("terminal-view");
 const terminalHost = $("terminal-host");
 const terminalLabel = $("terminal-label");
@@ -465,6 +467,7 @@ function renderControls(): void {
   archiveButton.classList.toggle("active", Boolean(current?.archivedAt));
   archiveButton.title = current?.archivedAt ? "Archived. Click to bring it back to the list." : "Archive this session and its sub-sessions";
   terminalToggle.hidden = !current;
+  shellToggle.hidden = !current;
   terminalToggle.disabled = running && !terminalOpen;
   terminalToggle.classList.toggle("active", Boolean(terminalPane));
   terminalToggle.title = terminalPane ? "Show the chat" : terminalOpen ? "Show the terminal" : `Open in ${appName()} (terminal)`;
@@ -1751,6 +1754,8 @@ interface PanelTab {
   id: string;
   title: string;
   body: HTMLElement;
+  /** Called when the user closes the tab. */
+  onClose?: () => void;
 }
 
 const panelTabs = new Map<string, PanelTab[]>();
@@ -1776,6 +1781,9 @@ function openPanelTab(tab: PanelTab): void {
 
 function closePanelTab(id: string): void {
   if (!current) return;
+  tabsFor(current.id)
+    .find((tab) => tab.id === id)
+    ?.onClose?.();
   panelTabs.set(current.id, tabsFor(current.id).filter((tab) => tab.id !== id));
   if (activePanelTab.get(current.id) === id) activePanelTab.delete(current.id);
   renderPanel();
@@ -2167,6 +2175,8 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "todos") {
     todos = event.items;
     renderFooter();
+  } else if (event.kind === "shell") {
+    openShellTab();
   } else if (event.kind === "item") {
     const index = items.findIndex((item) => item.id === event.item.id);
     if (index >= 0) items[index] = event.item;
@@ -2296,6 +2306,46 @@ function showTerminal(): void {
   });
   renderControls();
   terminalPane.focus();
+}
+
+/** Shows the session's own shell in a side panel tab, starting the shell when none is running. Closing the tab leaves it running. */
+function openShellTab(): void {
+  if (!current) return;
+  const sessionId = current.id;
+  const open = tabsFor(sessionId).find((tab) => tab.id === "shell");
+  if (open) {
+    activePanelTab.set(sessionId, "shell");
+    togglePanel(true);
+    renderPanel();
+    return;
+  }
+  const body = el("div", "panel-doc shell-view");
+  const head = el("div", "file-head");
+  const end = el("button", "link", "End shell");
+  end.type = "button";
+  end.title = "Stop the shell and everything running in it";
+  head.append(el("span", "path", shortPath(current.cwd)), end);
+  const host = el("div", "shell-host");
+  body.append(head, host);
+  let view: TerminalView | null = null;
+  const close = () => {
+    view?.dispose();
+    view = null;
+  };
+  end.addEventListener("click", () => void api(`/api/sessions/${sessionId}/shell`, "DELETE", {}).catch((error) => note(errorText(error))));
+  openPanelTab({ id: "shell", title: "Shell", body, onClose: close });
+  requestAnimationFrame(() => {
+    view = mountTerminal(
+      host,
+      sessionId,
+      (problem) => {
+        close();
+        host.replaceChildren(el("p", "shell-ended", problem ?? "The shell ended. Close this tab, or open a new shell from the header."));
+      },
+      "shell",
+    );
+    view.focus();
+  });
 }
 
 function toggleTerminal(): void {
@@ -3142,6 +3192,7 @@ document.addEventListener(
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);
+shellToggle.addEventListener("click", openShellTab);
 $("terminal-chat").addEventListener("click", hideTerminal);
 $("terminal-end").addEventListener("click", () => void endTerminal());
 renameButton.addEventListener("click", startRename);

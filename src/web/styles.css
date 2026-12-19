@@ -2877,3 +2877,25 @@ dialog select {
   height: 1px;
   background: var(--border);
 }
+
+/* The session's shell in the side panel */
+
+.shell-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.shell-host {
+  flex: 1;
+  min-height: 240px;
+  padding: 6px 0 0 6px;
+  background: #1b1a18;
+}
+
+.shell-ended {
+  margin: 12px;
+  color: #a3a199;
+  font-size: 13px;
+}

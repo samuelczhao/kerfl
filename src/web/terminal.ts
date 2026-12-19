@@ -17,10 +17,16 @@ const THEME = {
 };
 
 /**
- * Shows a session's terminal in `host`, starting the vendor's app there if it is not running yet.
- * `ended` is called once, with a message when the terminal could not be opened or the connection was lost.
+ * Shows a session's terminal in `host`: the vendor's app on its conversation (`terminal`), or the user's own
+ * shell (`shell`), started there if it is not running yet. `ended` is called once, with a message when the
+ * terminal could not be opened or the connection was lost.
  */
-export function mountTerminal(host: HTMLElement, sessionId: string, ended: (problem: string | null) => void): TerminalView {
+export function mountTerminal(
+  host: HTMLElement,
+  sessionId: string,
+  ended: (problem: string | null) => void,
+  kind: "terminal" | "shell" = "terminal",
+): TerminalView {
   const terminal = new Terminal({
     cursorBlink: true,
     fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
@@ -35,7 +41,7 @@ export function mountTerminal(host: HTMLElement, sessionId: string, ended: (prob
   fit.fit();
 
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${scheme}://${location.host}/api/sessions/${sessionId}/terminal?cols=${terminal.cols}&rows=${terminal.rows}`);
+  const socket = new WebSocket(`${scheme}://${location.host}/api/sessions/${sessionId}/${kind}?cols=${terminal.cols}&rows=${terminal.rows}`);
   socket.binaryType = "arraybuffer";
   let done = false;
   const finish = (problem: string | null) => {

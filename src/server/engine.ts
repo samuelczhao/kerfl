@@ -132,6 +132,9 @@ export function compactedNote(byUser: boolean, before: number | null, after: num
   return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
 }
 
+/** Tools that run any command at all, too broad to allow once and for all. */
+const SHELL_TOOLS = new Set(["Bash", "Terminal"]);
+
 /** Tools that ask the user something rather than act, so they reach the user whatever the session's access. */
 const USER_INPUT_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode"]);
 
@@ -161,6 +164,8 @@ export type UiEvent = (
   | { kind: "queue"; texts: string[] }
   | { kind: "todos"; items: TodoItem[] }
   | { kind: "item"; item: SessionItem }
+  /** The session's shell was opened or used by its agent, so the side panel should show it. */
+  | { kind: "shell" }
   | { kind: "accounts"; accounts: AccountStatus[] }
 ) & { n?: number };
 
@@ -194,6 +199,16 @@ export interface EngineOptions {
   worktreeRoot?: string;
   /** Computer use on this Mac, served to every session's agent. */
   computer?: Computer;
+  /** The shell each session can open in the side panel, which its agent can read and type into. */
+  shell?: ShellPort;
+}
+
+/** A session's shell in the side panel, as its agent reaches it. */
+export interface ShellPort {
+  /** The shell's last `lines` lines as plain text, or null when the session has no shell open. */
+  read(sessionId: string, lines: number): string | null;
+  /** Types `command` and Return into the session's shell, opening one first if needed. */
+  run(sessionId: string, command: string): void;
 }
 
 export interface ChildRequest {
@@ -270,6 +285,15 @@ export class Engine {
 
   get computer(): Computer | null {
     return this.options.computer ?? null;
+  }
+
+  get shell(): ShellPort | null {
+    return this.options.shell ?? null;
+  }
+
+  /** Tells the session's open pages to show its shell. */
+  showShell(sessionId: string): void {
+    this.emit(sessionId, { kind: "shell" });
   }
 
   subscribe(sessionId: string, listener: (event: UiEvent) => void): () => void {
@@ -955,7 +979,7 @@ export class Engine {
       tool,
       summary: summarizeInput(input),
       detail: truncate(JSON.stringify(input, null, 2) ?? "", APPROVAL_DETAIL_CHARS),
-      canAlwaysAllow: tool !== "Bash" && !asksUser,
+      canAlwaysAllow: !SHELL_TOOLS.has(tool) && !asksUser,
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),
       createdAt: Date.now(),

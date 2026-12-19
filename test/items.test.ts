@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parseNextStep } from "../src/server/mcp.ts";
 import { sendableFile } from "../src/server/preview.ts";
+import { terminalText } from "../src/server/terminal.ts";
 import { Store } from "../src/server/store.ts";
 
 function storeWithSession() {
@@ -67,4 +68,11 @@ test("a handed-off task continues in a copy of the conversation under its own ti
   expect(store.listMessages(copy.id).map((message) => message.text)).toContain("build the thing");
   expect(store.listMessages(copy.id).find((message) => message.role === "note")?.text).toContain("Finish step 3.");
   expect(store.listMessages(id).at(-1)?.text).toContain("Handed");
+});
+
+test("a terminal reads as the lines it ended up showing", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+  const shown = terminalText([bytes("\x1b[32m$\x1b[0m bun test\r\n"), bytes("running 10%\rrunning 100%\r\n"), bytes("12 pass\r\nab\bc\r\n\r\n")], 10);
+  expect(shown).toBe("$ bun test\nrunning 100%\n12 pass\nac");
+  expect(terminalText([bytes("one\r\ntwo\r\nthree\r\n")], 2)).toBe("two\nthree");
 });
