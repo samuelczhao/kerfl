@@ -66,6 +66,7 @@ const ICONS: Record<string, string> = {
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
   file: '<path d="M5 3h6l4 4v10H5z"/><path d="M11 3v4h4"/>',
   task: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
+  chapters: '<path d="M8 6h8M8 10h8M8 14h8"/><path d="M4 6h1M4 10h1M4 14h1"/>',
   terminal: '<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M6 8l2 2-2 2M10 12h4"/>',
   pull: '<circle cx="6" cy="5" r="1.8"/><circle cx="6" cy="15" r="1.8"/><circle cx="14" cy="15" r="1.8"/><path d="M6 6.8v6.4M14 13.2V8.5a2 2 0 00-2-2H9.5M11 5l-1.5 1.5L11 8"/>',
   issue: '<circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.3" fill="currentColor"/>',
@@ -98,6 +99,7 @@ const accountsPopover = $("accounts-popover");
 const transcript = $("transcript");
 const scroller = $("scroll");
 const turnFooter = $("turn-footer");
+const chaptersButton = $("chapters");
 const banner = $("banner");
 const usageBanner = $("usage-banner");
 const approvalsEl = $("approvals");
@@ -1574,6 +1576,11 @@ function itemNode(item: SessionItem): HTMLElement | null {
   let node: HTMLElement | null = null;
   if (item.kind === "files") node = sentFilesNode(item.files, item.caption);
   if (item.kind === "proposal") node = proposalNode(item);
+  if (item.kind === "chapter") {
+    node = el("div", "chapter-divider");
+    node.append(el("span", undefined, item.title));
+    if (item.summary) node.title = item.summary;
+  }
   if (node) {
     node.dataset.item = String(item.id);
     itemNodes.set(item.id, node);
@@ -1717,11 +1724,28 @@ async function answerNextStep(label: string, choices: HTMLElement): Promise<void
   }
 }
 
-/** Redraws what sits under the conversation: the to-do list and the end-of-turn box. */
+/** Redraws what sits under the conversation (the to-do list and the end-of-turn box) and the chapters button. */
 function renderFooter(): void {
   turnFooter.replaceChildren(...[todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  chaptersButton.hidden = !items.some((item) => item.kind === "chapter");
   followIfPinned();
 }
+
+chaptersButton.addEventListener("click", () => {
+  const box = chaptersButton.getBoundingClientRect();
+  const chapters = items.filter((item) => item.kind === "chapter");
+  showContextMenu(
+    box.right - 220,
+    box.bottom + 4,
+    chapters.map((item) => ({
+      label: item.kind === "chapter" ? item.title : "",
+      run: () => {
+        itemNodes.get(item.id)?.scrollIntoView({ block: "start", behavior: "smooth" });
+        pinned = false;
+      },
+    })),
+  );
+});
 
 interface PanelTab {
   id: string;

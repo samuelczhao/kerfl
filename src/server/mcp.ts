@@ -107,6 +107,20 @@ const TOOLS = [
     },
   },
   {
+    name: "mark_chapter",
+    description:
+      "Start a new chapter in this conversation when the work moves to a different phase, such as from looking around to building, or to a new request. " +
+      "The user sees a divider and can jump between chapters. Use it sparingly: a few per session, not one per step, and none for the first message.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "A short noun phrase, such as \"Login bug fix\"." },
+        summary: { type: "string", description: "One line on what the chapter covers, shown on hover." },
+      },
+      required: ["title"],
+    },
+  },
+  {
     name: "update_todos",
     description:
       "Keep the to-do list the user sees under your latest message. For any task with more than one step, send the whole list " +
@@ -243,6 +257,12 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   if (name === "archive_session") {
     engine.archiveChild(sessionId, String(args.session ?? ""));
     return text("Archived.");
+  }
+  if (name === "mark_chapter") {
+    if (typeof args.title !== "string" || !args.title.trim()) throw new Error("title is required.");
+    const summary = typeof args.summary === "string" && args.summary.trim() ? truncate(args.summary.trim(), 200) : null;
+    engine.addItem(sessionId, { kind: "chapter", title: truncate(args.title.trim(), 60), summary });
+    return text("Chapter marked.");
   }
   if (name === "propose_session") {
     if (typeof args.title !== "string" || !args.title.trim() || typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("title and prompt are required.");

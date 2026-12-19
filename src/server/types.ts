@@ -268,6 +268,8 @@ export type SessionItemBody =
   | { kind: "next_step"; recap: string; ask: string | null; actions: string[] }
   /** Files the agent showed the user in the conversation. */
   | { kind: "files"; files: SentFile[]; caption: string | null }
+  /** The start of a new stretch of work in the conversation, listed in its table of contents. */
+  | { kind: "chapter"; title: string; summary: string | null }
   /** A task the agent proposed, which the user starts as its sub-session with a click, or dismisses. */
   | { kind: "proposal"; title: string; prompt: string; worktree: boolean; status: "open" | "started" | "dismissed"; childId: string | null };
 

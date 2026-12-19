@@ -2856,3 +2856,24 @@ dialog select {
   color: var(--muted);
   font-size: 13px;
 }
+
+/* Chapter dividers */
+
+.chapter-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 0 2px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  scroll-margin-top: 16px;
+}
+
+.chapter-divider::before,
+.chapter-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}

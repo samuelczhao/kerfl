@@ -1140,7 +1140,7 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
 
-    const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change">>();
+    const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
@@ -1186,6 +1186,7 @@ export class Engine {
             summary: event.summary,
             title: event.title ?? null,
             change: event.change ?? null,
+            createdAt: Date.now(),
           });
         }
         if (event.type === "tool_result") {
