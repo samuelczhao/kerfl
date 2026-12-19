@@ -1,7 +1,7 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Attachment, Message, Session, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import type { AgentEvent, Attachment, Message, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -38,6 +38,7 @@ interface SessionDetail {
   terminal: boolean;
   folder: FolderStatus | null;
   todos: TodoItem[];
+  items: SessionItem[];
 }
 
 const ICONS: Record<string, string> = {
@@ -96,6 +97,7 @@ const accountChip = $("account-chip");
 const accountsPopover = $("accounts-popover");
 const transcript = $("transcript");
 const scroller = $("scroll");
+const turnFooter = $("turn-footer");
 const banner = $("banner");
 const usageBanner = $("usage-banner");
 const approvalsEl = $("approvals");
@@ -146,6 +148,9 @@ let thinking = false;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
 let todos: TodoItem[] = [];
+let items: SessionItem[] = [];
+/** The newest message the user sent in the open session, which hides an end-of-turn box from before it. */
+let lastUserSeq = 0;
 let madeFiles: string[] = [];
 let workingSince = 0;
 let workingTimer: ReturnType<typeof setInterval> | undefined;
@@ -1562,14 +1567,57 @@ function attentionSection(): HTMLElement {
   );
 }
 
-function todoSection(): HTMLElement | null {
+/** The agent's to-do list, under the latest message; folded once every step is done. */
+function todoCard(): HTMLElement | null {
   if (todos.length === 0) return null;
   const done = todos.filter((item) => item.status === "done").length;
-  const heading = el("h2", "with-action", "To-do");
-  heading.append(el("span", "count", `${done} of ${todos.length} done`));
+  const card = el("details", "todo-card");
+  card.open = done < todos.length;
+  const summary = el("summary");
+  summary.append(el("span", "grow", done === todos.length ? "All steps done" : "Tasks"), el("span", "count", `${done} of ${todos.length}`));
   const list = el("ol", "todos");
   for (const item of todos) list.append(el("li", item.status, item.text));
-  return panelSection(heading, list);
+  card.append(summary, list);
+  return card;
+}
+
+/** The box under the last reply of a finished turn: the agent's recap, and its question with buttons that answer it. */
+function nextStepBox(): HTMLElement | null {
+  if (running || !current) return null;
+  const step = items.findLast((item) => item.kind === "next_step");
+  if (!step || step.kind !== "next_step" || lastUserSeq > step.afterSeq) return null;
+  const box = el("div", "next-step");
+  box.append(el("p", "recap", step.recap));
+  if (step.ask) {
+    box.append(el("p", "ask", step.ask));
+    const choices = el("div", "choices");
+    step.actions.forEach((label, index) => {
+      const button = el("button", index === 0 ? "button primary" : "button", label);
+      button.type = "button";
+      button.addEventListener("click", () => void answerNextStep(label, choices));
+      choices.append(button);
+    });
+    if (step.actions.length > 0) box.append(choices);
+  }
+  return box;
+}
+
+async function answerNextStep(label: string, choices: HTMLElement): Promise<void> {
+  if (!current) return;
+  choices.querySelectorAll("button").forEach((button) => (button.disabled = true));
+  toBottom();
+  try {
+    await api(`/api/sessions/${current.id}/messages`, "POST", { text: label, attachments: [] });
+  } catch (error) {
+    choices.querySelectorAll("button").forEach((button) => (button.disabled = false));
+    note(errorText(error));
+  }
+}
+
+/** Redraws what sits under the conversation: the to-do list and the end-of-turn box. */
+function renderFooter(): void {
+  turnFooter.replaceChildren(...[todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  followIfPinned();
 }
 
 interface PanelTab {
@@ -1807,8 +1855,6 @@ function overviewSections(): HTMLElement[] {
     sections.push(top);
   }
   sections.push(attentionSection());
-  const steps = todoSection();
-  if (steps) sections.push(steps);
   const files = filesSection();
   if (files) sections.push(files);
   if (current) {
@@ -1957,6 +2003,10 @@ function onUiEvent(event: UiEvent): void {
     liveText = null;
     addNode(messageNode(event.message));
     if (writing) ensureLiveText().append(writing);
+    if (event.message.role === "user") {
+      lastUserSeq = Math.max(lastUserSeq, event.message.seq);
+      renderFooter();
+    }
   } else if (event.kind === "state") {
     const finished = running && !event.running;
     current = event.session;
@@ -1971,6 +2021,7 @@ function onUiEvent(event: UiEvent): void {
       backgroundWait = 0;
     }
     renderControls();
+    renderFooter();
     if (finished) void refreshFolder();
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
@@ -1988,7 +2039,12 @@ function onUiEvent(event: UiEvent): void {
     renderQueue();
   } else if (event.kind === "todos") {
     todos = event.items;
-    renderPanel();
+    renderFooter();
+  } else if (event.kind === "item") {
+    const index = items.findIndex((item) => item.id === event.item.id);
+    if (index >= 0) items[index] = event.item;
+    else items.push(event.item);
+    renderFooter();
   }
 }
 
@@ -2196,6 +2252,8 @@ async function openSession(id: string, resync = false): Promise<void> {
   approvals = data.approvals;
   queued = data.queued ?? [];
   todos = data.todos ?? [];
+  items = data.items ?? [];
+  lastUserSeq = data.messages.findLast((message) => message.role === "user")?.seq ?? 0;
   madeFiles = [];
   for (const call of data.toolCalls) noteMadeFiles(call.name, call.summary);
   markSeen(id);
@@ -2227,6 +2285,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   renderQueue();
   renderSessions();
   renderControls();
+  renderFooter();
   if (keepScroll) {
     scroller.scrollTop = scrollTop;
     pinned = false;

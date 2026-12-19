@@ -254,6 +254,14 @@ export interface TodoItem {
   status: TodoStatus;
 }
 
+/** What an agent added to its conversation besides its messages. */
+export type SessionItemBody =
+  /** The box under the agent's last reply of a turn: what is now true, and one question with buttons that answer it. */
+  { kind: "next_step"; recap: string; ask: string | null; actions: string[] };
+
+/** Something an agent added to its conversation, shown after message `afterSeq`. */
+export type SessionItem = SessionItemBody & { id: number; afterSeq: number; createdAt: number };
+
 /** One tool call an agent made, kept with the transcript. `afterSeq` is the last message that existed when it ran. */
 export interface ToolCall {
   id: number;

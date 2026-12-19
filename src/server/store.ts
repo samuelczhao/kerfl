@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import type { Access, Attachment, Effort, Message, MessageRole, Session, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
+import type { Access, Attachment, Effort, Message, MessageRole, Session, SessionItem, SessionItemBody, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -28,6 +28,11 @@ export class Store {
         name TEXT NOT NULL, summary TEXT NOT NULL, result TEXT, ok INTEGER, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS tool_calls_by_session ON tool_calls (session_id, id);
+      CREATE TABLE IF NOT EXISTS session_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, kind TEXT NOT NULL,
+        after_seq INTEGER NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_items_by_session ON session_items (session_id, id);
       CREATE TABLE IF NOT EXISTS computer_apps (
         bundle_id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_at INTEGER NOT NULL
       );
@@ -227,6 +232,32 @@ export class Store {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
 
+  /** Records something the agent added to the conversation, placed after the session's latest message. */
+  addItem(sessionId: string, body: SessionItemBody): SessionItem {
+    const afterSeq = this.lastSeq(sessionId);
+    const createdAt = Date.now();
+    const { kind, ...data } = body;
+    const result = this.db
+      .query("INSERT INTO session_items (session_id, kind, after_seq, data, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(sessionId, kind, afterSeq, JSON.stringify(data), createdAt);
+    return { ...body, id: Number(result.lastInsertRowid), afterSeq, createdAt };
+  }
+
+  listItems(sessionId: string): SessionItem[] {
+    return (this.db.query("SELECT * FROM session_items WHERE session_id = ? ORDER BY id").all(sessionId) as Record<string, any>[]).map(toItem);
+  }
+
+  getItem(sessionId: string, id: number): SessionItem | null {
+    const row = this.db.query("SELECT * FROM session_items WHERE session_id = ? AND id = ?").get(sessionId, id) as Record<string, any> | null;
+    return row ? toItem(row) : null;
+  }
+
+  /** Replaces an item's fields other than its kind and place. */
+  updateItem(item: SessionItem): void {
+    const { id, afterSeq: _afterSeq, createdAt: _createdAt, kind: _kind, ...data } = item;
+    this.db.query("UPDATE session_items SET data = ? WHERE id = ?").run(JSON.stringify(data), id);
+  }
+
   /** Records a step after the session's latest message, or after message `afterSeq` when given. */
   appendToolCall(
     sessionId: string,
@@ -361,4 +392,8 @@ function toSession(row: Record<string, any>): Session {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function toItem(row: Record<string, any>): SessionItem {
+  return { ...JSON.parse(row.data), kind: row.kind, id: row.id, afterSeq: row.after_seq, createdAt: row.created_at } as SessionItem;
 }

@@ -2658,3 +2658,73 @@ dialog select {
     opacity: 0;
   }
 }
+
+/* Under the conversation: the to-do list and the end-of-turn box */
+
+#turn-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 24px;
+}
+
+#turn-footer:empty {
+  display: none;
+}
+
+.todo-card {
+  padding: 8px 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.todo-card summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 500;
+}
+
+.todo-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.todo-card summary .count {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-card[open] summary {
+  margin-bottom: 4px;
+}
+
+.next-step {
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--code);
+  font-size: 15px;
+}
+
+.next-step p {
+  margin: 0;
+}
+
+.next-step .recap {
+  color: var(--muted);
+}
+
+.next-step .ask {
+  margin-top: 10px;
+  font-weight: 500;
+}
+
+.next-step .choices {
+  margin-top: 10px;
+}

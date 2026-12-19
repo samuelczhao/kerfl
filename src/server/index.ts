@@ -378,6 +378,7 @@ const server = Bun.serve({
           terminal: engine.hasTerminal(session.id),
           folder: await folderStatus(session.cwd),
           todos: store.getTodos(session.id),
+          items: store.listItems(session.id),
         });
       }),
       PATCH: handle(async (request) => {

@@ -3,7 +3,7 @@ import type { Engine } from "./engine.ts";
 import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { TODO_STATUSES, type TodoItem, type TodoStatus } from "./types.ts";
+import { TODO_STATUSES, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -66,7 +66,7 @@ const TOOLS = [
   {
     name: "update_todos",
     description:
-      "Keep the to-do list the user sees beside this conversation. For any task with more than one step, send the whole list " +
+      "Keep the to-do list the user sees under your latest message. For any task with more than one step, send the whole list " +
       "when you start, then send it again each time a step starts or finishes. Keep each step to a few words.",
     inputSchema: {
       type: "object",
@@ -84,6 +84,23 @@ const TOOLS = [
         },
       },
       required: ["items"],
+    },
+  },
+  {
+    name: "wrap_up",
+    description:
+      "Fill the box the user sees under your last reply of a turn. A turn that changed files, ran commands or took several steps gets one, just ahead of its closing message; " +
+      "a quick answer gets none. recap: two or three short sentences that say how things stand now, and what you left undone or unchecked. " +
+      "If the work now waits for the user to choose or agree to something, add ask, a short question about that single decision, and actions, up to two buttons with answers to it, the one you recommend first. " +
+      "Write a button as the user would reply, in a few words: a click sends you exactly those words.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        recap: { type: "string" },
+        ask: { type: "string" },
+        actions: { type: "array", items: { type: "string" }, maxItems: 2 },
+      },
+      required: ["recap"],
     },
   },
   {
@@ -113,6 +130,15 @@ export function parseTodos(value: unknown): TodoItem[] {
     if (!(TODO_STATUSES as readonly unknown[]).includes(step.status)) throw new Error(`Each step's status is one of ${TODO_STATUSES.join(", ")}.`);
     return { text: truncate(step.text.trim(), 200), status: step.status as TodoStatus };
   });
+}
+
+/** Reads an agent's end-of-turn box: buttons only come with a question, at most two of 40 characters. */
+export function parseNextStep(args: Record<string, unknown>): Extract<SessionItemBody, { kind: "next_step" }> {
+  const recap = typeof args.recap === "string" ? args.recap.trim() : "";
+  if (!recap) throw new Error("recap is required.");
+  const ask = typeof args.ask === "string" && args.ask.trim() ? truncate(args.ask.trim(), 200) : null;
+  const actions = ask && Array.isArray(args.actions) ? args.actions.filter((label): label is string => typeof label === "string" && label.trim() !== "") : [];
+  return { kind: "next_step", recap: truncate(recap, 600), ask, actions: actions.slice(0, 2).map((label) => truncate(label.trim(), 40)) };
 }
 
 function text(value: string, isError = false) {
@@ -157,6 +183,10 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   if (name === "update_todos") {
     engine.setTodos(sessionId, parseTodos(args.items));
     return text("Updated.");
+  }
+  if (name === "wrap_up") {
+    engine.addItem(sessionId, parseNextStep(args));
+    return text("Shown under your reply.");
   }
   if (name === "send_message") {
     if (typeof args.text !== "string" || !args.text.trim()) throw new Error("text is required.");

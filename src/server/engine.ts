@@ -8,7 +8,25 @@ import { accountFolder } from "./identity.ts";
 import { sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Access, Account, AccountIdentity, Attachment, AccountTrouble, AgentEvent, Driver, Message, Session, SlashCommand, TerminalCommand, TodoItem, ToolCall, UsageReading, Vendor } from "./types.ts";
+import type {
+  Access,
+  Account,
+  AccountIdentity,
+  Attachment,
+  AccountTrouble,
+  AgentEvent,
+  Driver,
+  Message,
+  Session,
+  SessionItem,
+  SessionItemBody,
+  SlashCommand,
+  TerminalCommand,
+  TodoItem,
+  ToolCall,
+  UsageReading,
+  Vendor,
+} from "./types.ts";
 
 const CONTINUE_PROMPT =
   "The previous attempt at this turn was cut off before it finished. Continue the task from where it stopped.";
@@ -140,6 +158,7 @@ export type UiEvent = (
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "queue"; texts: string[] }
   | { kind: "todos"; items: TodoItem[] }
+  | { kind: "item"; item: SessionItem }
   | { kind: "accounts"; accounts: AccountStatus[] }
 ) & { n?: number };
 
@@ -292,12 +311,26 @@ export class Engine {
     return this.failed.get(sessionId) ?? null;
   }
 
-  /** Replaces the to-do list shown beside a session. */
+  /** Replaces the to-do list shown under a session's latest message. */
   setTodos(sessionId: string, items: TodoItem[]): void {
     this.store.requireSession(sessionId);
     this.store.setTodos(sessionId, items);
     this.emit(sessionId, { kind: "todos", items });
     this.changed();
+  }
+
+  /** Adds something to a session's conversation besides a message, and shows it at once. */
+  addItem(sessionId: string, body: SessionItemBody): SessionItem {
+    this.store.requireSession(sessionId);
+    const item = this.store.addItem(sessionId, body);
+    this.emit(sessionId, { kind: "item", item });
+    return item;
+  }
+
+  /** Saves a changed item and shows the change. */
+  updateItem(sessionId: string, item: SessionItem): void {
+    this.store.updateItem(item);
+    this.emit(sessionId, { kind: "item", item });
   }
 
   accounts(): AccountStatus[] {
@@ -400,6 +433,8 @@ export class Engine {
       return;
     }
     const session = this.store.requireSession(sessionId);
+    const todos = this.store.getTodos(sessionId);
+    if (todos.length > 0 && todos.every((item) => item.status === "done")) this.setTodos(sessionId, []);
     if (session.title === "New session") {
       const firstLine = truncate(text.split("\n")[0] || "Attached files", 60);
       this.store.updateSession(sessionId, { title: firstLine });
