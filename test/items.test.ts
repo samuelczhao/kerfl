@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { parseNextStep } from "../src/server/mcp.ts";
+import { sendableFile } from "../src/server/preview.ts";
 import { Store } from "../src/server/store.ts";
 
 function storeWithSession() {
@@ -23,4 +26,17 @@ test("the end-of-turn box keeps at most two buttons, and only with a question", 
   const step = parseNextStep({ recap: "Built it.", ask: "Ship it?", actions: ["Ship it", "", "Wait", "Never"] });
   expect(step.actions).toEqual(["Ship it", "Wait"]);
   expect(() => parseNextStep({ recap: "  " })).toThrow("recap is required.");
+});
+
+test("an agent can show any viewable file except one in a hidden folder or a key", () => {
+  const root = realpathSync(mkdtempSync(`${tmpdir()}/kerfl-send-`));
+  writeFileSync(`${root}/chart.svg`, "<svg/>");
+  mkdirSync(`${root}/.secret`);
+  writeFileSync(`${root}/.secret/shot.png`, "png");
+  writeFileSync(`${root}/server.key`, "key");
+  expect(sendableFile("chart.svg", root)).toEqual({ path: `${root}/chart.svg`, contentType: "image/svg+xml" });
+  expect(sendableFile(`${root}/chart.svg`, "/somewhere/else")?.path).toBe(`${root}/chart.svg`);
+  expect(sendableFile(".secret/shot.png", root)).toBeNull();
+  expect(sendableFile("server.key", root)).toBeNull();
+  expect(sendableFile("missing.png", root)).toBeNull();
 });

@@ -1,7 +1,7 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Attachment, Message, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -1567,6 +1567,67 @@ function attentionSection(): HTMLElement {
   );
 }
 
+const itemNodes = new Map<number, HTMLElement>();
+
+/** What an agent added to its conversation, drawn where it belongs in the transcript; null for what is drawn elsewhere. */
+function itemNode(item: SessionItem): HTMLElement | null {
+  let node: HTMLElement | null = null;
+  if (item.kind === "files") node = sentFilesNode(item.files, item.caption);
+  if (node) {
+    node.dataset.item = String(item.id);
+    itemNodes.set(item.id, node);
+  }
+  return node;
+}
+
+function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Files the agent showed the user: images, pages, PDFs and media inline, anything else as a card that opens in the side panel. */
+function sentFilesNode(files: SentFile[], caption: string | null): HTMLElement {
+  const node = el("div", "sent-files");
+  if (caption) node.append(el("p", "caption", caption));
+  for (const file of files) {
+    if (!current) break;
+    const url = fileUrl(current.id, file.path);
+    const head = el("button", "sent-file-head");
+    head.type = "button";
+    head.title = `Open ${file.path} in the side panel`;
+    head.append(icon("file"), el("span", "grow name", file.name), el("span", "size", sizeText(file.size)));
+    head.addEventListener("click", () => openFile(file.path));
+    const type = file.contentType;
+    const card = el("div", "sent-file");
+    card.append(head);
+    if (type.startsWith("image/")) {
+      const image = el("img");
+      image.src = url;
+      image.alt = file.name;
+      image.loading = "lazy";
+      image.addEventListener("click", () => openFile(file.path));
+      card.append(image);
+    } else if (type.startsWith("video/") || type.startsWith("audio/")) {
+      const player = el(type.startsWith("video/") ? "video" : "audio") as HTMLMediaElement;
+      player.controls = true;
+      player.preload = "metadata";
+      player.src = url;
+      card.append(player);
+    } else if (type.startsWith("text/html") || type === "application/pdf") {
+      const frame = el("iframe");
+      if (type.startsWith("text/html")) frame.setAttribute("sandbox", "allow-scripts");
+      frame.src = url;
+      frame.title = file.name;
+      frame.loading = "lazy";
+      card.append(frame);
+    } else card.classList.add("only-head");
+    node.append(card);
+    madeFiles = [file.path, ...madeFiles.filter((known) => known !== file.path)];
+  }
+  return node;
+}
+
 /** The agent's to-do list, under the latest message; folded once every step is done. */
 function todoCard(): HTMLElement | null {
   if (todos.length === 0) return null;
@@ -2044,6 +2105,10 @@ function onUiEvent(event: UiEvent): void {
     const index = items.findIndex((item) => item.id === event.item.id);
     if (index >= 0) items[index] = event.item;
     else items.push(event.item);
+    const node = itemNode(event.item);
+    const shown = itemNodes.get(event.item.id);
+    if (node && shown?.isConnected) shown.replaceWith(node);
+    else if (node) addNode(node);
     renderFooter();
   }
 }
@@ -2248,6 +2313,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   backgroundWait = 0;
   liveText = null;
   toolRows.clear();
+  itemNodes.clear();
   banner.hidden = true;
   approvals = data.approvals;
   queued = data.queued ?? [];
@@ -2264,12 +2330,23 @@ async function openSession(id: string, resync = false): Promise<void> {
     .filter((call) => !call.callId || !liveCalls.has(call.callId))
     .map((call) => ({ call, node: toolNode(call.name, call.summary, call.title, call.change) }));
   const byCallId = new Map(built.filter(({ call }) => call.callId).map(({ call, node }) => [call.callId!, node]));
+  const placedItems = items.filter((item) => item.kind !== "next_step");
   const addCallsUpTo = (seq: number) => {
-    while (built.length > 0 && built[0]!.call.afterSeq <= seq) {
-      const { call, node } = built.shift()!;
-      const card = call.parentCallId ? byCallId.get(call.parentCallId) : undefined;
-      appendTool(card?.querySelector<HTMLElement>(":scope > .steps") ?? staging, node);
-      setToolResult(node, call.ok, call.result);
+    for (;;) {
+      const next = built[0];
+      const item = placedItems[0];
+      const callDue = next !== undefined && next.call.afterSeq <= seq;
+      const itemDue = item !== undefined && item.afterSeq <= seq;
+      if (!callDue && !itemDue) return;
+      if (callDue && (!itemDue || next.call.createdAt <= item.createdAt)) {
+        const { call, node } = built.shift()!;
+        const card = call.parentCallId ? byCallId.get(call.parentCallId) : undefined;
+        appendTool(card?.querySelector<HTMLElement>(":scope > .steps") ?? staging, node);
+        setToolResult(node, call.ok, call.result);
+      } else {
+        const node = itemNode(placedItems.shift()!);
+        if (node) staging.append(node);
+      }
     }
   };
   for (const message of data.messages) {

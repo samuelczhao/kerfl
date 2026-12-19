@@ -95,6 +95,22 @@ export function previewFile(path: string, cwd: string, toolSummaries: string[]):
   return inside || written ? { path: real, contentType } : null;
 }
 
+/**
+ * Whether an agent may show the user the file at `path` (absolute, or relative to `cwd`) in the conversation: any
+ * file the side panel can show, wherever it is, except inside a hidden folder or a key. Returns its real path and type.
+ */
+export function sendableFile(path: string, cwd: string): PreviewFile | null {
+  const absolute = isAbsolute(path) ? path : `${cwd}${sep}${path.replace(/^\.\//, "")}`;
+  let real: string;
+  try {
+    real = realpathSync(absolute);
+  } catch {
+    return null;
+  }
+  if (isPrivate(real)) return null;
+  return previewFile(real, cwd, [real]);
+}
+
 /** Response headers for a previewed file. Web pages and SVGs run sandboxed, in an origin of their own, so they cannot use KerfL. */
 export function previewHeaders(contentType: string): Record<string, string> {
   const active = contentType.startsWith("text/html") || contentType.startsWith("image/svg");

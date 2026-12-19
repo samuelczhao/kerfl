@@ -1,9 +1,12 @@
+import { statSync } from "node:fs";
+import { basename } from "node:path";
 import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import type { Engine } from "./engine.ts";
+import { sendableFile } from "./preview.ts";
 import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { TODO_STATUSES, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
+import { TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -84,6 +87,20 @@ const TOOLS = [
         },
       },
       required: ["items"],
+    },
+  },
+  {
+    name: "send_file",
+    description:
+      "Show the user files in the conversation, where they see them at once: images, web pages, PDFs, videos and sound play inline, and text or Markdown opens in the side panel. " +
+      "Use it for anything they would want to look at, such as a screenshot, a chart, a generated page or a report, as soon as it is ready. Paths are absolute or relative to your folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 10 },
+        caption: { type: "string", description: "One short line of context, when it helps." },
+      },
+      required: ["paths"],
     },
   },
   {
@@ -183,6 +200,27 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   if (name === "update_todos") {
     engine.setTodos(sessionId, parseTodos(args.items));
     return text("Updated.");
+  }
+  if (name === "send_file") {
+    const session = store.requireSession(sessionId);
+    const wanted = Array.isArray(args.paths) ? args.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 10) : [];
+    if (wanted.length === 0) throw new Error("paths is required.");
+    const files: SentFile[] = [];
+    const refused: string[] = [];
+    for (const path of wanted) {
+      const file = sendableFile(path.trim(), session.cwd);
+      if (file) files.push({ name: basename(file.path), path: file.path, contentType: file.contentType, size: statSync(file.path).size });
+      else refused.push(path);
+    }
+    if (files.length > 0) {
+      const caption = typeof args.caption === "string" && args.caption.trim() ? truncate(args.caption.trim(), 300) : null;
+      engine.addItem(sessionId, { kind: "files", files, caption });
+    }
+    const lines = [
+      ...(files.length > 0 ? [`Shown to the user: ${files.map((file) => file.name).join(", ")}.`] : []),
+      ...(refused.length > 0 ? [`Not shown, because it does not exist, is in a hidden folder or is not a kind of file KerfL can show: ${refused.join(", ")}.`] : []),
+    ];
+    return text(lines.join("\n"), files.length === 0);
   }
   if (name === "wrap_up") {
     engine.addItem(sessionId, parseNextStep(args));

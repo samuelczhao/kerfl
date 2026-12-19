@@ -254,10 +254,20 @@ export interface TodoItem {
   status: TodoStatus;
 }
 
+/** A file an agent showed the user, by its real path on this computer. */
+export interface SentFile {
+  name: string;
+  path: string;
+  contentType: string;
+  size: number;
+}
+
 /** What an agent added to its conversation besides its messages. */
 export type SessionItemBody =
   /** The box under the agent's last reply of a turn: what is now true, and one question with buttons that answer it. */
-  { kind: "next_step"; recap: string; ask: string | null; actions: string[] };
+  | { kind: "next_step"; recap: string; ask: string | null; actions: string[] }
+  /** Files the agent showed the user in the conversation. */
+  | { kind: "files"; files: SentFile[]; caption: string | null };
 
 /** Something an agent added to its conversation, shown after message `afterSeq`. */
 export type SessionItem = SessionItemBody & { id: number; afterSeq: number; createdAt: number };

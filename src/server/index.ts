@@ -497,7 +497,8 @@ const server = Bun.serve({
         if (!session) throw new HttpError(404, "No such session.");
         const prefix = `/api/sessions/${request.params.id}/files`;
         const path = decodeURIComponent(new URL(request.url).pathname.slice(prefix.length));
-        const summaries = store.listToolCalls(session.id).map((call) => call.summary);
+        const sent = store.listItems(session.id).flatMap((item) => (item.kind === "files" ? item.files.map((file) => file.path) : []));
+        const summaries = [...store.listToolCalls(session.id).map((call) => call.summary), ...sent];
         const file = previewFile(path, session.cwd, summaries);
         if (!file) throw new HttpError(404, "KerfL shows only text files, web pages, images, PDFs, videos and sound, from this session's folder or made by its agent.");
         return new Response(Bun.file(file.path), { headers: previewHeaders(file.contentType) });
