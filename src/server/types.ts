@@ -267,7 +267,9 @@ export type SessionItemBody =
   /** The box under the agent's last reply of a turn: what is now true, and one question with buttons that answer it. */
   | { kind: "next_step"; recap: string; ask: string | null; actions: string[] }
   /** Files the agent showed the user in the conversation. */
-  | { kind: "files"; files: SentFile[]; caption: string | null };
+  | { kind: "files"; files: SentFile[]; caption: string | null }
+  /** A task the agent proposed, which the user starts as its sub-session with a click, or dismisses. */
+  | { kind: "proposal"; title: string; prompt: string; worktree: boolean; status: "open" | "started" | "dismissed"; childId: string | null };
 
 /** Something an agent added to its conversation, shown after message `afterSeq`. */
 export type SessionItem = SessionItemBody & { id: number; afterSeq: number; createdAt: number };

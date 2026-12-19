@@ -1573,11 +1573,53 @@ const itemNodes = new Map<number, HTMLElement>();
 function itemNode(item: SessionItem): HTMLElement | null {
   let node: HTMLElement | null = null;
   if (item.kind === "files") node = sentFilesNode(item.files, item.caption);
+  if (item.kind === "proposal") node = proposalNode(item);
   if (node) {
     node.dataset.item = String(item.id);
     itemNodes.set(item.id, node);
   }
   return node;
+}
+
+const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A task the agent proposed: the user starts it as a sub-session or dismisses it. */
+function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>): HTMLElement {
+  const card = el("div", `proposal ${item.status}`);
+  const head = el("div", "proposal-head");
+  head.append(icon("task"), el("span", "label", "Proposed task"), el("span", "grow title", item.title));
+  const brief = el("details", "brief");
+  brief.append(el("summary", undefined, "Brief"), renderRichText(item.prompt));
+  const foot = el("div", "choices");
+  const expired = Date.now() - item.createdAt > PROPOSAL_LIFETIME_MS;
+  if (item.status === "open" && !expired) {
+    const answer = (action: "start" | "dismiss") => async () => {
+      if (!current) return;
+      foot.querySelectorAll("button").forEach((button) => (button.disabled = true));
+      try {
+        await api(`/api/sessions/${current.id}/items/${item.id}`, "POST", { action });
+      } catch (error) {
+        foot.querySelectorAll("button").forEach((button) => (button.disabled = false));
+        note(errorText(error));
+      }
+    };
+    const start = el("button", "button primary", "Start");
+    start.type = "button";
+    start.title = item.worktree ? "Start it as a sub-session in its own worktree" : "Start it as a sub-session";
+    start.addEventListener("click", () => void answer("start")());
+    const dismiss = el("button", "button", "Dismiss");
+    dismiss.type = "button";
+    dismiss.addEventListener("click", () => void answer("dismiss")());
+    foot.append(start, dismiss);
+  } else if (item.status === "started" && item.childId) {
+    const childId = item.childId;
+    const open = el("button", "link-button", "Started · open it");
+    open.type = "button";
+    open.addEventListener("click", () => void openSession(childId));
+    foot.append(open);
+  } else foot.append(el("span", "muted", item.status === "dismissed" ? "Dismissed" : "Expired"));
+  card.append(head, brief, foot);
+  return card;
 }
 
 function sizeText(bytes: number): string {

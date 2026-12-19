@@ -43,6 +43,8 @@ const MAX_DEPTH = 3;
 const COMMAND_LIST_TTL_MS = 10 * 60 * 1000;
 const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
 const MAX_CHILDREN = 8;
+/** How long a proposed task can still be started. */
+export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
 const APPROVAL_DETAIL_CHARS = 4000;
 
@@ -831,6 +833,65 @@ export class Engine {
     this.changed();
     this.deliver(child.id, `[Brief from the parent session "${parent.title}"]\n${request.prompt}`);
     return child;
+  }
+
+  /**
+   * Stops the running turn of one of `fromId`'s own sub-sessions. Returns whether it was working.
+   * @throws {Error} when `childId` is not a direct sub-session of `fromId`.
+   */
+  stopChild(fromId: string, childId: string): boolean {
+    this.requireChild(fromId, childId);
+    const working = this.isRunning(childId);
+    this.stop(childId);
+    return working;
+  }
+
+  /**
+   * Archives one of `fromId`'s own sub-sessions with its own sub-sessions.
+   * @throws {Error} when it is not a direct sub-session, or it or one of its sub-sessions is working or has a terminal open.
+   */
+  archiveChild(fromId: string, childId: string): void {
+    this.requireChild(fromId, childId);
+    const family = [this.store.requireSession(childId), ...this.store.listDescendants(childId)];
+    if (family.some((member) => this.isRunning(member.id) || this.terminals.has(member.id))) {
+      throw new Error("It or one of its sub-sessions is still working or has a terminal open. Stop it first.");
+    }
+    this.store.setArchived(
+      family.map((member) => member.id),
+      Date.now(),
+    );
+    this.changed();
+  }
+
+  private requireChild(fromId: string, childId: string): void {
+    if (this.store.getSession(childId)?.parentId !== fromId) throw new Error("A session can only stop or archive its own sub-sessions.");
+  }
+
+  /** Moves the task a session is in the middle of to a copy of its conversation, which starts at once on `plan`. */
+  handOff(sessionId: string, title: string, plan: string): Session {
+    const source = this.store.requireSession(sessionId);
+    const copy = this.store.updateSession(this.fork(sessionId).id, { title: truncate(title, 60) });
+    this.system(sessionId, `Handed "${copy.title}" off to its own session.`);
+    this.deliver(copy.id, `[Handed off from "${source.title}": carry on with this task here]\n${plan}`);
+    return copy;
+  }
+
+  /**
+   * Starts or dismisses a task an agent proposed in `sessionId`, and returns the proposal as it now stands.
+   * @throws {Error} when there is no such proposal, it was already answered, or it is too old to start.
+   */
+  async answerProposal(sessionId: string, itemId: number, start: boolean): Promise<SessionItem> {
+    const item = this.store.getItem(sessionId, itemId);
+    if (!item || item.kind !== "proposal") throw new Error("No such proposed task.");
+    if (item.status !== "open") throw new Error("This proposed task was already answered.");
+    let answered: SessionItem = { ...item, status: "dismissed" };
+    if (start) {
+      if (Date.now() - item.createdAt > PROPOSAL_LIFETIME_MS) throw new Error("This proposed task is more than a week old. Ask for it again.");
+      const child = await this.startChild(sessionId, { title: item.title, prompt: item.prompt, worktree: item.worktree });
+      answered = { ...item, status: "started", childId: child.id };
+    }
+    this.updateItem(sessionId, answered);
+    return answered;
   }
 
   /** The sessions a session may talk to: its parent and its direct sub-sessions. */

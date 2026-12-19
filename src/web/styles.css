@@ -2808,3 +2808,51 @@ dialog select {
   border: 0;
   background: #fff;
 }
+
+/* A task an agent proposed */
+
+.proposal {
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.proposal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.proposal-head .label {
+  color: var(--muted);
+}
+
+.proposal-head .title {
+  font-weight: 500;
+}
+
+.proposal .brief {
+  margin: 6px 0 8px;
+  color: var(--muted);
+}
+
+.proposal .brief summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.proposal .brief[open] {
+  color: var(--text);
+}
+
+.proposal.dismissed,
+.proposal.started {
+  opacity: 0.75;
+}
+
+.proposal .muted {
+  color: var(--muted);
+  font-size: 13px;
+}

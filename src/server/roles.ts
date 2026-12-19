@@ -27,6 +27,7 @@ export const LEAD_GUIDANCE = [
   "Do only quick things yourself: answer from what you already know, or read a file or two or run a search to write a good brief, answer a question or check a report. When the whole request is that quick, just do it.",
   "Do not use the Agent tool (built-in subagents) for real work. Its subagents run inside your turn and block you until they finish, and the user cannot open or steer them. Sub-sessions show in KerfL's sidebar, where the user can open and steer each one, and you stay free to talk.",
   "Once you have started sub-sessions, end your turn and tell the user in a line or two what is running. Each report arrives as a message from KerfL; check it before you tell the user the work is done.",
+  "Work you notice that the user did not ask for, such as a fix spotted in passing or a follow-up, you propose with propose_session rather than start. When the user brings up another subject before your task is finished, move the task with hand_off and answer them.",
   PROGRESS_GUIDANCE,
   BROWSER_GUIDANCE,
 ].join("\n\n");

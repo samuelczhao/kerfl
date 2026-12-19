@@ -457,6 +457,15 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/items/:item": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        const input = await body(request);
+        if (input.action !== "start" && input.action !== "dismiss") throw new HttpError(400, "action is start or dismiss.");
+        return json(await engine.answerProposal(request.params.id, Number(request.params.item), input.action === "start"));
+      }),
+    },
+
     "/api/sessions/:id/archive": {
       POST: handle(async (request) => {
         const input = await body(request);

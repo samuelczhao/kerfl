@@ -67,6 +67,46 @@ const TOOLS = [
     },
   },
   {
+    name: "stop_session",
+    description: "Stop the running turn of one of your sub-sessions. What it already said is kept, and you can send it a follow-up later.",
+    inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
+  },
+  {
+    name: "archive_session",
+    description: "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked. It must not be working.",
+    inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
+  },
+  {
+    name: "propose_session",
+    description:
+      "Propose a task the user has not asked for, such as a fix you spotted in passing or a follow-up your work turned up. " +
+      "It shows as a card the user starts with a click, as a sub-session of yours with this brief, or dismisses; nothing starts until they click. " +
+      "For work the user asked for, use start_session instead. One card per independent task, at most three per turn.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "A short name for the task, a few words." },
+        prompt: { type: "string", description: "The complete brief: the goal, the files or area, and what done looks like." },
+        worktree: { type: "boolean", description: "Give it its own git worktree and branch, for a task that edits files." },
+      },
+      required: ["title", "prompt"],
+    },
+  },
+  {
+    name: "hand_off",
+    description:
+      "Give your current task a session of its own, because the user has just written about something else and should get an answer here. " +
+      "The new session has a copy of this conversation and sets to work on remaining_plan at once. From then on leave the task to it, and turn to what the user wrote.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "A short name for that task." },
+        remaining_plan: { type: "string", description: "The steps still to take, the files they concern, and how to tell that the task is finished." },
+      },
+      required: ["title", "remaining_plan"],
+    },
+  },
+  {
     name: "update_todos",
     description:
       "Keep the to-do list the user sees under your latest message. For any task with more than one step, send the whole list " +
@@ -197,6 +237,32 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     );
   }
   if (name === "list_sessions") return text(JSON.stringify(engine.family(sessionId), null, 2));
+  if (name === "stop_session") {
+    return text(engine.stopChild(sessionId, String(args.session ?? "")) ? "Stopped." : "It was not working.");
+  }
+  if (name === "archive_session") {
+    engine.archiveChild(sessionId, String(args.session ?? ""));
+    return text("Archived.");
+  }
+  if (name === "propose_session") {
+    if (typeof args.title !== "string" || !args.title.trim() || typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("title and prompt are required.");
+    engine.addItem(sessionId, {
+      kind: "proposal",
+      title: truncate(args.title.trim(), 60),
+      prompt: args.prompt.trim(),
+      worktree: args.worktree === true,
+      status: "open",
+      childId: null,
+    });
+    return text("Proposed. The user starts it with a click; do not start it yourself.");
+  }
+  if (name === "hand_off") {
+    if (typeof args.title !== "string" || !args.title.trim() || typeof args.remaining_plan !== "string" || !args.remaining_plan.trim()) {
+      throw new Error("title and remaining_plan are required.");
+    }
+    const copy = engine.handOff(sessionId, args.title.trim(), args.remaining_plan.trim());
+    return text(`Handed off to the session "${copy.title}". Leave that task to it, and answer what the user just wrote.`);
+  }
   if (name === "update_todos") {
     engine.setTodos(sessionId, parseTodos(args.items));
     return text("Updated.");

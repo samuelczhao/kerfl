@@ -40,3 +40,31 @@ test("an agent can show any viewable file except one in a hidden folder or a key
   expect(sendableFile("server.key", root)).toBeNull();
   expect(sendableFile("missing.png", root)).toBeNull();
 });
+
+test("a proposed task starts as a sub-session once, or is dismissed", async () => {
+  const { Engine } = await import("../src/server/engine.ts");
+  const { store, id } = storeWithSession();
+  const engine = new Engine(store, { accounts: [{ id: "a", vendor: "claude" }] } as any, {});
+  const proposal = engine.addItem(id, { kind: "proposal", title: "Fix typo", prompt: "Fix it.", worktree: false, status: "open", childId: null });
+  const dismissed = engine.addItem(id, { kind: "proposal", title: "Other", prompt: "Other.", worktree: false, status: "open", childId: null });
+  expect(await engine.answerProposal(id, dismissed.id, false)).toMatchObject({ status: "dismissed", childId: null });
+  const started = await engine.answerProposal(id, proposal.id, true);
+  expect(started).toMatchObject({ status: "started" });
+  if (started.kind !== "proposal") throw new Error("not a proposal");
+  expect(store.getSession(started.childId!)?.parentId).toBe(id);
+  await expect(engine.answerProposal(id, proposal.id, true)).rejects.toThrow("already answered");
+  expect(typeof engine.stopChild(id, started.childId!)).toBe("boolean");
+  expect(() => engine.stopChild(started.childId!, id)).toThrow("its own sub-sessions");
+});
+
+test("a handed-off task continues in a copy of the conversation under its own title", async () => {
+  const { Engine } = await import("../src/server/engine.ts");
+  const { store, id } = storeWithSession();
+  store.appendMessage(id, { role: "user", vendor: null, accountId: null, text: "build the thing" });
+  const engine = new Engine(store, { accounts: [{ id: "a", vendor: "claude" }] } as any, {});
+  const copy = engine.handOff(id, "Build the thing", "Finish step 3.");
+  expect(copy).toMatchObject({ title: "Build the thing", parentId: null });
+  expect(store.listMessages(copy.id).map((message) => message.text)).toContain("build the thing");
+  expect(store.listMessages(copy.id).find((message) => message.role === "note")?.text).toContain("Finish step 3.");
+  expect(store.listMessages(id).at(-1)?.text).toContain("Handed");
+});
