@@ -1331,11 +1331,11 @@ function renderApprovals(): void {
         button.addEventListener("click", () => void answerApproval(request.id, decision));
         choices.append(button);
       };
-      choice("Allow", "allow", "button primary");
-      if (request.canAlwaysAllow) choice(`Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
+      choice(request.allowLabel ?? "Allow", "allow", "button primary");
+      if (request.canAlwaysAllow) choice(request.alwaysLabel ?? `Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
       choice("Deny", "deny", "button");
       card.append(question, el("pre", undefined, request.detail), choices);
-      const mode = current ? ASKING_MODES[current.access] : undefined;
+      const mode = current && !request.allowLabel ? ASKING_MODES[current.access] : undefined;
       if (mode) {
         const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
         const useAuto = el("button", "link-button", "Use Auto mode");

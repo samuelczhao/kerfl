@@ -6,6 +6,7 @@ import { KeepAwake } from "./awake.ts";
 import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
 import { loadConfig, kerflHome } from "./config.ts";
 import { startingModel } from "./defaults.ts";
+import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
@@ -25,7 +26,14 @@ if (await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.time
   console.error(`Another KerfL is already running on port ${port}, so this one is stopping.`);
   process.exit(0);
 }
+const computer = new Computer(
+  new ScreenHelper(),
+  store,
+  (sessionId, tool, ask, signal) => engine.requestApproval(sessionId, tool, {}, signal, ask),
+  (sessionId) => store.requireSession(sessionId).access,
+);
 const engine = new Engine(store, config, drivers, {
+  computer,
   checkpoint: checkpointWorkingFolder,
   toolServerUrl: (sessionId, options) => `http://127.0.0.1:${port}/mcp/${sessionId}${options?.refuseCalls ? "?side=1" : ""}`,
   createWorktree: addWorktree,

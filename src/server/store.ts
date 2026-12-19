@@ -28,6 +28,9 @@ export class Store {
         name TEXT NOT NULL, summary TEXT NOT NULL, result TEXT, ok INTEGER, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS tool_calls_by_session ON tool_calls (session_id, id);
+      CREATE TABLE IF NOT EXISTS computer_apps (
+        bundle_id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_at INTEGER NOT NULL
+      );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -314,6 +317,18 @@ export class Store {
   importedUntilTimes(): Map<string, number> {
     const rows = this.db.query("SELECT id, imported_until FROM sessions WHERE imported_until IS NOT NULL").all() as { id: string; imported_until: number }[];
     return new Map(rows.map((row) => [row.id, row.imported_until]));
+  }
+
+  /** Apps the user let every session use with computer use, by bundle id. */
+  alwaysAllowedApps(): { bundleId: string; name: string }[] {
+    return (this.db.query("SELECT bundle_id, name FROM computer_apps ORDER BY name").all() as { bundle_id: string; name: string }[]).map((row) => ({
+      bundleId: row.bundle_id,
+      name: row.name,
+    }));
+  }
+
+  allowAppAlways(bundleId: string, name: string): void {
+    this.db.query("INSERT OR REPLACE INTO computer_apps (bundle_id, name, allowed_at) VALUES (?, ?, ?)").run(bundleId, name, Date.now());
   }
 
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {

@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
@@ -77,12 +78,25 @@ export interface ApprovalRequest {
   detail: string;
   /** False for tools too broad to approve once and for all, such as a shell. */
   canAlwaysAllow: boolean;
+  /** Set for a question KerfL asks itself: the words on its allow and "always" buttons. */
+  allowLabel?: string;
+  alwaysLabel?: string;
   questions?: AgentQuestion[];
   plan?: string;
   createdAt: number;
 }
 
-export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, unknown> } | { behavior: "deny"; message: string };
+export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, unknown>; always?: boolean } | { behavior: "deny"; message: string };
+
+/**
+ * A question KerfL puts to the user itself rather than one Claude Code asks: it is asked whatever the session's
+ * access, `detail` is what the card shows, and choosing `alwaysLabel` resolves with `always` for the caller to keep.
+ */
+export interface KerflAsk {
+  detail: string;
+  allowLabel: string;
+  alwaysLabel: string;
+}
 
 /** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
 const AFTER_PLAN_ACCESS = "auto";
@@ -157,6 +171,8 @@ export interface EngineOptions {
   /** Reports who an account is logged in as. */
   identify?: (account: Account) => Promise<AccountIdentity>;
   worktreeRoot?: string;
+  /** Computer use on this Mac, served to every session's agent. */
+  computer?: Computer;
 }
 
 export interface ChildRequest {
@@ -214,6 +230,8 @@ export class Engine {
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
   private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
+  /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
+  private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
   private readonly alwaysAllowed = new Map<string, Set<string>>();
@@ -228,6 +246,10 @@ export class Engine {
     private readonly drivers: Partial<Record<Vendor, Driver | AdoptingDriver>>,
     private readonly options: EngineOptions = {},
   ) {}
+
+  get computer(): Computer | null {
+    return this.options.computer ?? null;
+  }
 
   subscribe(sessionId: string, listener: (event: UiEvent) => void): () => void {
     const set = this.subscribers.get(sessionId) ?? new Set();
@@ -820,9 +842,10 @@ export class Engine {
    * Asks the user whether the agent in `sessionId` may make one tool call, and resolves with their answer.
    * Resolves as a denial if the turn ends or `signal` aborts first.
    */
-  requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
+  requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal, ask?: KerflAsk): Promise<ApprovalAnswer> {
     const session = this.store.requireSession(sessionId);
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
+    if (ask) return this.ask(sessionId, tool, ask, signal);
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
     if (this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
@@ -841,10 +864,32 @@ export class Engine {
       ...(plan !== undefined ? { plan } : {}),
       createdAt: Date.now(),
     };
+    return this.waitForAnswer(request, input, signal);
+  }
+
+  private ask(sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal): Promise<ApprovalAnswer> {
+    const request: ApprovalRequest = {
+      id: crypto.randomUUID(),
+      sessionId,
+      tool,
+      summary: truncate(ask.detail.split("\n")[0] ?? "", 240),
+      detail: truncate(ask.detail, APPROVAL_DETAIL_CHARS),
+      canAlwaysAllow: true,
+      allowLabel: ask.allowLabel,
+      alwaysLabel: ask.alwaysLabel,
+      createdAt: Date.now(),
+    };
+    this.kerflAsks.add(request.id);
+    return this.waitForAnswer(request, {}, signal);
+  }
+
+  private waitForAnswer(request: ApprovalRequest, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
+    const sessionId = request.sessionId;
     this.approvalInputs.set(request.id, input);
     return new Promise((resolve) => {
       const settle = (answer: ApprovalAnswer) => {
         this.approvalInputs.delete(request.id);
+        this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
@@ -871,6 +916,11 @@ export class Engine {
   ): void {
     const entry = this.approvals.get(approvalId);
     if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
+    if (this.kerflAsks.has(approvalId)) {
+      if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." });
+      else entry.settle({ behavior: "allow", ...(decision === "allow_always" ? { always: true } : {}) });
+      return;
+    }
     if (decision === "allow_always" && entry.request.canAlwaysAllow) {
       const tools = this.alwaysAllowed.get(sessionId) ?? new Set();
       tools.add(entry.request.tool);
@@ -946,6 +996,7 @@ export class Engine {
       this.live.delete(sessionId);
       this.steering.delete(sessionId);
       this.accessSetters.delete(sessionId);
+      this.options.computer?.releaseInput(sessionId);
       for (const entry of [...this.approvals.values()]) {
         if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
       }

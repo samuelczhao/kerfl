@@ -1,3 +1,4 @@
+import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import type { Engine } from "./engine.ts";
 import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
@@ -94,12 +95,13 @@ const TOOLS = [
       required: ["tool_name"],
     },
   },
+  ...COMPUTER_TOOLS,
 ] as const;
 
 /** A tool call that waits on the user and so may take minutes to answer. */
 export function waitsOnUser(request: unknown): boolean {
   const call = request as RpcRequest | null;
-  return call?.method === "tools/call" && call.params?.name === "approve";
+  return call?.method === "tools/call" && (call.params?.name === "approve" || call.params?.name === "computer_request_access");
 }
 
 /** Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. */
@@ -126,6 +128,10 @@ function resolveTarget(engine: Engine, sessionId: string, target: unknown): stri
 }
 
 async function callTool(engine: Engine, store: Store, sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal) {
+  if (COMPUTER_TOOL_NAMES.has(name)) {
+    if (!engine.computer) throw new Error("Computer use is not available in this KerfL.");
+    return engine.computer.call(sessionId, name, args, signal);
+  }
   if (name === "approve") {
     return text(JSON.stringify(await engine.requestApproval(sessionId, String(args.tool_name ?? "unknown tool"), args.input ?? {}, signal)));
   }
