@@ -1,5 +1,19 @@
 import { Database } from "bun:sqlite";
-import type { Access, Attachment, Effort, Message, MessageRole, Session, SessionItem, SessionItemBody, TodoItem, ToolCall, Vendor, VendorCursor } from "./types.ts";
+import type {
+  Access,
+  Attachment,
+  Effort,
+  Message,
+  MessageRole,
+  Session,
+  SessionItem,
+  SessionItemBody,
+  TodoItem,
+  ToolCall,
+  UsageReading,
+  Vendor,
+  VendorCursor,
+} from "./types.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -35,6 +49,17 @@ export class Store {
       CREATE INDEX IF NOT EXISTS session_items_by_session ON session_items (session_id, id);
       CREATE TABLE IF NOT EXISTS computer_apps (
         bundle_id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS waiting (
+        session_id TEXT NOT NULL, kind TEXT NOT NULL, items TEXT NOT NULL,
+        PRIMARY KEY (session_id, kind)
+      );
+      CREATE TABLE IF NOT EXISTS account_states (
+        account_id TEXT PRIMARY KEY, limited_until INTEGER, logged_out INTEGER NOT NULL, usage TEXT
+      );
+      CREATE TABLE IF NOT EXISTS open_turns (
+        session_id TEXT PRIMARY KEY, origin TEXT NOT NULL, started_at INTEGER NOT NULL,
+        waiting_on_user INTEGER NOT NULL, restarts INTEGER NOT NULL, interrupted_at INTEGER
       );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
@@ -362,6 +387,66 @@ export class Store {
     this.db.query("INSERT OR REPLACE INTO computer_apps (bundle_id, name, allowed_at) VALUES (?, ?, ?)").run(bundleId, name, Date.now());
   }
 
+  /** One kind of list of what waits to go to each session, as it was last saved; it saves itself on every change. */
+  waitingLists<T>(kind: WaitingKind): WaitingLists<T> {
+    const rows = this.db.query("SELECT session_id, items FROM waiting WHERE kind = ?").all(kind) as { session_id: string; items: string }[];
+    const save = (sessionId: string, items: T[] | null) => {
+      if (items?.length) this.db.query("INSERT OR REPLACE INTO waiting (session_id, kind, items) VALUES (?, ?, ?)").run(sessionId, kind, JSON.stringify(items));
+      else this.db.query("DELETE FROM waiting WHERE session_id = ? AND kind = ?").run(sessionId, kind);
+    };
+    return new WaitingLists(new Map(rows.map((row) => [row.session_id, JSON.parse(row.items) as T[]])), save);
+  }
+
+  /** What is known about each account's limits and login, as last saved. */
+  listAccountStates(): SavedAccountState[] {
+    const rows = this.db.query("SELECT * FROM account_states").all() as Record<string, any>[];
+    return rows.map((row) => ({
+      accountId: row.account_id,
+      limitedUntil: row.limited_until ?? null,
+      loggedOut: Boolean(row.logged_out),
+      usage: row.usage ? JSON.parse(row.usage) : null,
+    }));
+  }
+
+  setAccountState(state: SavedAccountState): void {
+    this.db
+      .query("INSERT OR REPLACE INTO account_states (account_id, limited_until, logged_out, usage) VALUES (?, ?, ?, ?)")
+      .run(state.accountId, state.limitedUntil, Number(state.loggedOut), state.usage ? JSON.stringify(state.usage) : null);
+  }
+
+  /** Records that a turn is running in the session, replacing what was recorded for the turn before it. */
+  openTurn(sessionId: string, origin: OpenTurn["origin"], restarts: number): void {
+    this.db
+      .query("INSERT OR REPLACE INTO open_turns (session_id, origin, started_at, waiting_on_user, restarts, interrupted_at) VALUES (?, ?, ?, 0, ?, NULL)")
+      .run(sessionId, origin, Date.now(), restarts);
+  }
+
+  setTurnWaitingOnUser(sessionId: string, waiting: boolean): void {
+    this.db.query("UPDATE open_turns SET waiting_on_user = ? WHERE session_id = ?").run(Number(waiting), sessionId);
+  }
+
+  /** Records that a turn cut off by a restart was not carried on, so the session waits on the user. */
+  markTurnInterrupted(sessionId: string, at: number): void {
+    this.db.query("UPDATE open_turns SET interrupted_at = ? WHERE session_id = ?").run(at, sessionId);
+  }
+
+  closeTurn(sessionId: string): void {
+    this.db.query("DELETE FROM open_turns WHERE session_id = ?").run(sessionId);
+  }
+
+  /** Turns that were running when the app last stopped, and those it found that way before and left for the user. */
+  listOpenTurns(): OpenTurn[] {
+    const rows = this.db.query("SELECT * FROM open_turns ORDER BY started_at").all() as Record<string, any>[];
+    return rows.map((row) => ({
+      sessionId: row.session_id,
+      origin: row.origin,
+      startedAt: row.started_at,
+      waitingOnUser: Boolean(row.waiting_on_user),
+      restarts: row.restarts,
+      interruptedAt: row.interrupted_at ?? null,
+    }));
+  }
+
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {
     this.db
       .query(
@@ -370,6 +455,57 @@ export class Store {
            native_session_id = excluded.native_session_id, seen_seq = excluded.seen_seq, fork_on_resume = excluded.fork_on_resume`,
       )
       .run(sessionId, vendor, cursor.nativeSessionId, cursor.seenSeq, Number(Boolean(cursor.forkOnResume)));
+  }
+}
+
+/** What waits to go to a session: messages from other sessions, and the user's queued messages and their files. */
+export type WaitingKind = "inbox" | "queued" | "queued_files";
+
+/** An account's limits and login as KerfL last knew them; `limitedUntil` is in ms. */
+export interface SavedAccountState {
+  accountId: string;
+  limitedUntil: number | null;
+  loggedOut: boolean;
+  usage: (UsageReading & { checkedAt: number }) | null;
+}
+
+/**
+ * A turn that was running when this was last saved. `restarts` counts how often it was already carried on after
+ * a restart cut it off; `interruptedAt` is set once a restart cut it off and it was left for the user.
+ */
+export interface OpenTurn {
+  sessionId: string;
+  origin: "user" | "session";
+  startedAt: number;
+  waitingOnUser: boolean;
+  restarts: number;
+  interruptedAt: number | null;
+}
+
+/** A list per session that saves each change as it is made, so what it holds is back after a restart. */
+export class WaitingLists<T> {
+  constructor(
+    private readonly lists: Map<string, T[]>,
+    private readonly save: (sessionId: string, items: T[] | null) => void,
+  ) {}
+
+  get(sessionId: string): T[] | undefined {
+    return this.lists.get(sessionId);
+  }
+
+  set(sessionId: string, items: T[]): this {
+    this.lists.set(sessionId, items);
+    this.save(sessionId, items);
+    return this;
+  }
+
+  delete(sessionId: string): boolean {
+    this.save(sessionId, null);
+    return this.lists.delete(sessionId);
+  }
+
+  keys(): string[] {
+    return [...this.lists.keys()];
   }
 }
 

@@ -752,4 +752,9 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
+try {
+  engine.recoverAfterRestart();
+} catch (error) {
+  console.error("Could not pick up after the restart:", error);
+}
 console.log(`KerfL is running at ${server.url}`);

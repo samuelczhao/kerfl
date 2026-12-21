@@ -8,7 +8,7 @@ import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
-import type { Store } from "./store.ts";
+import type { Store, WaitingLists } from "./store.ts";
 import type {
   Access,
   Account,
@@ -48,6 +48,60 @@ const MAX_CHILDREN = 8;
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
 const APPROVAL_DETAIL_CHARS = 4000;
+
+/** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
+const UNREACHABLE_TEXT =
+  /can't reach the api|cannot reach the api|unable to connect to (the )?api|connection error|fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT/i;
+/** How many times one turn carries on by itself after losing the network, before it stops and says so. */
+const MAX_RECONNECTS = 3;
+/**
+ * While the network is down: the waits between checks that the API answers, each in turn and then the last
+ * one again, and the most waiting before giving up. Waiting is counted in these steps, so hours the Mac spends
+ * asleep do not use it up and a turn cut off overnight still carries on when the Mac wakes.
+ */
+const NETWORK_WAIT = { delaysMs: [15_000, 30_000, 60_000, 120_000, 300_000], budgetMs: 6 * 60 * 60 * 1000 };
+const REACHABLE_TIMEOUT_MS = 10_000;
+/** Where each vendor's agent sends its requests, and the setting in an account's environment that moves it. */
+const API_URLS: Partial<Record<Vendor, { url: string; env: string }>> = {
+  claude: { url: "https://api.anthropic.com", env: "ANTHROPIC_BASE_URL" },
+  codex: { url: "https://api.openai.com", env: "OPENAI_BASE_URL" },
+};
+
+/**
+ * Whether the API the account's agent talks to answers from this Mac now. Any HTTP reply counts, so the check
+ * needs no login and uses no usage; only a failure to connect means the network is still out.
+ */
+export async function apiReachable(account: Account, signal: AbortSignal): Promise<boolean> {
+  const api = API_URLS[account.vendor];
+  if (!api) return true;
+  try {
+    await fetch(account.env?.[api.env] ?? api.url, { method: "HEAD", signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABLE_TIMEOUT_MS)]) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits `ms`, or less when `signal` aborts first; resolves false when it did. */
+function pause(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(false);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function duration(ms: number): string {
+  const [count, unit] = ms >= 60 * 60 * 1000 ? [Math.round(ms / (60 * 60 * 1000)), "hour"] : [Math.max(1, Math.round(ms / 60_000)), "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
 
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
@@ -213,6 +267,10 @@ export interface EngineOptions {
   computer?: Computer;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
   shell?: ShellPort;
+  /** Whether the account's API answers now; a turn cut off by lost network waits for this. Defaults to `apiReachable`. */
+  apiReachable?: (account: Account, signal: AbortSignal) => Promise<boolean>;
+  /** How long to wait between those checks and in all, in ms, in place of the defaults. */
+  networkWait?: { delaysMs: number[]; budgetMs: number };
 }
 
 /** A session's shell in the side panel, as its agent reaches it. */
@@ -256,7 +314,8 @@ interface CutOff {
   unread: Message[];
 }
 const NOTHING_DONE: CutOff = { producedOutput: false, lostTasks: 0, unread: [] };
-type AttemptResult = { retry: CutOff } | { end: AttemptEnd };
+/** `offline` carries the error when the attempt was cut off because its API could not be reached; it is retried on the same account. */
+type AttemptResult = { retry: CutOff; offline?: string } | { end: AttemptEnd };
 
 /**
  * Runs turns for sessions and decides what happens when an account cannot continue: another account of
@@ -278,12 +337,12 @@ export class Engine {
   /** The messages handed into each running attempt, oldest first. */
   private readonly steered = new Map<string, Message[]>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
-  private readonly queuedFiles = new Map<string, Attachment[]>();
-  private readonly inbox = new Map<string, string[]>();
+  private readonly queuedFiles: WaitingLists<Attachment>;
+  private readonly inbox: WaitingLists<string>;
   /** Sessions whose agent has answered everything and only waits on background tasks, so it can take what is in `inbox`. */
   private readonly onlyWaiting = new Set<string>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
-  private readonly queued = new Map<string, string[]>();
+  private readonly queued: WaitingLists<string>;
   private readonly waiting = new Set<string>();
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
@@ -304,7 +363,17 @@ export class Engine {
     private readonly config: Config,
     private readonly drivers: Partial<Record<Vendor, Driver | AdoptingDriver>>,
     private readonly options: EngineOptions = {},
-  ) {}
+  ) {
+    this.inbox = store.waitingLists("inbox");
+    this.queued = store.waitingLists("queued");
+    this.queuedFiles = store.waitingLists("queued_files");
+    const now = Date.now();
+    for (const saved of store.listAccountStates()) {
+      const limitedUntil = saved.limitedUntil && saved.limitedUntil > now ? saved.limitedUntil : null;
+      this.accountState.set(saved.accountId, { limitedUntil, loggedOut: saved.loggedOut, usage: saved.usage });
+      if (limitedUntil !== saved.limitedUntil) this.saveAccount(saved.accountId);
+    }
+  }
 
   get computer(): Computer | null {
     return this.options.computer ?? null;
@@ -427,6 +496,7 @@ export class Engine {
             if (outcome.status === "logged_out") state.loggedOut = true;
             if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
             if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
+            this.saveAccount(account.id);
           }),
         ),
       )
@@ -451,7 +521,9 @@ export class Engine {
       this.config.accounts.map(async (account) => {
         const identity = await identify(account);
         this.identities.set(account.id, identity);
-        if (identity.loggedIn !== null) this.state(account.id).loggedOut = !identity.loggedIn;
+        if (identity.loggedIn === null || this.state(account.id).loggedOut === !identity.loggedIn) return;
+        this.state(account.id).loggedOut = !identity.loggedIn;
+        this.saveAccount(account.id);
       }),
     )
       .then(() => {
@@ -491,15 +563,54 @@ export class Engine {
   }
 
   /**
-   * Runs the session's last message again after its turn failed, without posting it a second time.
+   * Runs the session's last message again after its turn failed, without posting it a second time. A turn a
+   * restart cut off and left for the user carries on from where it stopped instead.
    * @throws {Error} when the session is working, has its terminal open, or has no message to retry.
    */
   async retry(sessionId: string): Promise<void> {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) throw new Error("This session is already working.");
+    const interrupted = this.store.listOpenTurns().find((turn) => turn.sessionId === sessionId && turn.interruptedAt !== null);
+    if (interrupted) return this.runTurn(sessionId, CONTINUE_PROMPT, null, interrupted.origin);
     const last = this.store.listMessages(sessionId).findLast((message) => message.role === "user");
     if (!last) throw new Error("There is no message to retry.");
     await this.runTurn(sessionId, last.text, last.seq, "user", last.attachments ?? []);
+  }
+
+  /**
+   * Picks up after KerfL restarted. A turn the restart cut off carries on with the continue prompt when it was at
+   * work: not waiting on the user's answer, and not already carried on after an earlier restart. Any other is left
+   * for the user, marked failed with a note saying why, and Retry carries it on. Then what waited to go to a
+   * session goes out as it would have when its turn ended.
+   */
+  recoverAfterRestart(): void {
+    for (const turn of this.store.listOpenTurns()) {
+      const session = this.store.getSession(turn.sessionId);
+      if (!session) this.store.closeTurn(turn.sessionId);
+      if (!session || this.isRunning(session.id)) continue;
+      if (turn.interruptedAt !== null) {
+        this.failed.set(session.id, turn.interruptedAt);
+        continue;
+      }
+      if (!turn.waitingOnUser && turn.restarts === 0) {
+        this.system(session.id, "KerfL restarted while this turn was running, so the turn carries on from where it stopped.");
+        this.runTurn(session.id, CONTINUE_PROMPT, null, turn.origin, [], turn.restarts + 1).catch((error) => console.error(`[${session.id}]`, error));
+        continue;
+      }
+      const why = turn.waitingOnUser
+        ? "while this turn was waiting for your answer"
+        : "while this turn was running, after it had already carried on from an earlier restart";
+      const at = Date.now();
+      this.store.markTurnInterrupted(session.id, at);
+      this.failed.set(session.id, at);
+      this.system(session.id, `KerfL restarted ${why}, so the turn stopped. Retry or send a message to carry on.`, true);
+    }
+    for (const sessionId of new Set([...this.queued.keys(), ...this.inbox.keys()])) {
+      if (!this.store.getSession(sessionId) || this.isRunning(sessionId)) continue;
+      this.sendQueued(sessionId, "ok");
+      this.drain(sessionId);
+    }
+    this.changed();
   }
 
   /**
@@ -731,6 +842,7 @@ export class Engine {
       const state = this.state(account.id);
       if (trouble.status === "logged_out") state.loggedOut = true;
       else state.limitedUntil = trouble.resetsAt ? trouble.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+      this.saveAccount(account.id);
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
     }
     if (!this.isUnavailable(account.id)) return true;
@@ -1061,11 +1173,13 @@ export class Engine {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
+        this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
         this.changed();
       };
       this.approvals.set(request.id, { request, settle });
+      this.store.setTurnWaitingOnUser(sessionId, true);
       signal?.addEventListener("abort", () => settle({ behavior: "deny", message: "The request was cancelled." }), { once: true });
       this.emit(sessionId, { kind: "approval", request });
       this.changed();
@@ -1137,9 +1251,18 @@ export class Engine {
     this.runTurn(sessionId, asGiven("note", text), message.seq, "session").catch((error) => console.error(`[${sessionId}]`, error));
   }
 
-  private async runTurn(sessionId: string, prompt: string, promptSeq: number | null, origin: TurnOrigin, attachments: Attachment[] = []): Promise<void> {
+  /** `restarts` is how often this turn was already carried on after a restart cut it off. */
+  private async runTurn(
+    sessionId: string,
+    prompt: string,
+    promptSeq: number | null,
+    origin: TurnOrigin,
+    attachments: Attachment[] = [],
+    restarts = 0,
+  ): Promise<void> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
+    this.store.openTurn(sessionId, origin, restarts);
     this.startedAt.set(sessionId, Date.now());
     this.live.set(sessionId, []);
     this.waiting.delete(sessionId);
@@ -1152,8 +1275,9 @@ export class Engine {
     try {
       let cutOff = null as CutOff | null;
       const maxAttempts = this.config.accounts.length + 1;
+      let reconnects = 0;
       for (let attempt = 0; ; attempt++) {
-        if (attempt === maxAttempts) {
+        if (attempt - reconnects === maxAttempts) {
           this.keepUnseen(sessionId, cutOff?.unread ?? []);
           const why = "each account this turn moved to ran out of usage or was logged out";
           this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
@@ -1166,6 +1290,14 @@ export class Engine {
         if ("end" in result) {
           end = result.end;
           break;
+        }
+        if (result.offline !== undefined && !controller.signal.aborted) {
+          const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
+          if (gaveUp) {
+            this.keepUnseen(sessionId, result.retry.unread);
+            this.system(sessionId, gaveUp, true);
+            break;
+          }
         }
         if (controller.signal.aborted) {
           this.keepUnseen(sessionId, result.retry.unread);
@@ -1182,6 +1314,7 @@ export class Engine {
     } catch (error) {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`, true);
     } finally {
+      this.store.closeTurn(sessionId);
       this.running.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
@@ -1284,6 +1417,7 @@ export class Engine {
       onEvent: (event) => {
         if (event.type === "usage") {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
+          this.saveAccount(account.id);
           this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
         }
         if (event.type === "context") this.store.setContext(sessionId, event.used, event.window ?? this.store.requireSession(sessionId).contextWindow);
@@ -1336,26 +1470,52 @@ export class Engine {
       this.system(sessionId, "Stopped.");
       return { end: "stopped" };
     }
-    if (outcome.status === "error") {
+    const offline = outcome.status === "error" && UNREACHABLE_TEXT.test(outcome.detail);
+    if (outcome.status === "error" && !offline) {
       this.system(sessionId, `${this.label(account.id)} failed: ${outcome.detail}`, true);
       return { end: "failed" };
     }
 
-    const state = this.state(account.id);
-    if (outcome.status === "logged_out") state.loggedOut = true;
-    else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
-    this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
-    this.changed();
+    if (outcome.status === "limit" || outcome.status === "logged_out") {
+      const state = this.state(account.id);
+      if (outcome.status === "logged_out") state.loggedOut = true;
+      else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+      this.saveAccount(account.id);
+      this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
+      this.changed();
+    }
     const neverRead = result.unread ? steered.slice(-result.unread) : [];
     const lastRead = steered.at(-1 - neverRead.length);
     if (lastRead && lastRead.seq > seenSeq) {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
     }
-    return this.failOver(session, account, {
-      producedOutput: lastWords || handedOverSeq !== null,
-      lostTasks: result.lostTasks ?? 0,
-      unread: neverRead,
-    });
+    const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
+    if (outcome.status === "error") return { retry: leftOff, offline: outcome.detail };
+    return this.failOver(session, account, leftOff);
+  }
+
+  /**
+   * After an attempt lost the network, says so and waits until the session's API answers again. Returns why the turn
+   * stops instead: it lost the network too often, or the network stayed out past the wait budget. Returns null when
+   * the turn may carry on, or when `signal` aborted the wait.
+   */
+  private async waitToReconnect(sessionId: string, detail: string, reconnect: number, signal: AbortSignal): Promise<string | null> {
+    if (reconnect > MAX_RECONNECTS) return `This turn lost the network ${reconnect} times, so it stopped: ${detail} Retry or send a message to carry on.`;
+    const account = this.account(this.store.requireSession(sessionId).accountId);
+    this.system(sessionId, `${this.label(account.id)} lost the network: ${detail} This turn carries on by itself once the API answers again.`);
+    const { delaysMs, budgetMs } = this.options.networkWait ?? NETWORK_WAIT;
+    const reachable = this.options.apiReachable ?? apiReachable;
+    for (let waited = 0, check = 0; ; check++) {
+      const delay = delaysMs[Math.min(check, delaysMs.length - 1)] ?? 0;
+      if (!(await pause(delay, signal))) return null;
+      waited += delay;
+      const back = await reachable(account, signal);
+      if (signal.aborted) return null;
+      if (back) break;
+      if (waited >= budgetMs) return `Gave up after waiting ${duration(budgetMs)} for the network to come back: ${detail} Retry or send a message to carry on.`;
+    }
+    this.system(sessionId, "The network is back, so the turn carries on.");
+    return null;
   }
 
   /** Leaves messages no agent read for the session's next turn to be told about, when no other attempt takes this one over. */
@@ -1416,6 +1576,10 @@ export class Engine {
   private isUnavailable(accountId: string): boolean {
     const state = this.accountState.get(accountId);
     return Boolean(state?.loggedOut || (state?.limitedUntil && state.limitedUntil > Date.now()));
+  }
+
+  private saveAccount(accountId: string): void {
+    this.store.setAccountState({ accountId, ...this.state(accountId) });
   }
 
   private state(accountId: string): AccountState {
