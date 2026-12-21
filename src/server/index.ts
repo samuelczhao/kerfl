@@ -12,7 +12,7 @@ import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
 import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mentionableFiles } from "./git.ts";
 import { readIdentity } from "./identity.ts";
-import { handleMcp, waitsOnUser } from "./mcp.ts";
+import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { Store } from "./store.ts";
@@ -262,39 +262,6 @@ function handle(handler: (request: Bun.BunRequest<any>) => Promise<Response> | R
       return json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   };
-}
-
-/**
- * Answers a slow tool call as an event stream, so the connection carries a keep-alive while the user decides
- * and the agent's client does not give up on it. Closing the connection aborts `abort`.
- */
-function eventStreamReply(reply: Promise<object | null>, abort: AbortController): Response {
-  const encoder = new TextEncoder();
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      const write = (chunk: string) => {
-        try {
-          controller.enqueue(encoder.encode(chunk));
-        } catch {
-          abort.abort();
-        }
-      };
-      heartbeat = setInterval(() => write(": keep-alive\n\n"), 15_000);
-      reply.then((message) => {
-        clearInterval(heartbeat);
-        if (message) write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
-        try {
-          controller.close();
-        } catch {}
-      });
-    },
-    cancel() {
-      clearInterval(heartbeat);
-      abort.abort();
-    },
-  });
-  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
 }
 
 function background(sessionId: string, work: Promise<void>): void {
@@ -629,7 +596,7 @@ const server = Bun.serve({
         if (waitsOnUser(message) && !side) {
           const abort = new AbortController();
           request.signal.addEventListener("abort", () => abort.abort(), { once: true });
-          return eventStreamReply(handleMcp(engine, store, request.params.id, message, abort.signal), abort);
+          return waitingReply(message, handleMcp(engine, store, request.params.id, message, abort.signal), abort);
         }
         if (Array.isArray(message)) {
           const replies = (await Promise.all(message.map((item) => handleMcp(engine, store, request.params.id, item, undefined, side)))).filter(Boolean);
