@@ -5,6 +5,7 @@ import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
+import { keepEnd, reportBody } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
@@ -1211,7 +1212,7 @@ export class Engine {
       failed: "failed its turn",
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",
     };
-    const body = replies.length > 0 ? truncate(replies.join("\n\n"), REPORT_CHARS) : "(no reply text)";
+    const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
     this.deliver(session.parentId!, `[Sub-session "${session.title}" (${session.id}) ${outcome[end]}. Its report:]\n${body}`);
   }
 
@@ -1409,7 +1410,7 @@ export class Engine {
 
   private lastReply(sessionId: string): string | null {
     const reply = this.store.listMessages(sessionId).findLast((message) => message.role === "assistant");
-    return reply ? truncate(reply.text, 600) : null;
+    return reply ? keepEnd(reply.text, 600) : null;
   }
 
   private isUnavailable(accountId: string): boolean {

@@ -173,6 +173,51 @@ test("a sub-session starts on its parent's account and its report comes back as 
   expect(ctx.engine.family(ctx.session.id).map((member) => [member.relation, member.activity])).toEqual([["child", "idle"]]);
 });
 
+test("a long sub-session report reaches its lead with the final reply's ending, not just the opening narration", async () => {
+  const narration = Array.from({ length: 4 }, (_, index) => `Step ${index}: ${"working through the merge. ".repeat(80)}`);
+  const final = `Merged main.\n${"Checked every conflict. ".repeat(100)}\n48 tests pass. Commit 1a2b3c4.\nLeft: pick a name for the option.`;
+  const ctx = setup((request) => {
+    if (!request.prompt.includes("Brief from the parent")) return reply("parent noted", "native");
+    for (const part of narration) request.onReply?.(part);
+    return reply(final, "child-native");
+  });
+
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Merge main", prompt: "merge main" });
+  await settle(ctx);
+
+  const report = ctx.store.listMessages(ctx.session.id).find((message) => message.text.startsWith(`[Sub-session "Merge main"`))!.text;
+  const body = report.slice(report.indexOf("\n") + 1);
+  expect(narration.join("\n\n").length + final.length).toBeGreaterThan(6000);
+  expect(body.length).toBeLessThanOrEqual(6000);
+  expect(body.endsWith(final)).toBe(true);
+  expect(body).toContain("earlier replies from this turn");
+  expect(body).toContain(narration.at(-1)!);
+  expect(body).not.toContain("Step 0:");
+
+  const read = (await handleMcp(ctx.engine, ctx.store, ctx.session.id, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "read_session", arguments: { session: child.id } },
+  })) as { result: { content: { text: string }[] } };
+  const text = read.result.content[0]!.text;
+  expect(text).toContain(narration[0]!);
+  expect(text.endsWith(`assistant: ${final}`)).toBe(true);
+});
+
+test("a lead's list of sub-sessions shows the end of each one's last reply", async () => {
+  const final = `Merged main.\n${"Checked every conflict. ".repeat(60)}\nLeft: pick a name for the option.`;
+  const ctx = setup((request) => reply(request.prompt.includes("Brief from the parent") ? final : "parent noted", "native"));
+
+  await ctx.engine.startChild(ctx.session.id, { title: "Merge main", prompt: "merge main" });
+  await settle(ctx);
+
+  const shown = ctx.engine.family(ctx.session.id)[0]!.lastReply!;
+  expect(shown.length).toBe(600);
+  expect(shown.startsWith("…")).toBe(true);
+  expect(final.endsWith(shown.slice(1))).toBe(true);
+});
+
 test("a sub-session starts on Opus at extra high, whatever its parent runs on", async () => {
   const ctx = setup(() => reply("ok", "native"));
   ctx.store.updateSession(ctx.session.id, { model: "sonnet", effort: "low" });
