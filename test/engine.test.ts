@@ -90,6 +90,31 @@ test("when every Claude account is out, the session waits for the user instead o
   expect(ask?.kind === "needs_switch" && ask.options.map((option) => option.id)).toEqual(["codex-a"]);
 });
 
+test("a turn that runs out of attempts says so, and a message its agents never read goes to the next turn", async () => {
+  let resets = true;
+  const ctx = setup(async (request) => {
+    if (!resets) return reply("done", "claude-native");
+    request.onSteerable?.(() => true);
+    if (ctx.claudeCalls.length === 1) await ctx.engine.send(ctx.session.id, "one more thing");
+    request.onSteerable?.(null);
+    return { outcome: { status: "limit", resetsAt: 1, detail: "limit" }, nativeSessionId: "claude-native", text: "Partway.", unread: 1 };
+  });
+
+  await ctx.engine.send(ctx.session.id, "run the night");
+
+  expect(ctx.claudeCalls.map((call) => call.account.id)).toEqual(["claude-a", "claude-b", "claude-a", "claude-b"]);
+  expect(ctx.engine.activity(ctx.session.id)).toBe("failed");
+  expect(ctx.store.listMessages(ctx.session.id).at(-1)).toMatchObject({
+    role: "system",
+    error: true,
+    text: "Stopped after 4 attempts: each account this turn moved to ran out of usage or was logged out. Send a message to carry on.",
+  });
+
+  resets = false;
+  await ctx.engine.send(ctx.session.id, "carry on");
+  expect(ctx.claudeCalls.at(-1)!.prompt).toContain("User: one more thing");
+});
+
 test("a manual move to another vendor gives it the conversation so far, and a move back sends only what was missed", async () => {
   const ctx = setup(() => reply("claude reply", "claude-native"));
 

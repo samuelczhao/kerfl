@@ -1151,7 +1151,13 @@ export class Engine {
     try {
       let cutOff = null as CutOff | null;
       const maxAttempts = this.config.accounts.length + 1;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      for (let attempt = 0; ; attempt++) {
+        if (attempt === maxAttempts) {
+          this.keepUnseen(sessionId, cutOff?.unread ?? []);
+          const why = "each account this turn moved to ran out of usage or was logged out";
+          this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
+          break;
+        }
         const resuming = cutOff?.producedOutput ?? false;
         const task = resuming ? CONTINUE_PROMPT : prompt;
         const attemptPrompt = cutOff?.lostTasks ? `${task}\n\n${lostTasksNote(cutOff.lostTasks)}` : task;
@@ -1161,6 +1167,7 @@ export class Engine {
           break;
         }
         if (controller.signal.aborted) {
+          this.keepUnseen(sessionId, result.retry.unread);
           this.system(sessionId, "Stopped.");
           end = "stopped";
           break;
@@ -1350,6 +1357,15 @@ export class Engine {
     });
   }
 
+  /** Leaves messages no agent read for the session's next turn to be told about, when no other attempt takes this one over. */
+  private keepUnseen(sessionId: string, unread: Message[]): void {
+    const first = unread[0];
+    if (!first) return;
+    const { vendor } = this.store.requireSession(sessionId);
+    const cursor = this.store.getCursor(sessionId, vendor);
+    this.store.setCursor(sessionId, vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, first.seq - 1) });
+  }
+
   /** Hands the session to the next usable account of the same vendor, or stops and asks the user to pick another model. */
   private async failOver(session: Session, account: Account, cutOff: CutOff): Promise<AttemptResult> {
     const state = this.state(account.id);
@@ -1367,12 +1383,7 @@ export class Engine {
       return { retry: cutOff };
     }
 
-    const firstUnread = cutOff.unread[0];
-    if (firstUnread) {
-      const cursor = this.store.getCursor(session.id, session.vendor);
-      this.store.setCursor(session.id, session.vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, firstUnread.seq - 1) });
-    }
-
+    this.keepUnseen(session.id, cutOff.unread);
     const options = this.accounts().filter((status) => status.vendor !== session.vendor && status.availability === "ok" && this.drivers[status.vendor]);
     const detail = `${reason} No other ${session.vendor} account is available. Pick another model to continue.`;
     this.system(session.id, detail);
