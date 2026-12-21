@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { homedir } from "node:os";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
+import { claudeDriver as realClaudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine, type AdoptingDriver, type UiEvent } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
@@ -1124,4 +1127,106 @@ test("a report the agent had read before its account ran out is in its own conve
 
   expect(given.filter((entry) => entry.includes("audit is clean"))).toHaveLength(1);
   expect(ctx.claudeCalls[1]!.prompt).toStartWith("The previous attempt at this turn was cut off");
+});
+
+/**
+ * A stand-in for the `claude` binary, scripted on a lead that waited on a release watcher: when it finished, the agent
+ * started a watcher on the publish, and the user asked how it was going while that one ran. Like Claude Code, it
+ * stays up while the publish watcher runs even if its input is closed, and answers only what reaches it.
+ */
+const WATCHING_LEAD = `#!/usr/bin/env bun
+const { appendFileSync } = require("node:fs");
+if (!process.argv.includes("stream-json")) process.exit(0);
+const log = (line) => appendFileSync(process.env.FAKE_CLAUDE_LOG, line + "\\n");
+const out = (event) => process.stdout.write(JSON.stringify({ session_id: "fake-native", ...event }) + "\\n");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const reader = Bun.stdin.stream().getReader();
+const decoder = new TextDecoder();
+let buffered = "";
+async function nextMessage() {
+  for (;;) {
+    const newline = buffered.indexOf("\\n");
+    if (newline !== -1) {
+      const line = buffered.slice(0, newline);
+      buffered = buffered.slice(newline + 1);
+      return JSON.parse(line).message.content;
+    }
+    const { value, done } = await reader.read();
+    if (done) return null;
+    buffered += decoder.decode(value, { stream: true });
+  }
+}
+const tasks = (...ids) => out({ type: "system", subtype: "background_tasks_changed", tasks: ids.map((task_id) => ({ task_id })) });
+const say = (text, wake) => {
+  out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  out({ type: "result", subtype: "success", result: text, ...(wake ? { origin: { kind: "task-notification" } } : {}) });
+};
+const wake = () => {
+  out({ type: "system", subtype: "task_notification", status: "completed" });
+  tasks();
+  out({ type: "system", subtype: "init" });
+};
+log("started");
+const prompt = await nextMessage();
+out({ type: "system", subtype: "init" });
+out({ type: "user", isReplay: true, message: { role: "user", content: prompt } });
+tasks("release");
+say("Watching the release.");
+await sleep(20);
+wake();
+out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "watch the publish", run_in_background: true } }] } });
+tasks("publish");
+say("Built; watching the publish.", true);
+const message = await nextMessage();
+if (message === null) {
+  log("input closed while the publish watcher ran");
+  await sleep(300);
+} else {
+  log("got: " + message);
+  out({ type: "user", isReplay: true, message: { role: "user", content: message } });
+  say("Not yet; it is publishing.");
+  await sleep(20);
+}
+wake();
+say("Published.", true);
+while ((await nextMessage()) !== null) {}
+`;
+
+test("a message to a lead that started a new watcher when its last one finished goes into the running turn", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "kerfl-fake-claude-"));
+  const log = join(bin, "log");
+  writeFileSync(join(bin, "claude"), WATCHING_LEAD);
+  chmodSync(join(bin, "claude"), 0o755);
+  writeFileSync(log, "");
+  const accounts: Config["accounts"] = [{ id: "claude-a", vendor: "claude", env: { PATH: `${bin}:${process.env.PATH}`, FAKE_CLAUDE_LOG: log } }];
+  const store = new Store(":memory:");
+  const engine = new Engine(store, { port: 0, accounts }, { claude: realClaudeDriver });
+  const session = store.createSession({ title: "Release", cwd: tmpdir(), vendor: "claude", accountId: "claude-a", model: null, access: "edit" });
+  const events: UiEvent[] = [];
+  engine.subscribe(session.id, (event) => events.push(event));
+  const waits = () => events.filter((event) => event.kind === "agent" && event.event.type === "background" && event.event.idle && event.event.tasks === 1).length;
+
+  try {
+    const turn = engine.send(session.id, "watch the release");
+    for (let waited = 0; waits() < 2 && waited < 5000; waited += 5) await Bun.sleep(5);
+    expect(waits()).toBe(2);
+
+    await engine.send(session.id, "is it out yet?");
+    expect(engine.queuedTexts(session.id)).toEqual([]);
+    expect(events.some((event) => event.kind === "queue")).toBe(false);
+    await turn;
+    for (let waited = 0; engine.isRunning(session.id) && waited < 2000; waited += 5) await Bun.sleep(5);
+
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["started", "got: is it out yet?"]);
+    expect(store.listMessages(session.id).map((message) => [message.role, message.text])).toEqual([
+      ["user", "watch the release"],
+      ["assistant", "Watching the release."],
+      ["assistant", "Built; watching the publish."],
+      ["user", "is it out yet?"],
+      ["assistant", "Not yet; it is publishing."],
+      ["assistant", "Published."],
+    ]);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 });

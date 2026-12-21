@@ -272,13 +272,136 @@ test("Claude: input stays open while a background task runs, and the turn ends a
 
   line({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
   line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
-  expect(inputEnded).toBe(1);
+  expect(inputEnded).toBe(0);
   expect(stream.done).toBe(false);
 
+  line({ type: "system", subtype: "init" });
   line({ type: "assistant", message: { content: [{ type: "text", text: "DONE" }] } });
-  line({ type: "result", subtype: "success", result: "DONE" });
+  line({ type: "result", subtype: "success", result: "DONE", origin: { kind: "task-notification" } });
   expect(stream.done).toBe(true);
   expect(inputEnded).toBe(1);
+});
+
+test("Claude: a lead that starts new watchers when its last one finishes can still be sent messages", () => {
+  const events: AgentEvent[] = [];
+  let inputEnded = 0;
+  const stream = new ClaudeStream((event) => events.push(event), () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const echo = (text: string) => line({ type: "user", isReplay: true, message: { role: "user", content: text } });
+  const tasks = (...ids: string[]) => line({ type: "system", subtype: "background_tasks_changed", tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash" })) });
+  const answer = (text: string, origin?: object) => {
+    line({ type: "assistant", message: { content: [{ type: "text", text }] } });
+    line({ type: "result", subtype: "success", result: text, ...(origin ? { origin } : {}) });
+  };
+  const wake = { kind: "task-notification" };
+
+  echo("build the docs and put them online");
+  tasks("release");
+  answer("Done; watching the release.");
+  line({ type: "system", subtype: "task_notification", status: "completed" });
+  tasks();
+  line({ type: "system", subtype: "init" });
+  tasks("stack");
+  answer("The stack is creating; watching it.", wake);
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+  expect(events.at(-1)).toEqual({ type: "background", tasks: 1, idle: true });
+
+  stream.noteSent();
+  echo("is the site up yet?");
+  answer("Still creating.");
+  expect(inputEnded).toBe(0);
+
+  line({ type: "system", subtype: "task_notification", status: "completed" });
+  tasks();
+  line({ type: "system", subtype: "init" });
+  answer("The stack is up.", wake);
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
+
+test("Claude: a task that finishes while the agent writes its answer keeps the input open for the answer to it", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "system", subtype: "init" });
+  line({ type: "user", isReplay: true, message: { role: "user", content: "start the watcher" } });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] });
+  line({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  line({ type: "assistant", message: { content: [{ type: "text", text: "Watching." }] } });
+  line({ type: "result", subtype: "success", result: "Watching." });
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+
+  line({ type: "system", subtype: "init" });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b2" }] });
+  line({ type: "assistant", message: { content: [{ type: "text", text: "It finished; watching the next step." }] } });
+  line({ type: "result", subtype: "success", result: "It finished; watching the next step.", origin: { kind: "task-notification" } });
+  expect(inputEnded).toBe(0);
+  expect(stream.done).toBe(false);
+});
+
+test("Claude: news of a task folded into the answer, or of one the agent stopped, ends the turn with that answer", () => {
+  const run = (finish: (line: (event: object) => void) => void) => {
+    let inputEnded = 0;
+    const stream = new ClaudeStream(() => {}, () => inputEnded++);
+    const line = (event: object) => stream.push(JSON.stringify(event));
+    line({ type: "user", isReplay: true, message: { role: "user", content: "start the watcher" } });
+    line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] });
+    finish(line);
+    line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    line({ type: "assistant", message: { content: [{ type: "text", text: "Done." }] } });
+    line({ type: "result", subtype: "success", result: "Done." });
+    return { inputEnded, done: stream.done, unread: stream.unread };
+  };
+  const folded = run((line) => {
+    line({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
+    line({ type: "user", isReplay: true, origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>…</task-notification>" } });
+  });
+  const stopped = run((line) => line({ type: "system", subtype: "task_notification", task_id: "b1", status: "stopped" }));
+  expect(folded).toEqual({ inputEnded: 1, done: true, unread: 0 });
+  expect(stopped).toEqual({ inputEnded: 1, done: true, unread: 0 });
+});
+
+test("Claude: news of a finished task folded into the answer is not taken for the user's message", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "user", isReplay: true, message: { role: "user", content: "start the watcher" } });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] });
+  stream.noteSent();
+  line({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  line({ type: "user", isReplay: true, origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>…</task-notification>" } });
+  line({ type: "result", subtype: "success", result: "The watcher is done." });
+  expect(stream.unread).toBe(1);
+  expect(inputEnded).toBe(0);
+
+  line({ type: "user", isReplay: true, message: { role: "user", content: "and the logs?" } });
+  line({ type: "result", subtype: "success", result: "Clean." });
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
+
+test("Claude: when no answer starts after the last background task finishes, the input ends so Claude Code can exit", async () => {
+  const run = (wakes: boolean) => {
+    let inputEnded = 0;
+    const stream = new ClaudeStream(() => {}, () => inputEnded++, null, 5);
+    const line = (event: object) => stream.push(JSON.stringify(event));
+    line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] });
+    line({ type: "result", subtype: "success", result: "Watching." });
+    line({ type: "system", subtype: "task_notification", status: "completed" });
+    line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    if (wakes) line({ type: "system", subtype: "init" });
+    return () => inputEnded;
+  };
+  const silent = run(false);
+  const woken = run(true);
+  expect(silent()).toBe(0);
+  await Bun.sleep(30);
+  expect(silent()).toBe(1);
+  expect(woken()).toBe(0);
 });
 
 test("Claude: once everything is answered, the stream says the turn only waits on its background tasks", () => {
