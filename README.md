@@ -120,7 +120,8 @@ Each session has an access level, set from the menu under the message box:
 
 Auto is Claude Code's auto mode (`--permission-mode auto`): a classifier judges each action against the rules
 in `AUTO_MODE_SETTINGS` in `src/server/drivers/claude.ts`, passed with `--settings`, on top of Claude Code's
-built-in rules. When it blocks something, the agent says what was blocked and waits for you to say go ahead.
+built-in rules. When it blocks something, the agent says what was blocked and waits for you to say go ahead. The
+third block in a row, or the twentieth in a session, comes to you as a card instead.
 Codex has no such classifier, so Auto runs Codex in its write sandbox (`-s workspace-write`).
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
@@ -128,8 +129,15 @@ Deny. The agent waits until you answer; stopping the turn or ending it denies wh
 waiting on you has an amber dot in the sidebar.
 
 What needs a question is decided by Claude Code, so your own Claude settings apply: a tool on your
-`permissions.allow` list is never asked about, at any level. The question reaches the app through Claude Code's
-`--permission-prompt-tool`, answered by the `approve` tool in `src/server/mcp.ts`.
+`permissions.allow` list is not asked about, with two exceptions. In Auto, Claude Code ignores a rule that allows
+all of Bash, and at any level but Full access it still asks before an edit that a link leads into a `.claude`
+folder. The question reaches the app through Claude Code's `--permission-prompt-tool`, answered by the `approve`
+tool in `src/server/mcp.ts`.
+
+Accounts that share one `projects` folder reach it through such a link, and Claude Code counts `sed` and `cp` as
+edits even when they only read. So in Auto, KerfL gives those two the real path of what they read, through a
+Claude Code hook on Bash calls (`src/server/real-paths.ts`). It never changes a line that also runs anything
+besides commands that read local files.
 
 Tool calls are saved with the transcript. Click one to see its result.
 
@@ -207,6 +215,7 @@ never reaches another.
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
+| Real paths for commands that read through an account folder's links | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |

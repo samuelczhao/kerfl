@@ -210,6 +210,48 @@ export function waitsOnUser(request: unknown): boolean {
   return call?.method === "tools/call" && ["approve", "computer_request_access", "run_in_terminal"].includes(String(call.params?.name));
 }
 
+const PROGRESS_MS = 15_000;
+
+/**
+ * Answers a tool call that waits on the user as an event stream, which reports progress until `reply` is ready.
+ * Claude Code gives up on a tool it has not heard from in five minutes, and a bare keep-alive does not count.
+ * Closing the connection aborts `abort`.
+ */
+export function waitingReply(request: unknown, reply: Promise<object | null>, abort: AbortController, everyMs = PROGRESS_MS): Response {
+  const progressToken = (request as RpcRequest).params?._meta?.progressToken;
+  const encoder = new TextEncoder();
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let progress = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const write = (chunk: string) => {
+        try {
+          controller.enqueue(encoder.encode(chunk));
+        } catch {
+          abort.abort();
+        }
+      };
+      const send = (message: object) => write(`event: message\ndata: ${JSON.stringify(message)}\n\n`);
+      heartbeat = setInterval(() => {
+        if (progressToken === undefined) write(": keep-alive\n\n");
+        else send({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken, progress: ++progress } });
+      }, everyMs);
+      reply.then((message) => {
+        clearInterval(heartbeat);
+        if (message) send(message);
+        try {
+          controller.close();
+        } catch {}
+      });
+    },
+    cancel() {
+      clearInterval(heartbeat);
+      abort.abort();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
+}
+
 /** Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. */
 export function parseTodos(value: unknown): TodoItem[] {
   if (!Array.isArray(value)) throw new Error("items must be a list of steps.");

@@ -31,7 +31,7 @@ const APPROVAL_TOOL = "mcp__kerfl__approve";
  * Mac, computer use included, but stop before anything that touches production or spends money. Claude
  * Code's built-in rules stay in force alongside these.
  */
-export const AUTO_MODE_SETTINGS = JSON.stringify({
+const AUTO_MODE = {
   autoMode: {
     environment: [
       "$defaults",
@@ -49,12 +49,22 @@ export const AUTO_MODE_SETTINGS = JSON.stringify({
       "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
     ],
   },
-});
+};
+export const AUTO_MODE_SETTINGS = JSON.stringify(AUTO_MODE);
 
-/** Auto mode's rules go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
-function modeArgs(access: Access): string[] {
+const HOOK_TIMEOUT_SECONDS = 5;
+
+/** Auto mode's rules, and KerfL's hook on Bash calls when there is a server to answer it (see `bashHookReply`). */
+export function turnSettings(toolServerUrl: string | null): string {
+  if (!toolServerUrl) return AUTO_MODE_SETTINGS;
+  const hook = { type: "http", url: new URL("/hooks/bash", toolServerUrl).href, timeout: HOOK_TIMEOUT_SECONDS };
+  return JSON.stringify({ ...AUTO_MODE, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
+}
+
+/** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
+function modeArgs(access: Access, toolServerUrl: string | null): string[] {
   const mode = access === "full" ? "bypassPermissions" : cliMode(access);
-  return ["--permission-mode", mode, "--settings", AUTO_MODE_SETTINGS];
+  return ["--permission-mode", mode, "--settings", turnSettings(toolServerUrl)];
 }
 
 function cliMode(access: Exclude<Access, "full">): string {
@@ -130,9 +140,10 @@ function userLine(text: string, attachments: Attachment[] = []): string {
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
-function permissionArgs(access: Access, canAsk: boolean): string[] {
-  if (!canAsk) return access === "full" ? modeArgs(access) : [...modeArgs(access), "--permission-prompts", "none"];
-  return [...modeArgs(access), "--permission-prompt-tool", APPROVAL_TOOL];
+function permissionArgs(access: Access, toolServerUrl: string | null): string[] {
+  const mode = modeArgs(access, toolServerUrl);
+  if (!toolServerUrl) return access === "full" ? mode : [...mode, "--permission-prompts", "none"];
+  return [...mode, "--permission-prompt-tool", APPROVAL_TOOL];
 }
 
 /**
@@ -693,7 +704,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     return answer === null ? null : cleanSuggestion(answer);
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, Boolean(request.toolServerUrl));
+    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl);
     const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", "--chrome", ...permissions];
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
