@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -137,6 +137,14 @@ function userLine(text: string, attachments: Attachment[] = []): string {
   }));
   const content = files.length > 0 ? [...files, { type: "text", text: text || "See the attached file." }] : text;
   return `${JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content } })}\n`;
+}
+
+/**
+ * Folders a turn may use besides its own: the system's temp folders. Skills write scratch files there, such as a
+ * workflow script, and Claude Code's Workflow tool loads a script only from the working folder or one added to it.
+ */
+export function scratchFolders(): string[] {
+  return [...new Set([tmpdir(), "/tmp"])].filter((folder) => existsSync(folder));
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
@@ -706,6 +714,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
   async runTurn(request: TurnRequest): Promise<TurnResult> {
     const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl);
     const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", "--chrome", ...permissions];
+    for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
