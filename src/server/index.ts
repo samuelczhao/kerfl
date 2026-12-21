@@ -14,6 +14,7 @@ import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mention
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
+import { bashHookReply } from "./real-paths.ts";
 import { Store } from "./store.ts";
 import { ANSI, clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
@@ -609,6 +610,13 @@ const server = Bun.serve({
         guardWrite(request);
         engine.stop(request.params.id);
         return json({ ok: true });
+      }),
+    },
+
+    "/hooks/bash": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        return json(bashHookReply(await request.json(), config.accounts));
       }),
     },
 
