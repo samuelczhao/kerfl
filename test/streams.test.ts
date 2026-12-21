@@ -396,6 +396,40 @@ test("a reply handler gets no empty part, and a failed turn's text stays with it
   expect(stream.text).toBe("Partway");
 });
 
+test("Claude: a request the account turns away ends the turn at once, whatever background tasks are running", () => {
+  const events: AgentEvent[] = [];
+  let inputEnded = 0;
+  const stream = new ClaudeStream((event) => events.push(event), () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "user", isReplay: true, message: { role: "user", content: "watch the release" } });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }, { task_id: "b2" }] });
+  line({ type: "assistant", message: { content: [{ type: "text", text: "Watching." }] } });
+  line({ type: "result", subtype: "success", is_error: false, result: "Watching." });
+  stream.noteSent();
+  expect(stream.done).toBe(false);
+
+  stream.push(rateLimit("rejected"));
+  expect(stream.refused).toBeNull();
+  line({ type: "result", subtype: "success", is_error: true, result: "You've hit your weekly limit", origin: { kind: "task-notification" } });
+
+  expect(stream.refused).toEqual({ status: "limit", resetsAt: 1797123600, detail: "seven_day limit reached" });
+  expect(inputEnded).toBe(1);
+  expect(stream.lostTasks).toBe(2);
+  expect(stream.unread).toBe(1);
+  expect(events.at(-1)).toEqual({ type: "background", tasks: 0, idle: false });
+});
+
+test("Claude: a login that is gone ends the turn at once too, and any other failed request does not", () => {
+  const end = (result: string) => {
+    const stream = new ClaudeStream(() => {});
+    stream.push(JSON.stringify({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] }));
+    stream.push(JSON.stringify({ type: "result", is_error: true, result }));
+    return stream.refused?.status ?? null;
+  };
+  expect(end("Not logged in · Please run /login")).toBe("logged_out");
+  expect(end("API Error: 500 Internal server error")).toBeNull();
+});
+
 test("Claude: the turn ends with its last background task when an earlier message was folded into another's answer", () => {
   let inputEnded = 0;
   const stream = new ClaudeStream(() => {}, () => inputEnded++);

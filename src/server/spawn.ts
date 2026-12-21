@@ -28,12 +28,14 @@ export interface StdinPipe {
 }
 
 const LINGER_MS = 60_000;
+const STOP_GRACE_MS = 10_000;
 
 /**
  * Runs a command, feeds it `stdin`, and calls `onLine` for each stdout line as it arrives. Stdin is closed after
  * `stdin` unless `keepStdinOpen` is given, which then receives the pipe and must end it. Once `finished` returns
  * true the run counts as over: the process is left to exit on its own (and stopped if it is still there a minute
- * later), so a slow shutdown does not hold up the caller.
+ * later), so a slow shutdown does not hold up the caller. Once `cutOff` returns true the process is stopped
+ * instead, and the run is over when it has exited, so nothing it leaves behind is still being written.
  */
 export async function runLines(options: {
   cmd: string[];
@@ -44,6 +46,7 @@ export async function runLines(options: {
   onLine(line: string): void;
   keepStdinOpen?(pipe: StdinPipe): void;
   finished?(): boolean;
+  cutOff?(): boolean;
 }): Promise<LineProcess> {
   const proc = Bun.spawn(options.cmd, {
     cwd: options.cwd,
@@ -99,6 +102,15 @@ export async function runLines(options: {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
       if (line) options.onLine(line);
+      if (options.cutOff?.()) {
+        proc.kill("SIGTERM");
+        const force = setTimeout(() => proc.kill("SIGKILL"), STOP_GRACE_MS);
+        const exitCode = await proc.exited;
+        clearTimeout(force);
+        endPipe();
+        options.signal.removeEventListener("abort", onAbort);
+        return { exitCode, stderrTail: "", aborted };
+      }
       if (options.finished?.()) {
         finishedEarly = true;
         break read;

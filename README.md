@@ -4,7 +4,8 @@ A personal coding harness: one local web app in front of several coding agents, 
 vendor's CLI. One conversation can move between accounts and between vendors without copying anything by hand.
 
 - **Same vendor, another account** (one Claude login → the next): automatic when an account runs out of usage or is
-  logged out. The same native conversation is resumed under the next account.
+  logged out. The same native conversation is resumed under the next account. Background tasks the agent had
+  running stop with the old account; the agent is told, and gets the messages and reports that were waiting for it.
 - **Another vendor** (Claude → Codex): only when you pick it. The new agent is given everything said since it
   last took part, and the working folder is snapshotted to `refs/kerfl/…` first when it is a git repo.
 

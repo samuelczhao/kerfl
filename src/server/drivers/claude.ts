@@ -143,6 +143,13 @@ function permissionArgs(access: Access, canAsk: boolean): string[] {
 export class ClaudeStream {
   nativeSessionId: string | null = null;
   text = "";
+  /**
+   * Set once the account turned the agent's own request away, for usage or a missing login. Claude Code then stays
+   * up while background tasks run but answers none of them, so the turn has to be cut off here.
+   */
+  refused: AccountTrouble | null = null;
+  /** The background tasks that were still running when the account turned the agent away. */
+  lostTasks = 0;
   private limit: { resetsAt: number | null; detail: string } | null = null;
   private result: { isError: boolean; text: string } | null = null;
   private sent = 1;
@@ -277,6 +284,13 @@ export class ClaudeStream {
         const window = Number(models[this.context.model]?.contextWindow) || null;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
+      this.refused = this.result.isError ? this.refusal(this.result.text) : null;
+      if (this.refused) {
+        this.lostTasks = this.backgroundTasks;
+        if (this.lostTasks > 0) this.onEvent({ type: "background", tasks: 0, idle: false });
+        this.endInput();
+        return;
+      }
       const answersMessages = event.origin?.kind !== "task-notification";
       if (answersMessages) this.results = this.taken >= this.sent ? this.sent : this.results + 1;
       this.idle = this.results >= this.sent;
@@ -293,6 +307,11 @@ export class ClaudeStream {
   noteSent(): void {
     this.sent++;
     this.idle = false;
+  }
+
+  /** How many of the messages sent into the turn Claude Code has neither taken in nor answered; the newest ones. */
+  get unread(): number {
+    return Math.max(0, this.sent - Math.max(this.taken, this.results));
   }
 
   /**
@@ -317,12 +336,20 @@ export class ClaudeStream {
     this.onResult();
   }
 
+  /** The account trouble behind a failed result, or null when it failed for another reason. */
+  private refusal(errorText: string): AccountTrouble | null {
+    if (this.limit) return { status: "limit", ...this.limit };
+    if (LIMIT_TEXT.test(errorText)) return { status: "limit", resetsAt: null, detail: errorText };
+    if (LOGGED_OUT_TEXT.test(errorText)) return { status: "logged_out", detail: errorText };
+    return null;
+  }
+
   outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
     if (exit.aborted) return { status: "stopped" };
+    if (this.refused) return this.refused;
+    if (this.limit) return { status: "limit", ...this.limit };
     const errorText = this.result?.isError ? this.result.text : "";
     const evidence = `${errorText}\n${exit.stderrTail}`;
-    if (this.limit) return { status: "limit", ...this.limit };
-    if (errorText && LIMIT_TEXT.test(errorText)) return { status: "limit", resetsAt: null, detail: errorText };
     if (this.result?.isError || exit.exitCode !== 0) {
       if (LOGGED_OUT_TEXT.test(evidence)) return { status: "logged_out", detail: errorText || "Not logged in" };
       return { status: "error", detail: truncate(errorText || exit.stderrTail || `claude exited ${exit.exitCode}`, 600) };
@@ -687,6 +714,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       signal: request.signal,
       onLine: (line) => stream.push(line),
       finished: () => stream.done,
+      cutOff: () => stream.refused !== null,
       keepStdinOpen: (opened) => {
         pipe = opened;
         request.onSteerable?.((text, attachments) => {
@@ -708,6 +736,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       outcome: stream.outcome(exit),
       nativeSessionId: stream.nativeSessionId ?? request.nativeSessionId,
       text: stream.text,
+      lostTasks: stream.lostTasks,
+      unread: stream.unread,
     };
   },
 };

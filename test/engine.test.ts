@@ -808,3 +808,150 @@ test("sending a queued message now puts it into the turn when it can, and otherw
   expect(ctx.claudeCalls.at(-1)?.prompt).toContain("first extra");
   finish();
 });
+
+/** Lets a scripted turn take messages, and records everything the agents are given, in order. */
+function hearing(given: string[]) {
+  return (request: TurnRequest) => {
+    given.push(`${request.account.id} prompt: ${request.prompt}`);
+    request.onSteerable?.((text, attachments) => {
+      given.push(`${request.account.id} message: ${text}${attachments.map((file) => ` [${file.name}]`).join("")}`);
+      return true;
+    });
+  };
+}
+
+test("an agent that had already replied is told to continue on the next account, not given its first request again", async () => {
+  const ctx = setup((request) => {
+    if (request.account.id !== "claude-a") return reply("finished", "claude-native");
+    request.onReply?.("Merged; now waiting on the release.");
+    return { ...limit, lostTasks: 3 };
+  });
+
+  await ctx.engine.send(ctx.session.id, "looks right to me");
+
+  const resumed = ctx.claudeCalls[1]!.prompt;
+  expect(resumed).not.toContain("looks right to me");
+  expect(resumed).toContain("cut off before it finished");
+  expect(resumed).toContain("3 background tasks running, which stopped with it");
+});
+
+test("what waited while an account ran out reaches the agent that takes over, in order and once each", async () => {
+  const given: string[] = [];
+  const hear = hearing(given);
+  let runOut!: () => void;
+  const outOfUsage = new Promise<void>((resolve) => (runOut = resolve));
+  const photo = { name: "photo.png", mediaType: "image/png" as const, path: "/tmp/photo.png" };
+  const ctx = setup(async (request) => {
+    if (request.prompt.includes("Brief from the parent")) return reply("audit is clean", "child-native");
+    hear(request);
+    if (request.account.id !== "claude-a") return reply("caught up", "claude-native");
+    request.onReply?.("On it.");
+    await outOfUsage;
+    request.onSteerable?.(null);
+    await ctx.engine.send(ctx.session.id, "typed while it was moving");
+    return { ...limit, unread: 1 };
+  });
+
+  const turn = ctx.engine.send(ctx.session.id, "run the night");
+  await Bun.sleep(1);
+  const child = await ctx.engine.startChild(ctx.session.id, { title: "Audit", prompt: "audit the tests" });
+  while (ctx.engine.isRunning(child.id)) await Bun.sleep(1);
+  await ctx.engine.send(ctx.session.id, "read by the first agent");
+  await ctx.engine.send(ctx.session.id, "never read", [photo]);
+  runOut();
+  await turn;
+  await settle(ctx);
+
+  const onB = given.filter((entry) => entry.startsWith("claude-b"));
+  expect(onB).toHaveLength(4);
+  expect(onB[0]).toContain("cut off before it finished");
+  expect(onB[0]).not.toContain("never read");
+  expect(onB[1]).toBe("claude-b message: never read [photo.png]");
+  expect(onB[2]).toBe("claude-b message: typed while it was moving");
+  expect(onB[3]).toContain("audit is clean");
+  expect(onB[3]).toContain("not from the user");
+  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+  const said = ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user" || message.role === "note");
+  expect(said.map((message) => message.text.split("\n")[0])).toEqual([
+    "run the night",
+    "read by the first agent",
+    "never read",
+    "typed while it was moving",
+    `[Sub-session "Audit" (${child.id}) finished a turn. Its report:]`,
+  ]);
+});
+
+test("an account that turns the agent away at once passes on what it was to continue, and what it never read", async () => {
+  const given: string[] = [];
+  const hear = hearing(given);
+  const accounts: Config["accounts"] = ["one", "two", "three"].map((id) => ({ id, vendor: "claude", label: id, configDir: `/tmp/${id}` }));
+  const store = new Store(":memory:");
+  const engine: Engine = new Engine(store, { port: 0, accounts }, {
+    claude: {
+      ...fakeDriver("claude", async (request) => {
+        hear(request);
+        if (request.account.id === "three") return reply("done", "native");
+        if (request.account.id === "two") return { ...limit, unread: 1 };
+        request.onReply?.("Working.");
+        await engine.send(session.id, "one more thing");
+        return { ...limit, lostTasks: 2, unread: 1 };
+      }, []),
+      adoptSession: async () => true,
+    } as AdoptingDriver,
+  });
+  const session = store.createSession({ title: "Lead", cwd: "/tmp", vendor: "claude", accountId: "one", model: null, access: "edit" });
+
+  await engine.send(session.id, "run the night");
+
+  const onThree = given.filter((entry) => entry.startsWith("three"));
+  expect(onThree).toHaveLength(2);
+  expect(onThree[0]).toContain("cut off before it finished");
+  expect(onThree[0]).toContain("2 background tasks running");
+  expect(onThree[1]).toBe("three message: one more thing");
+});
+
+test("with no account left, a message the agent never read is given to whichever agent carries on", async () => {
+  const given: string[] = [];
+  const hear = hearing(given);
+  let limited = true;
+  const ctx = setup(async (request) => {
+    hear(request);
+    if (!limited) return reply("done", "claude-native");
+    if (request.account.id === "claude-b") return { ...limit, unread: 1 };
+    await ctx.engine.send(ctx.session.id, "one more thing");
+    return { ...limit, unread: 1, text: "Partway." };
+  });
+
+  await ctx.engine.send(ctx.session.id, "run the night");
+  expect(ctx.engine.isWaitingForModelChoice(ctx.session.id)).toBe(true);
+  expect(ctx.store.getCursor(ctx.session.id, "claude").seenSeq).toBe(1);
+  limited = false;
+  await ctx.engine.switchTo(ctx.session.id, "codex");
+  await ctx.engine.pickUp(ctx.session.id);
+
+  expect(ctx.codexCalls[0]!.prompt).toContain("User: one more thing");
+});
+
+test("stopping a turn while it moves to another account does not start it there", async () => {
+  const ctx = setup(() => limit);
+  ctx.claudeDriver.adoptSession = async () => {
+    ctx.engine.stop(ctx.session.id);
+    await ctx.engine.send(ctx.session.id, "typed after stopping");
+    return true;
+  };
+
+  const turn = ctx.engine.send(ctx.session.id, "run the night");
+  while (ctx.claudeCalls.length === 0) await Bun.sleep(1);
+  ctx.claudeDriver.runTurn = async (request) => {
+    ctx.claudeCalls.push(request);
+    return reply("done", "claude-native");
+  };
+  await turn;
+  await settle(ctx);
+
+  expect(ctx.claudeCalls.map((call) => [call.account.id, call.prompt.endsWith("typed after stopping")])).toEqual([
+    ["claude-a", false],
+    ["claude-b", true],
+  ]);
+  expect(ctx.store.listMessages(ctx.session.id).map((message) => message.text)).toContain("Stopped.");
+});

@@ -113,6 +113,10 @@ export interface TurnResult {
   outcome: TurnOutcome;
   nativeSessionId: string | null;
   text: string;
+  /** How many background tasks stopped with the agent because its account could not go on. */
+  lostTasks?: number;
+  /** How many of the messages handed in through `onSteerable` the agent had not read when it ended; the newest ones. */
+  unread?: number;
 }
 
 export interface TerminalRequest {

@@ -122,6 +122,17 @@ export interface KerflAsk {
 const AFTER_PLAN_ACCESS = "auto";
 const TITLE_TIMEOUT_MS = 30_000;
 
+/** A message as the agent is given it: one from another session says that it is not the user speaking. */
+function asGiven(role: Message["role"], text: string): string {
+  return role === "note" ? `${text}\n\n${NOT_FROM_USER}` : text;
+}
+
+/** Told to the agent that takes over when background tasks stopped with the attempt before it. */
+function lostTasksNote(count: number): string {
+  const tasks = count === 1 ? "1 background task" : `${count} background tasks`;
+  return `The previous attempt had ${tasks} running, which stopped with it and will not report back. Check how far that work got, and start again what you still need.`;
+}
+
 function tokenCount(tokens: number): string {
   return tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
 }
@@ -237,7 +248,14 @@ interface AccountState {
 
 type TurnOrigin = "user" | "session";
 type AttemptEnd = "ok" | "stopped" | "failed" | "waiting_for_model_choice";
-type AttemptResult = { retry: { producedOutput: boolean } } | { end: AttemptEnd };
+/** Where an attempt left off when its account could not go on; `unread` are messages its agent was sent but never read. */
+interface CutOff {
+  producedOutput: boolean;
+  lostTasks: number;
+  unread: Message[];
+}
+const NOTHING_DONE: CutOff = { producedOutput: false, lostTasks: 0, unread: [] };
+type AttemptResult = { retry: CutOff } | { end: AttemptEnd };
 
 /**
  * Runs turns for sessions and decides what happens when an account cannot continue: another account of
@@ -256,6 +274,8 @@ export class Engine {
   private readonly eventCounts = new Map<string, number>();
   /** For a running turn whose agent can read more input, hands it another user message. */
   private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
+  /** The messages handed into each running attempt, oldest first. */
+  private readonly steered = new Map<string, Message[]>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
   private readonly queuedFiles = new Map<string, Attachment[]>();
   private readonly inbox = new Map<string, string[]>();
@@ -448,11 +468,7 @@ export class Engine {
   async send(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) {
-      if (this.steering.get(sessionId)?.(text, attachments)) {
-        const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
-        this.emit(sessionId, { kind: "message", message });
-        return;
-      }
+      if (this.steer(sessionId, "user", text, attachments)) return;
       if (attachments.length > 0) this.queuedFiles.set(sessionId, [...(this.queuedFiles.get(sessionId) ?? []), ...attachments]);
       this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
       this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
@@ -556,17 +572,43 @@ export class Engine {
     const text = texts[index];
     if (text === undefined) return "none";
     const files = texts.length === 1 ? (this.queuedFiles.get(sessionId) ?? []) : [];
-    if (this.steering.get(sessionId)?.(text, files)) {
+    if (this.steer(sessionId, "user", text, files)) {
       if (files.length > 0) this.queuedFiles.delete(sessionId);
       this.unqueue(sessionId, index);
-      const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments: files });
-      this.emit(sessionId, { kind: "message", message });
       return "steered";
     }
     this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
     this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
     if (this.isRunning(sessionId)) this.stop(sessionId);
     return "interrupted";
+  }
+
+  /** Puts a message into the running turn and the transcript; false, with nothing done, when the agent can take no more. */
+  private steer(sessionId: string, role: "user" | "note", text: string, attachments: Attachment[] = []): boolean {
+    if (!this.steering.get(sessionId)?.(asGiven(role, text), attachments)) return false;
+    const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
+    this.emit(sessionId, { kind: "message", message });
+    this.steered.get(sessionId)?.push(message);
+    return true;
+  }
+
+  /**
+   * Gives the agent that takes over a turn what the one before it was sent but never read, then what has waited in
+   * the queue and the inbox. The turn may stay open for hours on background tasks, so none of it can wait for the end.
+   */
+  private handOverWaiting(sessionId: string, unread: Message[]): void {
+    for (const message of unread) {
+      this.steering.get(sessionId)?.(asGiven(message.role, message.text), message.attachments ?? []);
+      this.steered.get(sessionId)?.push(message);
+    }
+    const queued = this.queuedTexts(sessionId);
+    if (queued.length > 0 && this.steer(sessionId, "user", queued.join("\n\n"), this.queuedFiles.get(sessionId))) {
+      this.queued.delete(sessionId);
+      this.queuedFiles.delete(sessionId);
+      this.emit(sessionId, { kind: "queue", texts: [] });
+    }
+    const inbox = this.inbox.get(sessionId) ?? [];
+    if (inbox.length > 0 && this.steer(sessionId, "note", inbox.join("\n\n"))) this.inbox.delete(sessionId);
   }
 
   /** Sends what the user queued during the turn that just ended, unless the session is waiting on a model choice. */
@@ -684,7 +726,7 @@ export class Engine {
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
     }
     if (!this.isUnavailable(account.id)) return true;
-    const moved = "retry" in (await this.failOver(session, account, false));
+    const moved = "retry" in (await this.failOver(session, account, NOTHING_DONE));
     if (!moved) this.waiting.add(sessionId);
     this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
     this.changed();
@@ -1080,7 +1122,7 @@ export class Engine {
     const text = queue.join("\n\n");
     const message = this.store.appendMessage(sessionId, { role: "note", vendor: null, accountId: null, text });
     this.emit(sessionId, { kind: "message", message });
-    this.runTurn(sessionId, `${text}\n\n${NOT_FROM_USER}`, message.seq, "session").catch((error) => console.error(`[${sessionId}]`, error));
+    this.runTurn(sessionId, asGiven("note", text), message.seq, "session").catch((error) => console.error(`[${sessionId}]`, error));
   }
 
   private async runTurn(sessionId: string, prompt: string, promptSeq: number | null, origin: TurnOrigin, attachments: Attachment[] = []): Promise<void> {
@@ -1096,17 +1138,27 @@ export class Engine {
     let end: AttemptEnd = "failed";
     const replies: string[] = [];
     try {
-      let attemptPrompt = prompt;
-      let excludeSeq = promptSeq;
+      let cutOff = null as CutOff | null;
       const maxAttempts = this.config.accounts.length + 1;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const result = await this.attempt(sessionId, attemptPrompt, excludeSeq, controller.signal, replies, attemptPrompt === prompt ? attachments : []);
+        const resuming = cutOff?.producedOutput ?? false;
+        const task = resuming ? CONTINUE_PROMPT : prompt;
+        const attemptPrompt = cutOff?.lostTasks ? `${task}\n\n${lostTasksNote(cutOff.lostTasks)}` : task;
+        const result = await this.attempt(sessionId, attemptPrompt, resuming ? null : promptSeq, controller.signal, replies, resuming ? [] : attachments, cutOff);
         if ("end" in result) {
           end = result.end;
           break;
         }
-        attemptPrompt = result.retry.producedOutput ? CONTINUE_PROMPT : prompt;
-        excludeSeq = result.retry.producedOutput ? null : promptSeq;
+        if (controller.signal.aborted) {
+          this.system(sessionId, "Stopped.");
+          end = "stopped";
+          break;
+        }
+        cutOff = {
+          producedOutput: resuming || result.retry.producedOutput,
+          lostTasks: result.retry.lostTasks + (result.retry.producedOutput ? 0 : (cutOff?.lostTasks ?? 0)),
+          unread: result.retry.unread,
+        };
       }
     } catch (error) {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`, true);
@@ -1115,6 +1167,7 @@ export class Engine {
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
       this.steering.delete(sessionId);
+      this.steered.delete(sessionId);
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
       for (const entry of [...this.approvals.values()]) {
@@ -1143,7 +1196,10 @@ export class Engine {
     this.deliver(session.parentId!, `[Sub-session "${session.title}" (${session.id}) ${outcome[end]}. Its report:]\n${body}`);
   }
 
-  /** Runs one attempt on the session's current account, or moves to another same-vendor account and asks for a retry. */
+  /**
+   * Runs one attempt on the session's current account, or moves to another same-vendor account and asks for a retry.
+   * `cutOff` says where the attempt before it left off, when this one takes over from it.
+   */
   private async attempt(
     sessionId: string,
     prompt: string,
@@ -1151,6 +1207,7 @@ export class Engine {
     signal: AbortSignal,
     replies: string[],
     attachments: Attachment[],
+    cutOff: CutOff | null,
   ): Promise<AttemptResult> {
     const session = this.store.requireSession(sessionId);
     const account = this.account(session.accountId);
@@ -1159,10 +1216,14 @@ export class Engine {
       this.system(sessionId, `${session.vendor} is not set up yet.`, true);
       return { end: "failed" };
     }
-    if (this.isUnavailable(account.id)) return this.failOver(session, account, false);
+    const unread = cutOff?.unread ?? [];
+    if (this.isUnavailable(account.id)) return this.failOver(session, account, { ...NOTHING_DONE, unread });
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
-    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && message.seq !== excludeSeq);
+    const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
+    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const steered: Message[] = [];
+    this.steered.set(sessionId, steered);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
     let handedOverSeq: number | null = null;
@@ -1181,8 +1242,12 @@ export class Engine {
       signal,
       attachments,
       onSteerable: (send) => {
-        if (send) this.steering.set(sessionId, send);
-        else this.steering.delete(sessionId);
+        if (!send) {
+          this.steering.delete(sessionId);
+          return;
+        }
+        this.steering.set(sessionId, send);
+        if (cutOff) this.handOverWaiting(sessionId, unread);
       },
       onAccessSetter: (set) => {
         if (set) this.accessSetters.set(sessionId, set);
@@ -1224,9 +1289,9 @@ export class Engine {
     });
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
 
-    const producedOutput = result.text.trim().length > 0;
     let seenSeq = cursor.seenSeq;
-    if (producedOutput) {
+    const lastWords = result.text.trim().length > 0;
+    if (lastWords) {
       const message = this.store.appendMessage(sessionId, { role: "assistant", vendor: session.vendor, accountId: account.id, text: result.text });
       this.emit(sessionId, { kind: "message", message });
       replies.push(result.text);
@@ -1255,11 +1320,15 @@ export class Engine {
     else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
     this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
     this.changed();
-    return this.failOver(session, account, producedOutput);
+    return this.failOver(session, account, {
+      producedOutput: lastWords || handedOverSeq !== null,
+      lostTasks: result.lostTasks ?? 0,
+      unread: result.unread ? steered.slice(-result.unread) : [],
+    });
   }
 
   /** Hands the session to the next usable account of the same vendor, or stops and asks the user to pick another model. */
-  private async failOver(session: Session, account: Account, producedOutput: boolean): Promise<AttemptResult> {
+  private async failOver(session: Session, account: Account, cutOff: CutOff): Promise<AttemptResult> {
     const state = this.state(account.id);
     const reason = state.loggedOut
       ? `${this.label(account.id)} is not logged in.`
@@ -1272,7 +1341,13 @@ export class Engine {
       this.system(session.id, `${reason} Continuing on ${this.label(replacement.id)}.`);
       this.emit(session.id, { kind: "state", running: true, session: updated });
       this.changed();
-      return { retry: { producedOutput } };
+      return { retry: cutOff };
+    }
+
+    const firstUnread = cutOff.unread[0];
+    if (firstUnread) {
+      const cursor = this.store.getCursor(session.id, session.vendor);
+      this.store.setCursor(session.id, session.vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, firstUnread.seq - 1) });
     }
 
     const options = this.accounts().filter((status) => status.vendor !== session.vendor && status.availability === "ok" && this.drivers[status.vendor]);
