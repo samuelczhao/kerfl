@@ -39,8 +39,9 @@ const answer = () => {
     setTimeout(() => {
       out({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
       out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b2" }] });
-      reject({ kind: "task-notification" });
-    }, 100);
+      say("One watcher is done; reading it.");
+      setTimeout(() => reject({ kind: "task-notification" }), 100);
+    }, 50);
   } else {
     say("Carried on.");
     out({ type: "result", subtype: "success", is_error: false, result: "Carried on." });
@@ -77,8 +78,11 @@ test("a turn whose account runs out while a background task is alive moves to th
 
   const child = store.createSession({ title: "Audit", cwd: dir, vendor: "claude", accountId: "a", model: null, access: "auto", parentId: session.id });
 
+  engine.subscribe(session.id, (event) => {
+    if (event.kind === "agent" && event.event.type === "text" && event.event.text.startsWith("One watcher")) engine.sendBetween(child.id, session.id, "the audit is clean");
+  });
+
   const turn = engine.send(session.id, "watch the release");
-  engine.sendBetween(child.id, session.id, "the audit is clean");
   const settled = await Promise.race([turn.then(() => true), Bun.sleep(5000).then(() => false)]);
   if (!settled) engine.stop(session.id);
 
@@ -94,6 +98,7 @@ test("a turn whose account runs out while a background task is alive moves to th
   expect(store.listMessages(session.id).map((message) => `${message.role}: ${message.text.replace(/until .*?\. /, "until later. ")}`)).toEqual([
     "user: watch the release",
     "assistant: Started two watchers.",
+    "assistant: One watcher is done; reading it.",
     "system: a is out of usage until later. Continuing on b.",
     `note: [Message from the sub-session "Audit"]\nthe audit is clean`,
     "assistant: Carried on.",

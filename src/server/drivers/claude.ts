@@ -187,7 +187,7 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
-    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.idle = false;
+    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.backToWork();
     if (event.type === "system" && !parent.parent) {
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
         if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
@@ -238,7 +238,7 @@ export class ClaudeStream {
     } else if (event.type === "user" && event.isReplay === true) {
       if (!parent.parent) {
         this.taken++;
-        this.idle = false;
+        this.backToWork();
       }
     } else if (event.type === "user") {
       const content = event.message?.content;
@@ -306,7 +306,14 @@ export class ClaudeStream {
    */
   noteSent(): void {
     this.sent++;
+    this.backToWork();
+  }
+
+  /** Notes that the agent does more than wait on its background tasks again, and says so if it was only waiting. */
+  private backToWork(): void {
+    if (!this.idle) return;
     this.idle = false;
+    if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: false });
   }
 
   /** How many of the messages sent into the turn Claude Code has neither taken in nor answered; the newest ones. */

@@ -955,3 +955,103 @@ test("stopping a turn while it moves to another account does not start it there"
   ]);
   expect(ctx.store.listMessages(ctx.session.id).map((message) => message.text)).toContain("Stopped.");
 });
+
+/** A lead whose agent takes messages and stays open on a background task until `finish`; `waits` says whether that is all it does. */
+function openLead() {
+  const given: string[] = [];
+  let request!: TurnRequest;
+  let finish!: () => void;
+  const ctx = setup(async (turn) => {
+    if (ctx.claudeCalls.length > 1) return reply("later turn", "claude-native");
+    request = turn;
+    turn.onSteerable?.((text) => {
+      given.push(text.split("\n")[1]!);
+      waits(false);
+      return true;
+    });
+    await new Promise<void>((resolve) => (finish = resolve));
+    turn.onSteerable?.(null);
+    return reply("", "claude-native");
+  });
+  const waits = (idle: boolean) => request.onEvent({ type: "background", tasks: 1, idle });
+  const child = ctx.store.createSession({ title: "Audit", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit", parentId: ctx.session.id });
+  const report = (text: string) => ctx.engine.sendBetween(child.id, ctx.session.id, text);
+  const notes = () => ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "note").map((message) => message.text.split("\n").filter((line) => !line.startsWith("[") && line));
+  return { ctx, given, waits, report, notes, finish: () => finish() };
+}
+
+test("a report reaches a lead that only waits on background tasks at once, and is not given to it again", async () => {
+  const lead = openLead();
+  const turn = lead.ctx.engine.send(lead.ctx.session.id, "run the night");
+  await Bun.sleep(1);
+  lead.waits(true);
+
+  lead.report("audit is clean");
+  expect(lead.given).toEqual(["audit is clean"]);
+  expect(lead.notes()).toEqual([["audit is clean"]]);
+
+  lead.finish();
+  await turn;
+  await settle(lead.ctx);
+  expect(lead.given).toEqual(["audit is clean"]);
+  expect(lead.notes()).toEqual([["audit is clean"]]);
+  expect(lead.ctx.claudeCalls).toHaveLength(1);
+});
+
+test("reports that come while the lead is answering are held until that answer is done, then go in together in order", async () => {
+  const lead = openLead();
+  const turn = lead.ctx.engine.send(lead.ctx.session.id, "run the night");
+  await Bun.sleep(1);
+  lead.report("first report");
+  lead.waits(true);
+  expect(lead.given).toEqual(["first report"]);
+
+  lead.report("second report");
+  lead.report("third report");
+  expect(lead.given).toEqual(["first report"]);
+  lead.waits(true);
+  expect(lead.notes()).toEqual([["first report"], ["second report", "third report"]]);
+
+  lead.report("fourth report");
+  lead.finish();
+  await turn;
+  await settle(lead.ctx);
+  expect(lead.given).toEqual(["first report", "second report"]);
+  expect(lead.notes()).toEqual([["first report"], ["second report", "third report"], ["fourth report"]]);
+  expect(lead.ctx.claudeCalls).toHaveLength(2);
+  expect(lead.ctx.claudeCalls[1]!.prompt).toContain("fourth report");
+  expect(lead.ctx.claudeCalls[1]!.prompt).not.toContain("third report");
+});
+
+test("a page is told that the lead is at work again after a report went in, not that it still waits", async () => {
+  const lead = openLead();
+  const turn = lead.ctx.engine.send(lead.ctx.session.id, "run the night");
+  await Bun.sleep(1);
+  lead.report("audit is clean");
+  lead.waits(true);
+
+  const shown = lead.ctx.events.flatMap((event) => (event.kind === "agent" && event.event.type === "background" ? [event.event.idle] : []));
+  expect(shown).toEqual([true, false]);
+  expect(lead.ctx.engine.liveEvents(lead.ctx.session.id).at(-1)).toMatchObject({ type: "background", idle: false });
+  lead.finish();
+  await turn;
+});
+
+test("a report the agent had read before its account ran out is in its own conversation, and is not repeated to it", async () => {
+  const given: string[] = [];
+  const hear = hearing(given);
+  const ctx = setup((request) => {
+    hear(request);
+    if (request.account.id !== "claude-a") return reply("carried on", "claude-native");
+    request.onReply?.("Waiting on the release.");
+    request.onEvent({ type: "background", tasks: 1, idle: true });
+    ctx.engine.sendBetween(child.id, ctx.session.id, "audit is clean");
+    return { ...limit, lostTasks: 1, unread: 0 };
+  });
+  const child = ctx.store.createSession({ title: "Audit", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit", parentId: ctx.session.id });
+
+  await ctx.engine.send(ctx.session.id, "run the night");
+
+  expect(given.filter((entry) => entry.includes("audit is clean"))).toHaveLength(1);
+  expect(ctx.claudeCalls[1]!.prompt).toStartWith("The previous attempt at this turn was cut off");
+});

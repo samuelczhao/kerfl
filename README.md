@@ -99,7 +99,8 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
 An agent can start sub-sessions, each a full session of its own, through four tools KerfL offers it:
 `start_session`, `list_sessions`, `send_message` and `read_session`. A sub-session starts on its parent's
 account, can be given its own git worktree and branch (under `~/.kerfl/worktrees`), and its reply is
-sent to the parent when its turn ends. The sidebar shows the family as a tree.
+sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
+background tasks gets it at once. The sidebar shows the family as a tree.
 
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same

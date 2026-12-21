@@ -471,3 +471,23 @@ test("Claude: a message folded into the answer to a finished task counts as answ
   expect(inputEnded).toBe(1);
   expect(stream.done).toBe(true);
 });
+
+test("Claude: the stream says when the agent only waits on its tasks, and when it is at work again", () => {
+  const waits: boolean[] = [];
+  const stream = new ClaudeStream((event) => event.type === "background" && waits.push(event.idle));
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const text = (words: string) => line({ type: "assistant", message: { content: [{ type: "text", text: words }] } });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }, { task_id: "b2" }] });
+  text("Started.");
+  line({ type: "result", subtype: "success", result: "Started." });
+  expect(waits).toEqual([false, true]);
+
+  line({ type: "assistant", parent_tool_use_id: "agent-1", message: { content: [{ type: "text", text: "A subagent at work" }] } });
+  expect(waits).toHaveLength(2);
+  text("One finished; looking.");
+  text("Still looking.");
+  expect(waits).toEqual([false, true, false]);
+  line({ type: "result", subtype: "success", result: "Still looking.", origin: { kind: "task-notification" } });
+  stream.noteSent();
+  expect(waits).toEqual([false, true, false, true, false]);
+});

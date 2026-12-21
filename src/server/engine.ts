@@ -279,6 +279,8 @@ export class Engine {
   /** Files attached to the messages waiting in `queued`, sent along with them. */
   private readonly queuedFiles = new Map<string, Attachment[]>();
   private readonly inbox = new Map<string, string[]>();
+  /** Sessions whose agent has answered everything and only waits on background tasks, so it can take what is in `inbox`. */
+  private readonly onlyWaiting = new Set<string>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued = new Map<string, string[]>();
   private readonly waiting = new Set<string>();
@@ -607,6 +609,11 @@ export class Engine {
       this.queuedFiles.delete(sessionId);
       this.emit(sessionId, { kind: "queue", texts: [] });
     }
+    this.steerInbox(sessionId);
+  }
+
+  /** Puts everything in the inbox into the running turn as one note; it stays there when the agent can take no more. */
+  private steerInbox(sessionId: string): void {
     const inbox = this.inbox.get(sessionId) ?? [];
     if (inbox.length > 0 && this.steer(sessionId, "note", inbox.join("\n\n"))) this.inbox.delete(sessionId);
   }
@@ -978,7 +985,7 @@ export class Engine {
   }
 
   /**
-   * Sends text from one session to its parent or one of its sub-sessions; it is queued if the target is mid-turn.
+   * Sends text from one session to its parent or one of its sub-sessions; it is queued if the target is mid-answer.
    * @throws {Error} when the target is not this session's parent or direct sub-session.
    */
   sendBetween(fromId: string, toId: string, text: string): void {
@@ -1107,12 +1114,16 @@ export class Engine {
     entry.settle({ behavior: "allow", updatedInput: input });
   }
 
-  /** Queues text from another session for `sessionId` and runs it now if the session is idle. */
+  /**
+   * Queues text from another session for `sessionId`. It goes out now if the session is idle, or if its agent only
+   * waits on background tasks; else once the answer being written is done, or when the turn ends.
+   */
   private deliver(sessionId: string, text: string): void {
     const queue = this.inbox.get(sessionId) ?? [];
     queue.push(text);
     this.inbox.set(sessionId, queue);
     if (!this.isRunning(sessionId)) this.drain(sessionId);
+    else if (this.onlyWaiting.has(sessionId)) this.steerInbox(sessionId);
   }
 
   private drain(sessionId: string): void {
@@ -1168,6 +1179,7 @@ export class Engine {
       this.live.delete(sessionId);
       this.steering.delete(sessionId);
       this.steered.delete(sessionId);
+      this.onlyWaiting.delete(sessionId);
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
       for (const entry of [...this.approvals.values()]) {
@@ -1224,6 +1236,7 @@ export class Engine {
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
     const steered: Message[] = [];
     this.steered.set(sessionId, steered);
+    this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
     let handedOverSeq: number | null = null;
@@ -1285,6 +1298,11 @@ export class Engine {
         }
         this.noteLive(sessionId, event);
         this.emit(sessionId, { kind: "agent", event });
+        if (event.type !== "background") return;
+        this.onlyWaiting.delete(sessionId);
+        if (!event.idle || event.tasks === 0) return;
+        this.onlyWaiting.add(sessionId);
+        this.steerInbox(sessionId);
       },
     });
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
@@ -1320,10 +1338,15 @@ export class Engine {
     else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
     this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
     this.changed();
+    const neverRead = result.unread ? steered.slice(-result.unread) : [];
+    const lastRead = steered.at(-1 - neverRead.length);
+    if (lastRead && lastRead.seq > seenSeq) {
+      this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
+    }
     return this.failOver(session, account, {
       producedOutput: lastWords || handedOverSeq !== null,
       lostTasks: result.lostTasks ?? 0,
-      unread: result.unread ? steered.slice(-result.unread) : [],
+      unread: neverRead,
     });
   }
 
