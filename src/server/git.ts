@@ -1,4 +1,6 @@
 import { readdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
   const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "ignore" });
@@ -96,14 +98,29 @@ export async function mentionableFiles(cwd: string): Promise<string[]> {
   return [...folders, ...files];
 }
 
-async function walkFolder(cwd: string): Promise<string[]> {
+const GUARDED_HOME_FOLDERS = ["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"];
+const GUARDED_BUNDLE = /\.(photoslibrary|photolibrary|musiclibrary|tvlibrary|aplibrary)$/i;
+
+/**
+ * The folders macOS asks permission for before anyone reads them: the home folder's Desktop, Documents,
+ * Downloads, Library and media folders, and other volumes. A walk never opens these by itself; a session
+ * whose own folder lies inside one is still walked, since the user chose that folder.
+ */
+export function guardedFolders(home = homedir()): Set<string> {
+  return new Set([...GUARDED_HOME_FOLDERS.map((name) => join(home, name)), "/Volumes"]);
+}
+
+/** Lists the files under `cwd` without opening hidden, generated or macOS-guarded folders. */
+export async function walkFolder(cwd: string, guarded = guardedFolders()): Promise<string[]> {
+  const root = cwd.replace(/\/+$/, "") || "/";
   const files: string[] = [];
   const pending = [""];
   while (pending.length > 0 && files.length < MENTION_LIMIT) {
     const folder = pending.shift()!;
-    const entries = await readdir(`${cwd}/${folder}`, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(join(root, folder), { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
       if (entry.name.startsWith(".") || SKIPPED_FOLDERS.has(entry.name)) continue;
+      if (entry.isDirectory() && (guarded.has(join(root, folder, entry.name)) || GUARDED_BUNDLE.test(entry.name))) continue;
       if (entry.isDirectory()) pending.push(`${folder}${entry.name}/`);
       else if (entry.isFile()) files.push(`${folder}${entry.name}`);
     }

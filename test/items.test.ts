@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { parseNextStep } from "../src/server/mcp.ts";
 import { sendableFile } from "../src/server/preview.ts";
 import { terminalText } from "../src/server/terminal.ts";
@@ -75,4 +76,16 @@ test("a terminal reads as the lines it ended up showing", () => {
   const shown = terminalText([bytes("\x1b[32m$\x1b[0m bun test\r\n"), bytes("running 10%\rrunning 100%\r\n"), bytes("12 pass\r\nab\bc\r\n\r\n")], 10);
   expect(shown).toBe("$ bun test\nrunning 100%\n12 pass\nac");
   expect(terminalText([bytes("one\r\ntwo\r\nthree\r\n")], 2)).toBe("two\nthree");
+});
+
+test("the @ file list never opens the folders macOS guards, unless the session works inside one", async () => {
+  const { walkFolder } = await import("../src/server/git.ts");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "kerfl-home-")));
+  for (const path of ["Downloads/secret.pdf", "Pictures/Photos Library.photoslibrary/db", "Pictures/cat.png", "code/app.ts"]) {
+    mkdirSync(join(home, dirname(path)), { recursive: true });
+    writeFileSync(join(home, path), "x");
+  }
+  const guarded = new Set([join(home, "Downloads"), join(home, "Pictures")]);
+  expect(await walkFolder(home, guarded)).toEqual(["code/app.ts"]);
+  expect(await walkFolder(join(home, "Pictures"), guarded)).toEqual(["cat.png"]);
 });
