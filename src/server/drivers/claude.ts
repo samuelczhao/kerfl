@@ -72,10 +72,6 @@ function modeRequest(access: Access): string | null {
   return `${JSON.stringify({ type: "control_request", request_id: `kerfl-mode-${crypto.randomUUID()}`, request })}\n`;
 }
 
-/**
- * One user message in Claude Code's stream-json input. The turn's input stays open until its first result, so a
- * message written meanwhile joins the running turn, or gets its own answer right after it.
- */
 const TITLE_MODEL = "haiku";
 const TITLE_INPUT_CHARS = 2000;
 const TITLE_MAX_CHARS = 60;
@@ -119,13 +115,18 @@ export function cleanTitle(answer: string): string | null {
   return title;
 }
 
+/**
+ * One user message in Claude Code's stream-json input. The turn's input stays open until its first result, so a
+ * message written meanwhile joins the running turn, or gets its own answer right after it. Claude Code merges
+ * messages that wait together; it still echoes each of them, which `ClaudeStream` counts, when each has a `uuid`.
+ */
 function userLine(text: string, attachments: Attachment[] = []): string {
   const files = attachments.map((file) => ({
     type: file.mediaType === "application/pdf" ? "document" : "image",
     source: { type: "base64", media_type: file.mediaType, data: readFileSync(file.path).toString("base64") },
   }));
   const content = files.length > 0 ? [...files, { type: "text", text: text || "See the attached file." }] : text;
-  return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
+  return `${JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content } })}\n`;
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
@@ -277,8 +278,8 @@ export class ClaudeStream {
         this.onEvent({ type: "context", used: this.context.used, window });
       }
       const answersMessages = event.origin?.kind !== "task-notification";
-      if (answersMessages) this.results++;
-      this.idle = this.results >= this.sent || (answersMessages && this.taken >= this.sent);
+      if (answersMessages) this.results = this.taken >= this.sent ? this.sent : this.results + 1;
+      this.idle = this.results >= this.sent;
       this.awaitingWake = false;
       if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
       if (this.idle && this.backgroundTasks === 0) this.endInput();

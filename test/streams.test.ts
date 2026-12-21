@@ -395,3 +395,25 @@ test("a reply handler gets no empty part, and a failed turn's text stays with it
   expect(replies).toEqual([]);
   expect(stream.text).toBe("Partway");
 });
+
+test("Claude: the turn ends with its last background task when an earlier message was folded into another's answer", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const echo = (text: string) => line({ type: "user", isReplay: true, message: { role: "user", content: text } });
+  echo("start the watcher");
+  stream.noteSent();
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }, { task_id: "b2" }] });
+  echo("and tell me when it is done");
+  line({ type: "result", subtype: "success", result: "Started." });
+  expect(stream.done).toBe(false);
+
+  for (const left of [[{ task_id: "b2" }], []]) {
+    line({ type: "system", subtype: "task_notification", status: "completed" });
+    line({ type: "system", subtype: "background_tasks_changed", tasks: left });
+    line({ type: "assistant", message: { content: [{ type: "text", text: "One is done." }] } });
+    line({ type: "result", subtype: "success", result: "One is done.", origin: { kind: "task-notification" } });
+  }
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
