@@ -10,6 +10,11 @@ const SNAP_SHARE = 0.2;
 
 const count = (chars: number) => chars.toLocaleString("en-US");
 
+/** The last `max` characters of `text`, with "…" in front when its start was cut off. */
+export function keepEnd(text: string, max: number): string {
+  return text.length <= max ? text : `…${text.slice(text.length - max + 1)}`;
+}
+
 /**
  * Cuts `text` to at most `max` characters by leaving out its middle, so its start and its end both survive.
  * `marker` gets how many characters were left out and is put where they were. Cuts fall on line breaks when one
