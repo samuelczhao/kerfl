@@ -11,6 +11,8 @@ interface Link {
 interface Word {
   text: string;
   at: number;
+  /** Set when only a path inside the link counts, not the link itself. */
+  inside?: true;
 }
 
 /** Commands that only read local files or print, `cp` aside, whose copy goes where the command says as before. */
@@ -20,7 +22,17 @@ const LOCAL_READERS = new Set(
 const QUOTED = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g;
 /** Joining two outputs, one shell word with its quotes, or one character that ends a command or redirects it. */
 const TOKEN = /\d*>&\d|(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\|;&<>])+|[|;&<>\n]/g;
-const WRITES_TO_OPERANDS = /^(-[a-zA-Z]*[it]|--in-place|--target)/;
+/**
+ * Words that make `sed` edit its files, `cp` take its target first and `sort` write a file, shortened options too.
+ * For `sed` that includes a `w` in its script, whose file Claude Code does not check.
+ */
+const WRITES: Record<string, RegExp> = {
+  sed: /^-(-i|[a-zA-Z]*[iI])|(^(-\w*e)?|[\s;{}\d$/,!gpI])w(\s+\S|[/.])/,
+  cp: /^-(-t|[a-zA-Z]*t)/,
+  sort: /^-(-o|[a-zA-Z]*o)/,
+};
+/** A word that is all variable, such as `$F` or `"${F}"`, and so may turn out to be an option or nothing. */
+const VARIABLE = /^"?\$\{?(?!HOME\b)(\w*)[^/]*$/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const CHANGES_FILES = /\bcp\s|>(?!\s*\/dev\/null|&\d)/;
 
@@ -67,11 +79,33 @@ function simpleCommands(line: string): Word[][] | null {
   return commands;
 }
 
-/** The words `sed` only reads, or all but the last of `cp`'s, which is where it copies to. */
+const withoutQuotes = ({ text }: Word) => text.replace(/["'\\]/g, "");
+const isOption = (word: Word) => /^-./.test(withoutQuotes(word));
+
+/** The variables a line sets to a plain value, one that is neither empty nor an option. */
+function plainVariables(assigned: Word[]): Set<string> {
+  return new Set(assigned.flatMap(({ text }) => text.match(/^(\w+)=["']?(?:[\w./~]|\$\{?HOME\b)/)?.[1] ?? []));
+}
+
+/** Whether a local reader may write to a file it is given, `cp`'s target aside. */
+function mayWrite([program, ...operands]: Word[], plain: Set<string>): boolean {
+  if (program?.text === "uniq") return operands.filter((word) => !isOption(word)).length > 1;
+  const writes = WRITES[program?.text ?? ""];
+  if (!writes) return false;
+  return operands.some((word) => {
+    const variable = word.text.match(VARIABLE)?.[1];
+    return writes.test(withoutQuotes(word)) || (variable !== undefined && !plain.has(variable));
+  });
+}
+
+/**
+ * The files `sed` reads, or all but the last of `cp`'s, which is where it copies to. `cp` may copy a link as a link
+ * and names the copy after it, so for `cp` the link itself does not count.
+ */
 function readOperands([program, ...operands]: Word[]): Word[] {
-  if (operands.some(({ text }) => WRITES_TO_OPERANDS.test(text))) return [];
   if (program?.text === "sed") return operands;
-  return program?.text === "cp" ? operands.slice(0, -1) : [];
+  if (program?.text !== "cp") return [];
+  return operands.filter((word) => !isOption(word)).slice(0, -1).map((word) => ({ ...word, inside: true }));
 }
 
 /**
@@ -89,10 +123,12 @@ export function withRealPaths(line: string, accounts: Account[], home = homedir(
     return program < 0 ? { assigned: words, run: [] } : { assigned: words.slice(0, program), run: words.slice(program) };
   });
   if (!commands?.every(({ run }) => !run[0] || LOCAL_READERS.has(run[0].text))) return line;
-  const read = commands.flatMap(({ run }) => readOperands(run));
+  const assigned = commands.flatMap((command) => command.assigned);
+  const plain = plainVariables(assigned);
+  const readOnly = commands.filter(({ run }) => !mayWrite(run, plain));
+  const read = readOnly.flatMap(({ run }) => readOperands(run));
   if (read.length === 0) return line;
-  const writes = CHANGES_FILES.test(line) || commands.some(({ run }) => run[0]?.text === "sed" && readOperands(run).length === 0);
-  if (!writes) read.push(...commands.flatMap(({ assigned }) => assigned));
+  if (readOnly.length === commands.length && !CHANGES_FILES.test(line)) read.push(...assigned);
 
   const spellings = accounts.flatMap((account) =>
     (account.configDir ? linksIn(account.configDir) : []).flatMap(({ link, real }) => {
@@ -101,9 +137,12 @@ export function withRealPaths(line: string, accounts: Account[], home = homedir(
     }),
   );
   let result = line;
-  for (const { text, at } of read.sort((a, b) => b.at - a.at)) {
+  for (const { text, at, inside } of read.sort((a, b) => b.at - a.at)) {
     const start = text.match(/^(?:[A-Za-z_]\w*=)?["']?/)![0].length;
-    const found = spellings.find(({ path }) => text.startsWith(path, start) && !/[\w.-]/.test(text[start + path.length] ?? ""));
+    const found = spellings.find(({ path }) => {
+      const next = text[start + path.length] ?? "";
+      return text.startsWith(path, start) && (inside ? next === "/" : !/[\w.-]/.test(next));
+    });
     if (found) result = result.slice(0, at + start) + found.real + result.slice(at + start + found.path.length);
   }
   return result;
