@@ -147,6 +147,15 @@ function permissionArgs(access: Access, toolServerUrl: string | null): string[] 
 }
 
 /**
+ * How long a turn with nothing left running waits for Claude Code to start answering a background task that finished.
+ * It starts within milliseconds; the input is closed after this if it never does.
+ */
+const WAKE_GRACE_MS = 60_000;
+
+/** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
+const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
+
+/**
  * Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. Claude Code answers a
  * built-in command such as /context with a "<synthetic>" message; its text is shown only when the turn
  * succeeded with nothing else said, because limit and login errors arrive the same way.
@@ -169,6 +178,12 @@ export class ClaudeStream {
   private backgroundTasks = 0;
   private idle = false;
   private awaitingWake = false;
+  /**
+   * A background task finished while the agent was at work, and Claude Code has not folded the news into the
+   * answer it is writing, so it answers it on its own once that answer is done.
+   */
+  private finishedMidAnswer = false;
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inputEnded = false;
   private synthetic = "";
   private said = false;
@@ -178,6 +193,7 @@ export class ClaudeStream {
     private readonly onEvent: (event: AgentEvent) => void,
     private readonly onResult: () => void = () => {},
     private readonly onReply: ((text: string) => void) | null = null,
+    private readonly wakeGraceMs = WAKE_GRACE_MS,
   ) {}
 
   /** Hands the reply written so far to `onReply`, when there is one, so it is saved before whatever comes next. */
@@ -200,13 +216,19 @@ export class ClaudeStream {
 
     if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.backToWork();
     if (event.type === "system" && !parent.parent) {
+      if (event.subtype === "init") this.clearWakeTimer();
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
         if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
         this.backgroundTasks = event.tasks.length;
         this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
-        if (this.backgroundTasks === 0 && this.idle) this.endInput();
+        this.startWakeTimer();
       }
-      if (event.subtype === "task_notification" && this.idle) this.awaitingWake = true;
+      if (event.subtype === "task_notification" && this.idle) {
+        this.awaitingWake = true;
+        this.startWakeTimer();
+      } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status))) {
+        this.finishedMidAnswer = true;
+      }
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
       if (event.subtype === "compact_boundary") {
         const meta = event.compact_metadata ?? {};
@@ -248,7 +270,8 @@ export class ClaudeStream {
       }
     } else if (event.type === "user" && event.isReplay === true) {
       if (!parent.parent) {
-        this.taken++;
+        if (event.origin?.kind === "task-notification") this.finishedMidAnswer = false;
+        else this.taken++;
         this.backToWork();
       }
     } else if (event.type === "user") {
@@ -305,9 +328,12 @@ export class ClaudeStream {
       if (this.taken >= this.sent) this.results = this.sent;
       else if (event.origin?.kind !== "task-notification") this.results++;
       this.idle = this.results >= this.sent;
-      this.awaitingWake = false;
+      this.awaitingWake = this.idle && this.finishedMidAnswer;
+      if (this.idle) this.finishedMidAnswer = false;
+      this.clearWakeTimer();
       if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
-      if (this.idle && this.backgroundTasks === 0) this.endInput();
+      if (this.idle && this.backgroundTasks === 0 && !this.awaitingWake) this.endInput();
+      this.startWakeTimer();
     }
   }
 
@@ -322,6 +348,7 @@ export class ClaudeStream {
 
   /** Notes that the agent does more than wait on its background tasks again, and says so if it was only waiting. */
   private backToWork(): void {
+    this.clearWakeTimer();
     if (!this.idle) return;
     this.idle = false;
     if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: false });
@@ -345,13 +372,39 @@ export class ClaudeStream {
 
   /**
    * Ends the agent's input once a turn has its result and no background task is running. While tasks run, input
-   * stays open so a message from the user reaches the agent at once; when they finish, the agent answers their
-   * results on its own before it exits.
+   * stays open so a message from the user reaches the agent at once. When the last one finishes while the agent only
+   * waits, input stays open through the agent's answer to it: that answer may start new tasks, and closed input
+   * cannot be opened again. With its input closed, Claude Code also holds back its answers while a background
+   * agent or workflow runs, and stops them when it exits.
    */
   private endInput(): void {
     if (this.inputEnded) return;
     this.inputEnded = true;
+    this.clearWakeTimer();
     this.onResult();
+  }
+
+  /**
+   * While the answer to a finished background task is due and nothing else runs, gives Claude Code `wakeGraceMs` to
+   * start it, then ends the input so it can exit if it never does.
+   */
+  private startWakeTimer(): void {
+    if (this.wakeTimer || this.inputEnded || !this.idle || !this.awaitingWake || this.backgroundTasks > 0) return;
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = null;
+      if (this.idle && this.awaitingWake && this.backgroundTasks === 0) this.endInput();
+    }, this.wakeGraceMs);
+  }
+
+  private clearWakeTimer(): void {
+    if (!this.wakeTimer) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = null;
+  }
+
+  /** Stops waiting for the agent to wake once its run is over, so nothing ends its input afterwards. */
+  close(): void {
+    this.clearWakeTimer();
   }
 
   /** The account trouble behind a failed result, or null when it failed for another reason. */
@@ -749,6 +802,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
         }
       },
     });
+    stream.close();
     closeInput();
     return {
       outcome: stream.outcome(exit),
