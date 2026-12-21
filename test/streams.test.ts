@@ -451,3 +451,23 @@ test("Claude: the turn ends with its last background task when an earlier messag
   expect(inputEnded).toBe(1);
   expect(stream.done).toBe(true);
 });
+
+test("Claude: a message folded into the answer to a finished task counts as answered", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  const echo = (text: string) => line({ type: "user", isReplay: true, message: { role: "user", content: text } });
+  echo("start the watcher");
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1" }] });
+  line({ type: "result", subtype: "success", result: "Started." });
+
+  line({ type: "system", subtype: "task_notification", status: "completed" });
+  line({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 1" } }] } });
+  stream.noteSent();
+  echo("how is it going?");
+  line({ type: "assistant", message: { content: [{ type: "text", text: "It is done." }] } });
+  line({ type: "result", subtype: "success", result: "It is done.", origin: { kind: "task-notification" } });
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});

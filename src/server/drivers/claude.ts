@@ -291,8 +291,8 @@ export class ClaudeStream {
         this.endInput();
         return;
       }
-      const answersMessages = event.origin?.kind !== "task-notification";
-      if (answersMessages) this.results = this.taken >= this.sent ? this.sent : this.results + 1;
+      if (this.taken >= this.sent) this.results = this.sent;
+      else if (event.origin?.kind !== "task-notification") this.results++;
       this.idle = this.results >= this.sent;
       this.awaitingWake = false;
       if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
@@ -317,9 +317,9 @@ export class ClaudeStream {
   /**
    * Whether nothing more is coming: input has ended, every message sent has been answered, no background task
    * is running, and no finished task is about to wake the agent for a follow-up answer. A message counts as
-   * answered by its own result, or by a result that came after Claude Code took it in. A result that answers a
+   * answered by its own result, or by any result that came after Claude Code took it in. A result that answers a
    * task notification, such as the empty one Claude Code sends on resuming a session whose tasks died with
-   * their process, answers no message.
+   * their process, answers no message still waiting to be taken in.
    */
   get done(): boolean {
     return this.inputEnded && this.idle && this.backgroundTasks === 0 && !this.awaitingWake;
