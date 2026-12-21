@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import type { Engine } from "./engine.ts";
 import { sendableFile } from "./preview.ts";
+import { readMessages } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
@@ -56,7 +57,8 @@ const TOOLS = [
   },
   {
     name: "read_session",
-    description: "Read the most recent messages of your parent session or one of your sub-sessions.",
+    description:
+      "Read the most recent messages of your parent session or one of your sub-sessions. The messages share about 24,000 characters: one too long for its share keeps its start and its end, and says how much of its middle was left out. Ask for fewer messages to see more of a long one; with last: 1 the latest message gets all 24,000.",
     inputSchema: {
       type: "object",
       properties: {
@@ -402,9 +404,8 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     const messages = store
       .listMessages(targetId)
       .filter((message) => message.role !== "system")
-      .slice(-count)
-      .map((message) => `${message.role}: ${message.text.length > 4000 ? `${message.text.slice(0, 4000)}…` : message.text}`);
-    return text(messages.join("\n\n") || "(no messages yet)");
+      .slice(-count);
+    return text(readMessages(messages) || "(no messages yet)");
   }
   throw new Error(`Unknown tool: ${name}`);
 }
