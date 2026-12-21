@@ -48,6 +48,60 @@ export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
 const APPROVAL_DETAIL_CHARS = 4000;
 
+/** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
+const UNREACHABLE_TEXT =
+  /can't reach the api|cannot reach the api|unable to connect to (the )?api|connection error|fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ECONNRESET|ETIMEDOUT/i;
+/** How many times one turn carries on by itself after losing the network, before it stops and says so. */
+const MAX_RECONNECTS = 3;
+/**
+ * While the network is down: the waits between checks that the API answers, each in turn and then the last
+ * one again, and the most waiting before giving up. Waiting is counted in these steps, so hours the Mac spends
+ * asleep do not use it up and a turn cut off overnight still carries on when the Mac wakes.
+ */
+const NETWORK_WAIT = { delaysMs: [15_000, 30_000, 60_000, 120_000, 300_000], budgetMs: 6 * 60 * 60 * 1000 };
+const REACHABLE_TIMEOUT_MS = 10_000;
+/** Where each vendor's agent sends its requests, and the setting in an account's environment that moves it. */
+const API_URLS: Partial<Record<Vendor, { url: string; env: string }>> = {
+  claude: { url: "https://api.anthropic.com", env: "ANTHROPIC_BASE_URL" },
+  codex: { url: "https://api.openai.com", env: "OPENAI_BASE_URL" },
+};
+
+/**
+ * Whether the API the account's agent talks to answers from this Mac now. Any HTTP reply counts, so the check
+ * needs no login and uses no usage; only a failure to connect means the network is still out.
+ */
+export async function apiReachable(account: Account, signal: AbortSignal): Promise<boolean> {
+  const api = API_URLS[account.vendor];
+  if (!api) return true;
+  try {
+    await fetch(account.env?.[api.env] ?? api.url, { method: "HEAD", signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABLE_TIMEOUT_MS)]) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Waits `ms`, or less when `signal` aborts first; resolves false when it did. */
+function pause(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(false);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function duration(ms: number): string {
+  const [count, unit] = ms >= 60 * 60 * 1000 ? [Math.round(ms / (60 * 60 * 1000)), "hour"] : [Math.max(1, Math.round(ms / 60_000)), "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
 
@@ -212,6 +266,10 @@ export interface EngineOptions {
   computer?: Computer;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
   shell?: ShellPort;
+  /** Whether the account's API answers now; a turn cut off by lost network waits for this. Defaults to `apiReachable`. */
+  apiReachable?: (account: Account, signal: AbortSignal) => Promise<boolean>;
+  /** How long to wait between those checks and in all, in ms, in place of the defaults. */
+  networkWait?: { delaysMs: number[]; budgetMs: number };
 }
 
 /** A session's shell in the side panel, as its agent reaches it. */
@@ -255,7 +313,8 @@ interface CutOff {
   unread: Message[];
 }
 const NOTHING_DONE: CutOff = { producedOutput: false, lostTasks: 0, unread: [] };
-type AttemptResult = { retry: CutOff } | { end: AttemptEnd };
+/** `offline` carries the error when the attempt was cut off because its API could not be reached; it is retried on the same account. */
+type AttemptResult = { retry: CutOff; offline?: string } | { end: AttemptEnd };
 
 /**
  * Runs turns for sessions and decides what happens when an account cannot continue: another account of
@@ -1151,8 +1210,9 @@ export class Engine {
     try {
       let cutOff = null as CutOff | null;
       const maxAttempts = this.config.accounts.length + 1;
+      let reconnects = 0;
       for (let attempt = 0; ; attempt++) {
-        if (attempt === maxAttempts) {
+        if (attempt - reconnects === maxAttempts) {
           this.keepUnseen(sessionId, cutOff?.unread ?? []);
           const why = "each account this turn moved to ran out of usage or was logged out";
           this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
@@ -1165,6 +1225,14 @@ export class Engine {
         if ("end" in result) {
           end = result.end;
           break;
+        }
+        if (result.offline !== undefined && !controller.signal.aborted) {
+          const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
+          if (gaveUp) {
+            this.keepUnseen(sessionId, result.retry.unread);
+            this.system(sessionId, gaveUp, true);
+            break;
+          }
         }
         if (controller.signal.aborted) {
           this.keepUnseen(sessionId, result.retry.unread);
@@ -1335,26 +1403,51 @@ export class Engine {
       this.system(sessionId, "Stopped.");
       return { end: "stopped" };
     }
-    if (outcome.status === "error") {
+    const offline = outcome.status === "error" && UNREACHABLE_TEXT.test(outcome.detail);
+    if (outcome.status === "error" && !offline) {
       this.system(sessionId, `${this.label(account.id)} failed: ${outcome.detail}`, true);
       return { end: "failed" };
     }
 
-    const state = this.state(account.id);
-    if (outcome.status === "logged_out") state.loggedOut = true;
-    else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
-    this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
-    this.changed();
+    if (outcome.status === "limit" || outcome.status === "logged_out") {
+      const state = this.state(account.id);
+      if (outcome.status === "logged_out") state.loggedOut = true;
+      else state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+      this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
+      this.changed();
+    }
     const neverRead = result.unread ? steered.slice(-result.unread) : [];
     const lastRead = steered.at(-1 - neverRead.length);
     if (lastRead && lastRead.seq > seenSeq) {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
     }
-    return this.failOver(session, account, {
-      producedOutput: lastWords || handedOverSeq !== null,
-      lostTasks: result.lostTasks ?? 0,
-      unread: neverRead,
-    });
+    const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
+    if (outcome.status === "error") return { retry: leftOff, offline: outcome.detail };
+    return this.failOver(session, account, leftOff);
+  }
+
+  /**
+   * After an attempt lost the network, says so and waits until the session's API answers again. Returns why the turn
+   * stops instead: it lost the network too often, or the network stayed out past the wait budget. Returns null when
+   * the turn may carry on, or when `signal` aborted the wait.
+   */
+  private async waitToReconnect(sessionId: string, detail: string, reconnect: number, signal: AbortSignal): Promise<string | null> {
+    if (reconnect > MAX_RECONNECTS) return `This turn lost the network ${reconnect} times, so it stopped: ${detail} Retry or send a message to carry on.`;
+    const account = this.account(this.store.requireSession(sessionId).accountId);
+    this.system(sessionId, `${this.label(account.id)} lost the network: ${detail} This turn carries on by itself once the API answers again.`);
+    const { delaysMs, budgetMs } = this.options.networkWait ?? NETWORK_WAIT;
+    const reachable = this.options.apiReachable ?? apiReachable;
+    for (let waited = 0, check = 0; ; check++) {
+      const delay = delaysMs[Math.min(check, delaysMs.length - 1)] ?? 0;
+      if (!(await pause(delay, signal))) return null;
+      waited += delay;
+      const back = await reachable(account, signal);
+      if (signal.aborted) return null;
+      if (back) break;
+      if (waited >= budgetMs) return `Gave up after waiting ${duration(budgetMs)} for the network to come back: ${detail} Retry or send a message to carry on.`;
+    }
+    this.system(sessionId, "The network is back, so the turn carries on.");
+    return null;
   }
 
   /** Leaves messages no agent read for the session's next turn to be told about, when no other attempt takes this one over. */
