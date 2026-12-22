@@ -20,7 +20,9 @@ const BROWSER_GUIDANCE =
 /** When a session's agent should ask the user, and how, so that a question costs the user as little as possible. */
 const ASKING_GUIDANCE =
   "A question to the user never stops the rest of the work: carry on with everything that does not depend on the answer, and ask once. Do not repeat a question that is still waiting. " +
-  "Before you ask whether the user has done something, such as sent a message or clicked an approval, look for yourself.";
+  "Before you ask whether the user has done something, such as sent a message or clicked an approval, look for yourself. " +
+  "When something you started emails the user a link they would only have to click, such as a sign-in or confirmation link, and you can read their mail, open that link in their Chrome yourself instead of asking them to; " +
+  "do this only for the email your own action just caused, after checking that its sender and the link's site are the ones you expect.";
 
 /** How every session's agent keeps the user up to date in KerfL's window. */
 const PROGRESS_GUIDANCE =
