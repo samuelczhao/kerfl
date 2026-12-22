@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { realMemoryFolder } from "../real-paths.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
@@ -55,17 +56,21 @@ export const AUTO_MODE_SETTINGS = JSON.stringify(AUTO_MODE);
 
 const HOOK_TIMEOUT_SECONDS = 5;
 
-/** Auto mode's rules, and KerfL's hook on Bash calls when there is a server to answer it (see `bashHookReply`). */
-export function turnSettings(toolServerUrl: string | null): string {
-  if (!toolServerUrl) return AUTO_MODE_SETTINGS;
+/**
+ * Auto mode's rules, KerfL's hook on Bash calls when there is a server to answer it (see `bashHookReply`), and the
+ * real path of the memory folder when there is one (see `realMemoryFolder`).
+ */
+export function turnSettings(toolServerUrl: string | null, memoryFolder: string | null = null): string {
+  const settings = memoryFolder ? { ...AUTO_MODE, autoMemoryDirectory: memoryFolder } : AUTO_MODE;
+  if (!toolServerUrl) return JSON.stringify(settings);
   const hook = { type: "http", url: new URL("/hooks/bash", toolServerUrl).href, timeout: HOOK_TIMEOUT_SECONDS };
-  return JSON.stringify({ ...AUTO_MODE, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
+  return JSON.stringify({ ...settings, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
 }
 
 /** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
-function modeArgs(access: Access, toolServerUrl: string | null): string[] {
+function modeArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null): string[] {
   const mode = access === "full" ? "bypassPermissions" : cliMode(access);
-  return ["--permission-mode", mode, "--settings", turnSettings(toolServerUrl)];
+  return ["--permission-mode", mode, "--settings", turnSettings(toolServerUrl, memoryFolder)];
 }
 
 function cliMode(access: Exclude<Access, "full">): string {
@@ -149,8 +154,8 @@ export function scratchFolders(): string[] {
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
-function permissionArgs(access: Access, toolServerUrl: string | null): string[] {
-  const mode = modeArgs(access, toolServerUrl);
+function permissionArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null): string[] {
+  const mode = modeArgs(access, toolServerUrl, memoryFolder);
   if (!toolServerUrl) return access === "full" ? mode : [...mode, "--permission-prompts", "none"];
   return [...mode, "--permission-prompt-tool", APPROVAL_TOOL];
 }
@@ -766,7 +771,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     return answer === null ? null : cleanSuggestion(answer);
   },
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl);
+    const memoryFolder = realMemoryFolder(request.account, request.cwd);
+    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl, memoryFolder);
     const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", "--chrome", ...permissions];
     for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
     if (request.model) cmd.push("--model", request.model);

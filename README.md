@@ -139,6 +139,11 @@ edits even when they only read. So in Auto, KerfL gives those two the real path 
 Claude Code hook on Bash calls (`src/server/real-paths.ts`). It never changes a line that also runs anything
 besides commands that read local files.
 
+Memory notes live in that `projects` folder too. KerfL tells Claude Code the real path of the session's memory
+folder (its `autoMemoryDirectory` setting), so writing and editing notes asks nothing and the notes stay in the
+same files. It leaves the setting out if your own settings choose a memory folder, or if the project has no folder
+there yet. Any other write through a link still asks.
+
 Tool calls are saved with the transcript. Click one to see its result.
 
 ## Mac app
@@ -215,7 +220,7 @@ never reaches another.
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
-| Real paths for commands that read through an account folder's links | `src/server/real-paths.ts` |
+| Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |
