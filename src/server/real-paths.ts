@@ -1,6 +1,6 @@
-import { readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Account } from "./types.ts";
 
 interface Link {
@@ -154,4 +154,62 @@ export function bashHookReply(event: unknown, accounts: Account[]): object {
   if (mode !== "auto" || typeof input?.command !== "string") return {};
   const command = withRealPaths(input.command, accounts);
   return command === input.command ? {} : { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...input, command } } };
+}
+
+/**
+ * The folder Claude Code keeps a session's memory notes for: the main working folder of the repository that holds
+ * `cwd`, which its linked worktrees share, or `cwd` itself outside a repository. Null when that is unclear, as for a
+ * submodule.
+ */
+export function memoryProject(cwd: string): string | null {
+  let folder: string;
+  try {
+    folder = realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  for (let at = folder; ; at = dirname(at)) {
+    const dotGit = join(at, ".git");
+    if (existsSync(dotGit)) {
+      if (statSync(dotGit).isDirectory()) return at;
+      try {
+        const gitFolder = resolve(at, readFileSync(dotGit, "utf8").match(/^gitdir: (.+)$/m)![1]!);
+        const common = realpathSync(resolve(gitFolder, readFileSync(join(gitFolder, "commondir"), "utf8").trim()));
+        return basename(common) === ".git" ? dirname(common) : null;
+      } catch {
+        return null;
+      }
+    }
+    if (at === dirname(at)) return folder;
+  }
+}
+
+/** Claude Code shortens a longer project name and adds a hash, which this leaves to it. */
+const LONGEST_PROJECT_NAME = 200;
+
+/**
+ * The real path of a session's memory folder when the account's `projects` folder is a link, for Claude Code's
+ * `autoMemoryDirectory` setting. Told the link's path, the agent writes its notes through the link, and Claude Code
+ * asks before every edit through a link into a `.claude` folder, whatever the rules allow. Told the real path, it
+ * writes the same files and asks nothing.
+ *
+ * Null, which leaves the setting out, when there is no link, the user chose a memory folder in their own settings,
+ * or the project's folder is not where it should be, so that a misjudged name never starts notes in a new folder.
+ */
+export function realMemoryFolder(account: Account, cwd: string): string | null {
+  const { configDir } = account;
+  const projects = configDir ? linksIn(configDir).find(({ link }) => link === join(configDir, "projects")) : undefined;
+  const project = projects ? memoryProject(cwd) : null;
+  if (!projects || !project || choseMemoryFolder(configDir!)) return null;
+  const name = project.replace(/[^a-zA-Z0-9]/g, "-");
+  const folder = join(projects.real, name);
+  return name.length <= LONGEST_PROJECT_NAME && existsSync(folder) ? join(folder, "memory") : null;
+}
+
+function choseMemoryFolder(configDir: string): boolean {
+  try {
+    return "autoMemoryDirectory" in JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8"));
+  } catch {
+    return false;
+  }
 }

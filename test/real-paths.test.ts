@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AUTO_MODE_SETTINGS, turnSettings } from "../src/server/drivers/claude.ts";
-import { bashHookReply, withRealPaths } from "../src/server/real-paths.ts";
+import { bashHookReply, memoryProject, realMemoryFolder, withRealPaths } from "../src/server/real-paths.ts";
 import type { Account } from "../src/server/types.ts";
 
 let home = "";
@@ -130,4 +130,54 @@ test("a turn's settings carry the hook beside auto mode's rules, and only the ru
   expect(settings.autoMode).toEqual(JSON.parse(AUTO_MODE_SETTINGS).autoMode);
   expect(settings.hooks.PreToolUse).toEqual([{ matcher: "Bash", hooks: [{ type: "http", url: "http://127.0.0.1:4455/hooks/bash", timeout: 5 }] }]);
   expect(turnSettings(null)).toBe(AUTO_MODE_SETTINGS);
+  expect(JSON.parse(turnSettings(null, "/real/memory")).autoMemoryDirectory).toBe("/real/memory");
+  expect(JSON.parse(turnSettings("http://127.0.0.1:4455/mcp/some-session", "/real/memory"))).toEqual({ ...settings, autoMemoryDirectory: "/real/memory" });
+});
+
+/** Runs git quietly in a folder, failing the test if git does. */
+function git(cwd: string, ...args: string[]) {
+  const done = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", cwd, ...args], { stdout: "ignore", stderr: "pipe" });
+  if (done.exitCode !== 0) throw new Error(done.stderr.toString());
+}
+
+test("memory notes belong to a repository's main working folder, which its worktrees share, or else to the folder itself", () => {
+  const repo = join(home, "repo");
+  mkdirSync(join(repo, "sub/deeper"), { recursive: true });
+  git(repo, "init", "-q");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+  git(repo, "worktree", "add", "-q", join(home, "tree"));
+  expect(memoryProject(repo)).toBe(repo);
+  expect(memoryProject(join(repo, "sub/deeper"))).toBe(repo);
+  expect(memoryProject(join(home, "tree"))).toBe(repo);
+  expect(memoryProject(join(home, ".claude-b"))).toBe(join(home, ".claude-b"));
+  expect(memoryProject(join(home, "gone"))).toBeNull();
+
+  const inner = join(repo, "inner");
+  mkdirSync(join(repo, ".git/modules/inner"), { recursive: true });
+  mkdirSync(inner);
+  writeFileSync(join(inner, ".git"), "gitdir: ../.git/modules/inner\n");
+  expect(memoryProject(inner)).toBeNull();
+});
+
+test("the memory folder's real path is given only when the projects folder is a link and the project's folder is there", () => {
+  const plain = join(home, "plain folder é");
+  mkdirSync(plain);
+  const name = plain.replace(/[^a-zA-Z0-9]/g, "-");
+  const [, linked, missing] = accounts as [Account, Account, Account];
+  expect(realMemoryFolder(linked, plain)).toBeNull();
+
+  mkdirSync(join(home, ".claude/projects", name));
+  expect(name).toEndWith("-plain-folder--");
+  expect(realMemoryFolder(linked, plain)).toBe(join(home, ".claude/projects", name, "memory"));
+  expect(realMemoryFolder({ id: "claude-a", vendor: "claude" }, plain)).toBeNull();
+  expect(realMemoryFolder(missing, plain)).toBeNull();
+
+  const long = join(home, "x".repeat(201 - home.length));
+  mkdirSync(long);
+  mkdirSync(join(home, ".claude/projects", long.replace(/[^a-zA-Z0-9]/g, "-")));
+  expect(realMemoryFolder(linked, long)).toBeNull();
+
+  writeFileSync(join(home, ".claude-b/settings.json"), JSON.stringify({ autoMemoryDirectory: "~/notes" }));
+  expect(realMemoryFolder(linked, plain)).toBeNull();
+  rmSync(join(home, ".claude-b/settings.json"));
 });
