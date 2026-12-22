@@ -41,6 +41,7 @@ const AUTO_MODE = {
       "$defaults",
       "Reading or writing files anywhere on this Mac, outside the working folder included.",
       "Running local commands, scripts, builds and tests.",
+      "Downloading and installing packages, tools and other dependencies on this Mac.",
       "Computer use: taking screenshots, clicking and typing in local apps.",
     ],
     soft_deny: [
