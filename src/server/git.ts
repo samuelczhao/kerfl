@@ -297,7 +297,9 @@ export async function workFolder(cwd: string): Promise<WorkFolder | null> {
 }
 
 const DIFF_CHARS = 400_000;
-const DIFF_OPTIONS = ["--no-color", "--no-ext-diff", "--find-renames", "--shortstat", "--patch"];
+/** `--full-index` because git otherwise searches the whole repository for how far each file's hash can be shortened. */
+const DIFF_OPTIONS = ["--no-color", "--no-ext-diff", "--find-renames", "--shortstat", "--patch", "--full-index"];
+const FULL_INDEX_LINE = /(\nindex [0-9a-f]{11})[0-9a-f]*(\.\.[0-9a-f]{11})[0-9a-f]*/g;
 
 export interface FolderDiff {
   diff: string;
@@ -312,7 +314,7 @@ export interface FolderDiff {
 /** Splits what git prints for `DIFF_OPTIONS` into its totals and the diff, cut at the size cap. */
 function readDiff(out: string, untracked: string[]): FolderDiff {
   const totals = /^ ?(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$/m.exec(out);
-  const diff = totals ? out.slice(totals.index + totals[0].length).trimStart() : out;
+  const diff = (totals ? out.slice(totals.index + totals[0].length).trimStart() : out).replace(FULL_INDEX_LINE, "$1$2");
   return {
     diff: diff.slice(0, DIFF_CHARS),
     untracked,
