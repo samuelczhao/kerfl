@@ -4,6 +4,7 @@ import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
+import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -44,7 +45,6 @@ interface SessionDetail {
   eventCount: number;
   queued: string[];
   terminal: boolean;
-  folder: FolderStatus | null;
   todos: TodoItem[];
   items: SessionItem[];
 }
@@ -142,14 +142,20 @@ const deleteError = $("delete-error");
 
 let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "" };
 let current: Session | null = null;
-let folder: FolderStatus | null = null;
+/** What git says about the open session's folder: null when it is not a repository, undefined until that is read. */
+let folder: FolderStatus | null | undefined;
+/** The last answer per session, shown at once when the session is opened again, while git is asked anew. */
+const folders = new Map<string, FolderStatus | null>();
 let running = false;
 let terminalOpen = false;
 let terminalPane: TerminalView | null = null;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
-/** The text block the agent is still writing, shown inside `liveText` until the whole block arrives. */
-let draft: { node: HTMLElement; text: string; frame: number } | null = null;
+/**
+ * The text block the agent is still writing, shown inside `liveText` until the whole block arrives. Its first `settled`
+ * characters are drawn for good, as the first `kept` nodes; only what comes after them is drawn again as text arrives.
+ */
+let draft: { node: HTMLElement; text: string; frame: number; settled: number; kept: number } | null = null;
 let thinking = false;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
@@ -519,6 +525,23 @@ function renderContext(): void {
   contextMeter.title = `Context: ${compactTokens(used)} of the ${compactTokens(window)} tokens this conversation can fill before it is compacted. /compact does that now.`;
 }
 
+/** What depends on the text in the message box, which is all that typing redraws. */
+function renderPrompt(): void {
+  const placeholder = !current
+    ? "Open or start a session"
+    : terminalOpen
+      ? "This session is open in the terminal. Type there, or end the terminal."
+      : offeredSuggestion() ?? "Ask for something, @ for files, / for commands";
+  if (promptEl.placeholder !== placeholder) {
+    promptEl.placeholder = placeholder;
+    growPrompt();
+  }
+  const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
+  suggestHint.hidden = !offeredSuggestion() || hasInput;
+  sendButton.hidden = running && !hasInput;
+  stopButton.hidden = !running || hasInput;
+}
+
 function renderControls(): void {
   renderContext();
   renderRetry();
@@ -539,19 +562,7 @@ function renderControls(): void {
   const usageWait = running ? currentRow()?.usageWait : null;
   statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
-  const placeholder = !current
-    ? "Open or start a session"
-    : terminalOpen
-      ? "This session is open in the terminal. Type there, or end the terminal."
-      : offeredSuggestion() ?? "Ask for something, @ for files, / for commands";
-  if (promptEl.placeholder !== placeholder) {
-    promptEl.placeholder = placeholder;
-    growPrompt();
-  }
-  const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
-  suggestHint.hidden = !offeredSuggestion() || hasInput;
-  sendButton.hidden = running && !hasInput;
-  stopButton.hidden = !running || hasInput;
+  renderPrompt();
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
@@ -892,8 +903,11 @@ async function retryTurn(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+const retryButtons = transcript.getElementsByClassName("retry");
+
 /** Only the newest message, while the session is idle, offers to retry a failed turn. */
 function renderRetry(): void {
+  if (retryButtons.length === 0) return;
   const newest = [...transcript.querySelectorAll<HTMLElement>(".msg[data-seq]")].at(-1);
   transcript.querySelectorAll<HTMLButtonElement>(".msg.error .retry").forEach((button) => {
     button.hidden = running || button.closest(".msg") !== newest;
@@ -1206,7 +1220,23 @@ function toolGroup(): HTMLDetailsElement {
   return group;
 }
 
+const staleGroups = new Set<HTMLElement>();
+let groupsFrame = 0;
+
+/** Has a group's summary written anew before the next frame, once however many of its steps change until then. */
 function refreshGroup(group: HTMLElement): void {
+  staleGroups.add(group);
+  groupsFrame ||= requestAnimationFrame(summarizeGroups);
+}
+
+function summarizeGroups(): void {
+  cancelAnimationFrame(groupsFrame);
+  groupsFrame = 0;
+  staleGroups.forEach(summarizeGroup);
+  staleGroups.clear();
+}
+
+function summarizeGroup(group: HTMLElement): void {
   const rows = [...group.querySelectorAll<HTMLElement>(":scope > .steps > .tool")];
   const failed = rows.filter((row) => row.classList.contains("failed")).length;
   group.querySelector(":scope > summary > b")!.textContent = capital(groupSummary(rows)) + (failed > 0 ? ` · ${failed} failed` : "");
@@ -1262,8 +1292,18 @@ function containerFor(parent: string | undefined): HTMLElement {
 
 let pinned = true;
 
-/** Keeps the newest output in view, unless the user has scrolled up to read. */
+let followFrame = 0;
+
+/** Keeps the newest output in view, unless the user has scrolled up to read. Measured once per frame, however much was added. */
 function followIfPinned(): void {
+  followFrame ||= requestAnimationFrame(followNow);
+}
+
+/** For what is drawn in a frame of its own, which must be followed in that same frame. */
+function followNow(): void {
+  cancelAnimationFrame(followFrame);
+  followFrame = 0;
+  summarizeGroups();
   if (pinned) scroller.scrollTop = scroller.scrollHeight;
 }
 
@@ -1605,8 +1645,7 @@ interface AttentionItem {
 }
 
 /** The main session a sub-session works for, however deep, or the session itself. */
-function mainSessionOf(session: SessionRow): SessionRow {
-  const byId = new Map(app.sessions.map((row) => [row.id, row]));
+function mainSessionOf(session: SessionRow, byId: Map<string, SessionRow>): SessionRow {
   let main = session;
   for (let parent = byId.get(main.parentId ?? ""); parent && parent.id !== session.id; parent = byId.get(parent.parentId ?? "")) main = parent;
   return main;
@@ -1620,10 +1659,11 @@ function mainSessionOf(session: SessionRow): SessionRow {
  */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const byId = new Map(app.sessions.map((row) => [row.id, row]));
   const waitingFamilies = new Map<SessionRow, SessionRow[]>();
   for (const session of app.sessions) {
     if (session.archivedAt) continue;
-    const main = mainSessionOf(session);
+    const main = mainSessionOf(session, byId);
     const sub = main.id === session.id ? null : `Its sub-session “${session.title}”`;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
     const add = (reason: string, tone: AttentionItem["tone"], rank: number, at: number) => items.push({ session: main, open: session.id, reason, tone, rank, at });
@@ -1995,7 +2035,7 @@ function environmentLine(session: Session): HTMLElement {
     changes.addEventListener("click", () => void showChanges());
     work.append(changes);
   } else {
-    work.append(el("span", "clean", !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
+    work.append(el("span", "clean", folder === undefined ? "Reading the folder…" : !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
   }
   if (base && base.commits > 0) {
     const ahead = el("button", "changes", base.ahead > 0 ? `${commitCount(base.ahead)} ahead of ${base.name}` : `${commitCount(base.commits)}, merged into ${base.name}`);
@@ -2195,6 +2235,7 @@ async function showChanges(view?: string): Promise<void> {
   try {
     const data = await api<FolderChanges>(`/api/sessions/${sessionId}/diff${view ? `?view=${view}` : ""}`);
     if (body.dataset.asked !== asked) return;
+    folders.set(sessionId, data.folder);
     if (current?.id === sessionId) folder = data.folder;
     const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
     body.replaceChildren(...changesBar(data), ...changesNodes(data, cwd));
@@ -2281,6 +2322,19 @@ function ensureLiveText(): HTMLElement {
   return liveText;
 }
 
+/** Draws what the draft gained since the last frame, leaving its settled part as it is. */
+function drawDraft(draft: { node: HTMLElement; text: string; settled: number; kept: number }): void {
+  const { node, text } = draft;
+  const end = settledEnd(text, draft.settled);
+  while (node.childNodes.length > draft.kept) node.lastChild!.remove();
+  if (end > draft.settled) {
+    node.append(renderRichText(text.slice(draft.settled, end)));
+    draft.settled = end;
+    draft.kept = node.childNodes.length;
+  }
+  node.append(renderRichText(text.slice(end)));
+}
+
 function dropDraft(): void {
   if (!draft) return;
   cancelAnimationFrame(draft.frame);
@@ -2323,15 +2377,15 @@ function onAgentEvent(event: AgentEvent): void {
     setThinking(true);
   } else if (event.type === "text_delta") {
     if (!draft) {
-      draft = { node: el("div", "draft"), text: "", frame: 0 };
+      draft = { node: el("div", "draft"), text: "", frame: 0, settled: 0, kept: 0 };
       ensureLiveText().append(draft.node);
     }
     draft.text += event.text;
     draft.frame ||= requestAnimationFrame(() => {
       if (!draft) return;
       draft.frame = 0;
-      draft.node.replaceChildren(renderRichText(draft.text));
-      followIfPinned();
+      drawDraft(draft);
+      followNow();
     });
   } else if (event.type === "text" && event.parent) {
     const words = el("div", "agent-text");
@@ -2513,7 +2567,8 @@ async function switchAccount(target: Pick<AccountStatus, "id" | "vendor">, pickU
 async function refreshFolder(): Promise<void> {
   if (!current) return;
   const id = current.id;
-  const data = await api<SessionDetail>(`/api/sessions/${id}`);
+  const data = await api<{ folder: FolderStatus | null; terminal: boolean }>(`/api/sessions/${id}/folder`);
+  folders.set(id, data.folder);
   if (current?.id !== id) return;
   folder = data.folder;
   if (terminalOpen !== data.terminal && !terminalPane) {
@@ -2632,7 +2687,7 @@ function resetLiveView(): void {
 /** Drops what the page keeps for a session that was deleted, and leaves the session when it is the open one. */
 function forgetSession(session: SessionRow): void {
   for (const tab of panelTabs.get(session.id) ?? []) tab.onClose?.();
-  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts]) kept.delete(session.id);
+  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, folders]) kept.delete(session.id);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
   delete seen[session.id];
   localStorage.setItem(seenKey, JSON.stringify(seen));
@@ -2644,7 +2699,7 @@ function forgetSession(session: SessionRow): void {
   terminalPane = null;
   terminalHost.replaceChildren();
   current = null;
-  folder = null;
+  folder = undefined;
   running = false;
   terminalOpen = false;
   approvals = [];
@@ -2713,7 +2768,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     growPrompt();
     renderAttached();
   }
-  folder = data.folder;
+  folder = folders.get(id);
   running = data.running;
   terminalOpen = data.terminal;
   workingSince = data.since ?? 0;
@@ -2757,6 +2812,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     staging.append(messageNode(message));
   }
   addCallsUpTo(Number.POSITIVE_INFINITY);
+  summarizeGroups();
   transcript.replaceChildren(...staging.children);
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
@@ -2771,6 +2827,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     pinned = false;
     jumpButton.hidden = false;
   } else toBottom();
+  void refreshFolder().catch(() => {});
   if (resync) return;
   if (terminalOpen) showTerminal();
   else promptEl.focus();
@@ -3344,7 +3401,7 @@ function toggleDictation(): void {
     promptEl.value = before + spoken + interim;
     saveDraft();
     growPrompt();
-    renderControls();
+    renderPrompt();
   };
   recognizer.onerror = (event) => {
     footNote.textContent =
@@ -3382,7 +3439,7 @@ promptEl.addEventListener("input", () => {
   recallAt = -1;
   saveDraft();
   growPrompt();
-  renderControls();
+  renderPrompt();
   updateCommandMenu();
 });
 promptEl.addEventListener("focus", updateCommandMenu);
@@ -3622,6 +3679,9 @@ const findInput = $<HTMLInputElement>("find-input");
 const findCount = $("find-count");
 let findMatches: Range[] = [];
 let findIndex = 0;
+/** Which of the matches each message or step group holds, so those near the screen are found without measuring them all. */
+let findBlocks: { block: Element; from: number; to: number }[] = [];
+let findFrame = 0;
 
 type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };
 const highlights = (CSS as unknown as { highlights?: HighlightRegistry }).highlights;
@@ -3631,27 +3691,53 @@ const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range
 function runFind(): void {
   const needle = findInput.value.toLowerCase();
   findMatches = [];
+  findBlocks = [];
   if (needle) {
-    const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode as Text;
-      const haystack = node.data.toLowerCase();
-      for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
-        const range = new Range();
-        range.setStart(node, at);
-        range.setEnd(node, at + needle.length);
-        findMatches.push(range);
+    for (const block of transcript.children) {
+      const from = findMatches.length;
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        const haystack = node.data.toLowerCase();
+        for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
+          const range = new Range();
+          range.setStart(node, at);
+          range.setEnd(node, at + needle.length);
+          findMatches.push(range);
+        }
       }
+      if (findMatches.length > from) findBlocks.push({ block, from, to: findMatches.length });
     }
   }
   findIndex = Math.min(findIndex, Math.max(findMatches.length - 1, 0));
   showFindMatch();
 }
 
+/**
+ * Marks the matches on the screen and up to a screen above and below it. WebKit takes over a second for every paint
+ * while thousands are marked, so the rest are marked as they come near.
+ */
+function markMatches(): void {
+  cancelAnimationFrame(findFrame);
+  findFrame = 0;
+  if (!highlights || !HighlightClass || findBar.hidden) return;
+  const view = scroller.getBoundingClientRect();
+  const near = (rect: DOMRect) => rect.height > 0 && rect.bottom > view.top - view.height && rect.top < view.bottom + view.height;
+  const marked = findBlocks
+    .filter(({ block }) => near(block.getBoundingClientRect()))
+    .flatMap(({ from, to }) => findMatches.slice(from, to))
+    .filter((match) => near(match.getBoundingClientRect()));
+  highlights.set("find", new HighlightClass(...marked));
+}
+
+function markMatchesSoon(): void {
+  if (findMatches.length > 0) findFrame ||= requestAnimationFrame(markMatches);
+}
+
 function showFindMatch(): void {
   findCount.textContent = findInput.value ? (findMatches.length ? `${findIndex + 1} of ${findMatches.length}` : "No matches") : "";
   if (!highlights || !HighlightClass) return;
-  highlights.set("find", new HighlightClass(...findMatches));
+  markMatches();
   const match = findMatches[findIndex];
   if (!match) {
     highlights.delete("find-current");
@@ -3685,6 +3771,7 @@ function openFind(): void {
 function closeFind(): void {
   findBar.hidden = true;
   findMatches = [];
+  findBlocks = [];
   highlights?.delete("find");
   highlights?.delete("find-current");
   promptEl.focus();
@@ -3703,6 +3790,8 @@ findInput.addEventListener("keydown", (event) => {
 $("find-next").addEventListener("click", () => stepFind(1));
 $("find-prev").addEventListener("click", () => stepFind(-1));
 $("find-close").addEventListener("click", closeFind);
+scroller.addEventListener("scroll", markMatchesSoon, { passive: true });
+new ResizeObserver(markMatchesSoon).observe(transcript);
 
 setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
 setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");

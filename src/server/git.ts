@@ -334,7 +334,7 @@ export type FolderChanges = { folder: FolderStatus } & (
  * the branch when it has commits and nothing is uncommitted. Null when there is no such commit or no git repository.
  */
 export async function folderChanges(cwd: string, asked: string | null = null): Promise<FolderChanges | null> {
-  const folder = await folderStatus(cwd);
+  const [folder, uncommitted] = await Promise.all([folderStatus(cwd), !asked || asked === "uncommitted" ? folderDiff(cwd) : null]);
   if (!folder) return null;
   const { base } = folder;
   if (asked && /^[0-9a-f]{7,64}$/.test(asked)) {
@@ -345,7 +345,7 @@ export async function folderChanges(cwd: string, asked: string | null = null): P
     return { folder, view: "commits", commits: await readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${base.commit}..HEAD`]) };
   }
   const branch = base && (asked === "branch" || (asked !== "uncommitted" && folder.filesChanged === 0 && base.commits > 0));
-  const diff = await folderDiff(cwd, branch ? base.commit : "HEAD");
+  const diff = branch ? await folderDiff(cwd, base.commit) : (uncommitted ?? (await folderDiff(cwd)));
   return diff && { folder, view: branch ? "branch" : "uncommitted", diff };
 }
 

@@ -338,7 +338,7 @@ const server = Bun.serve({
     },
 
     "/api/sessions/:id": {
-      GET: handle(async (request) => {
+      GET: handle((request) => {
         const session = store.getSession(request.params.id);
         if (!session) throw new HttpError(404, "No such session.");
         return json({
@@ -352,7 +352,6 @@ const server = Bun.serve({
           eventCount: engine.eventCount(session.id),
           queued: engine.queuedTexts(session.id),
           terminal: engine.hasTerminal(session.id),
-          folder: await folderStatus(session.cwd),
           todos: store.getTodos(session.id),
           items: store.listItems(session.id),
         });
@@ -486,6 +485,14 @@ const server = Bun.serve({
         const changes = await folderChanges(session.cwd, new URL(request.url).searchParams.get("view"));
         if (!changes) throw new HttpError(404, "This folder is not a git repository with that commit.");
         return json(changes);
+      }),
+    },
+
+    /** Apart from the session itself, because git can take a second or more in a large repository. */
+    "/api/sessions/:id/folder": {
+      GET: handle(async (request) => {
+        const folder = await folderStatus(store.requireSession(request.params.id).cwd);
+        return json({ folder, terminal: engine.hasTerminal(request.params.id) });
       }),
     },
 
