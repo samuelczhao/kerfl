@@ -3516,15 +3516,18 @@ function runFind(): void {
   const needle = findInput.value.toLowerCase();
   findMatches = [];
   if (needle) {
-    const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const node = walker.currentNode as Text;
-      const haystack = node.data.toLowerCase();
-      for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
-        const range = new Range();
-        range.setStart(node, at);
-        range.setEnd(node, at + needle.length);
-        findMatches.push(range);
+    for (const block of transcript.children) {
+      const from = findMatches.length;
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        const haystack = node.data.toLowerCase();
+        for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
+          const range = new Range();
+          range.setStart(node, at);
+          range.setEnd(node, at + needle.length);
+          findMatches.push(range);
+        }
       }
     }
   }
@@ -3535,7 +3538,7 @@ function runFind(): void {
 function showFindMatch(): void {
   findCount.textContent = findInput.value ? (findMatches.length ? `${findIndex + 1} of ${findMatches.length}` : "No matches") : "";
   if (!highlights || !HighlightClass) return;
-  highlights.set("find", new HighlightClass(...findMatches));
+  markMatches();
   const match = findMatches[findIndex];
   if (!match) {
     highlights.delete("find-current");
@@ -3559,6 +3562,9 @@ function stepFind(by: number): void {
   showFindMatch();
 }
 
+/** Which of the matches each message or step group holds, so those near the screen are found without measuring them all. */
+let findBlocks: { block: Element; from: number; to: number }[] = [];
+let findFrame = 0;
 function openFind(): void {
   findBar.hidden = false;
   findInput.focus();
@@ -3568,6 +3574,7 @@ function openFind(): void {
 
 function closeFind(): void {
   findBar.hidden = true;
+  findBlocks = [];
   findMatches = [];
   highlights?.delete("find");
   highlights?.delete("find-current");
@@ -3579,12 +3586,34 @@ findInput.addEventListener("input", () => {
   runFind();
 });
 findInput.addEventListener("keydown", (event) => {
+      if (findMatches.length > from) findBlocks.push({ block, from, to: findMatches.length });
   if (event.key === "Enter") {
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
   } else if (event.key === "Escape") closeFind();
 });
 $("find-next").addEventListener("click", () => stepFind(1));
+/**
+ * Marks the matches on the screen and up to a screen above and below it. WebKit takes over a second for every paint
+ * while thousands are marked, so the rest are marked as they come near.
+ */
+function markMatches(): void {
+  cancelAnimationFrame(findFrame);
+  findFrame = 0;
+  if (!highlights || !HighlightClass || findBar.hidden) return;
+  const view = scroller.getBoundingClientRect();
+  const near = (rect: DOMRect) => rect.height > 0 && rect.bottom > view.top - view.height && rect.top < view.bottom + view.height;
+  const marked = findBlocks
+    .filter(({ block }) => near(block.getBoundingClientRect()))
+    .flatMap(({ from, to }) => findMatches.slice(from, to))
+    .filter((match) => near(match.getBoundingClientRect()));
+  highlights.set("find", new HighlightClass(...marked));
+}
+
+function markMatchesSoon(): void {
+  if (findMatches.length > 0) findFrame ||= requestAnimationFrame(markMatches);
+}
+
 $("find-prev").addEventListener("click", () => stepFind(-1));
 $("find-close").addEventListener("click", closeFind);
 
@@ -3622,6 +3651,7 @@ function showFolderDialog(): void {
   newError.hidden = true;
   newDialog.showModal();
 }
+  findBlocks = [];
 
 deleteCancel.addEventListener("click", () => deleteDialog.close());
 deleteConfirm.addEventListener("click", () => void confirmDelete());
@@ -3640,6 +3670,8 @@ $("claude-app-import").addEventListener("click", async () => {
   const button = $("claude-app-import") as HTMLButtonElement;
   const label = button.lastChild as Text;
   const original = "From Claude app";
+scroller.addEventListener("scroll", markMatchesSoon, { passive: true });
+new ResizeObserver(markMatchesSoon).observe(transcript);
   button.disabled = true;
   label.textContent = "Bringing over…";
   try {
