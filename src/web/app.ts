@@ -2,6 +2,7 @@ import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, D
 import hljs from "highlight.js/lib/common";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -154,8 +155,11 @@ let terminalOpen = false;
 let terminalPane: TerminalView | null = null;
 let source: EventSource | null = null;
 let liveText: HTMLElement | null = null;
-/** The text block the agent is still writing, shown inside `liveText` until the whole block arrives. */
-let draft: { node: HTMLElement; text: string; frame: number } | null = null;
+/**
+ * The text block the agent is still writing, shown inside `liveText` until the whole block arrives. Its first `settled`
+ * characters are drawn for good, as the first `kept` nodes; only what comes after them is drawn again as text arrives.
+ */
+let draft: { node: HTMLElement; text: string; frame: number; settled: number; kept: number } | null = null;
 let thinking = false;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
@@ -513,6 +517,23 @@ function renderContext(): void {
   contextMeter.title = `Context: ${compactTokens(used)} of ${compactTokens(window)} tokens used. /compact frees space.`;
 }
 
+/** What depends on the text in the message box, which is all that typing redraws. */
+function renderPrompt(): void {
+  const placeholder = !current
+    ? "Open or start a session"
+    : terminalOpen
+      ? "This session is open in the terminal. Type there, or end the terminal."
+      : offeredSuggestion() ?? "Ask for something, @ for files, / for commands";
+  if (promptEl.placeholder !== placeholder) {
+    promptEl.placeholder = placeholder;
+    growPrompt();
+  }
+  const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
+  suggestHint.hidden = !offeredSuggestion() || hasInput;
+  sendButton.hidden = running && !hasInput;
+  stopButton.hidden = !running || hasInput;
+}
+
 function renderControls(): void {
   renderContext();
   renderRetry();
@@ -532,19 +553,7 @@ function renderControls(): void {
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
   statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
-  const placeholder = !current
-    ? "Open or start a session"
-    : terminalOpen
-      ? "This session is open in the terminal. Type there, or end the terminal."
-      : offeredSuggestion() ?? "Ask for something, @ for files, / for commands";
-  if (promptEl.placeholder !== placeholder) {
-    promptEl.placeholder = placeholder;
-    growPrompt();
-  }
-  const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
-  suggestHint.hidden = !offeredSuggestion() || hasInput;
-  sendButton.hidden = running && !hasInput;
-  stopButton.hidden = !running || hasInput;
+  renderPrompt();
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
@@ -884,8 +893,11 @@ async function retryTurn(button: HTMLButtonElement): Promise<void> {
   }
 }
 
+const retryButtons = transcript.getElementsByClassName("retry");
+
 /** Only the newest message, while the session is idle, offers to retry a failed turn. */
 function renderRetry(): void {
+  if (retryButtons.length === 0) return;
   const newest = [...transcript.querySelectorAll<HTMLElement>(".msg[data-seq]")].at(-1);
   transcript.querySelectorAll<HTMLButtonElement>(".msg.error .retry").forEach((button) => {
     button.hidden = running || button.closest(".msg") !== newest;
@@ -1191,7 +1203,23 @@ function toolGroup(): HTMLDetailsElement {
   return group;
 }
 
+const staleGroups = new Set<HTMLElement>();
+let groupsFrame = 0;
+
+/** Has a group's summary written anew before the next frame, once however many of its steps change until then. */
 function refreshGroup(group: HTMLElement): void {
+  staleGroups.add(group);
+  groupsFrame ||= requestAnimationFrame(summarizeGroups);
+}
+
+function summarizeGroups(): void {
+  cancelAnimationFrame(groupsFrame);
+  groupsFrame = 0;
+  staleGroups.forEach(summarizeGroup);
+  staleGroups.clear();
+}
+
+function summarizeGroup(group: HTMLElement): void {
   const rows = [...group.querySelectorAll<HTMLElement>(":scope > .steps > .tool")];
   const failed = rows.filter((row) => row.classList.contains("failed")).length;
   group.querySelector(":scope > summary > b")!.textContent = capital(groupSummary(rows)) + (failed > 0 ? ` · ${failed} failed` : "");
@@ -1247,9 +1275,15 @@ function containerFor(parent: string | undefined): HTMLElement {
 
 let pinned = true;
 
-/** Keeps the newest output in view, unless the user has scrolled up to read. */
+let followFrame = 0;
+
+/** Keeps the newest output in view, unless the user has scrolled up to read. Measured once per frame, however much was added. */
 function followIfPinned(): void {
-  if (pinned) scroller.scrollTop = scroller.scrollHeight;
+  followFrame ||= requestAnimationFrame(() => {
+    followFrame = 0;
+    summarizeGroups();
+    if (pinned) scroller.scrollTop = scroller.scrollHeight;
+  });
 }
 
 function toBottom(): void {
@@ -1577,8 +1611,7 @@ interface AttentionItem {
 }
 
 /** The main session a sub-session works for, however deep, or the session itself. */
-function mainSessionOf(session: SessionRow): SessionRow {
-  const byId = new Map(app.sessions.map((row) => [row.id, row]));
+function mainSessionOf(session: SessionRow, byId: Map<string, SessionRow>): SessionRow {
   let main = session;
   for (let parent = byId.get(main.parentId ?? ""); parent && parent.id !== session.id; parent = byId.get(parent.parentId ?? "")) main = parent;
   return main;
@@ -1591,9 +1624,10 @@ function mainSessionOf(session: SessionRow): SessionRow {
  */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const byId = new Map(app.sessions.map((row) => [row.id, row]));
   for (const session of app.sessions) {
     if (session.archivedAt) continue;
-    const main = mainSessionOf(session);
+    const main = mainSessionOf(session, byId);
     const sub = main.id === session.id ? null : `Its sub-session “${session.title}”`;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
     const add = (reason: string, tone: AttentionItem["tone"], rank: number, at: number) => items.push({ session: main, open: session.id, reason, tone, rank, at });
@@ -2095,6 +2129,7 @@ async function showChanges(view?: string): Promise<void> {
   try {
     const data = await api<FolderChanges>(`/api/sessions/${sessionId}/diff${view ? `?view=${view}` : ""}`);
     if (body.dataset.asked !== asked) return;
+    folders.set(sessionId, data.folder);
     if (current?.id === sessionId) folder = data.folder;
     const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
     body.replaceChildren(...changesBar(data), ...changesNodes(data, cwd));
@@ -2129,7 +2164,6 @@ function overviewSections(): HTMLElement[] {
     if (children.length > 0) {
       sections.push(
         panelSection(
-    folders.set(sessionId, data.folder);
           "Sub-sessions",
           ...children.map((child) => {
             const row = el("button", "panel-row");
@@ -2182,6 +2216,19 @@ function ensureLiveText(): HTMLElement {
   return liveText;
 }
 
+/** Draws what the draft gained since the last frame, leaving its settled part as it is. */
+function drawDraft(draft: { node: HTMLElement; text: string; settled: number; kept: number }): void {
+  const { node, text } = draft;
+  const end = settledEnd(text, draft.settled);
+  while (node.childNodes.length > draft.kept) node.lastChild!.remove();
+  if (end > draft.settled) {
+    node.append(renderRichText(text.slice(draft.settled, end)));
+    draft.settled = end;
+    draft.kept = node.childNodes.length;
+  }
+  node.append(renderRichText(text.slice(end)));
+}
+
 function dropDraft(): void {
   if (!draft) return;
   cancelAnimationFrame(draft.frame);
@@ -2224,14 +2271,14 @@ function onAgentEvent(event: AgentEvent): void {
     setThinking(true);
   } else if (event.type === "text_delta") {
     if (!draft) {
-      draft = { node: el("div", "draft"), text: "", frame: 0 };
+      draft = { node: el("div", "draft"), text: "", frame: 0, settled: 0, kept: 0 };
       ensureLiveText().append(draft.node);
     }
     draft.text += event.text;
     draft.frame ||= requestAnimationFrame(() => {
       if (!draft) return;
       draft.frame = 0;
-      draft.node.replaceChildren(renderRichText(draft.text));
+      drawDraft(draft);
       followIfPinned();
     });
   } else if (event.type === "text" && event.parent) {
@@ -2645,6 +2692,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     staging.append(messageNode(message));
   }
   addCallsUpTo(Number.POSITIVE_INFINITY);
+  summarizeGroups();
   transcript.replaceChildren(...staging.children);
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
@@ -2659,6 +2707,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     pinned = false;
     jumpButton.hidden = false;
   } else toBottom();
+  void refreshFolder().catch(() => {});
   if (resync) return;
   if (terminalOpen) showTerminal();
   else promptEl.focus();
@@ -2707,7 +2756,6 @@ function sideThread(sessionId: string): HTMLElement {
   const form = el("form", "side-ask");
   const input = el("input");
   input.placeholder = "Ask another side question";
-  void refreshFolder().catch(() => {});
   input.setAttribute("aria-label", "Side question");
   form.append(input);
   form.addEventListener("submit", (event) => {
@@ -3233,7 +3281,7 @@ function toggleDictation(): void {
     promptEl.value = before + spoken + interim;
     saveDraft();
     growPrompt();
-    renderControls();
+    renderPrompt();
   };
   recognizer.onerror = (event) => {
     footNote.textContent =
@@ -3271,7 +3319,7 @@ promptEl.addEventListener("input", () => {
   recallAt = -1;
   saveDraft();
   growPrompt();
-  renderControls();
+  renderPrompt();
   updateCommandMenu();
 });
 promptEl.addEventListener("focus", updateCommandMenu);
@@ -3511,6 +3559,9 @@ const findInput = $<HTMLInputElement>("find-input");
 const findCount = $("find-count");
 let findMatches: Range[] = [];
 let findIndex = 0;
+/** Which of the matches each message or step group holds, so those near the screen are found without measuring them all. */
+let findBlocks: { block: Element; from: number; to: number }[] = [];
+let findFrame = 0;
 
 type HighlightRegistry = { set(name: string, value: unknown): void; delete(name: string): void };
 const highlights = (CSS as unknown as { highlights?: HighlightRegistry }).highlights;
@@ -3520,6 +3571,7 @@ const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range
 function runFind(): void {
   const needle = findInput.value.toLowerCase();
   findMatches = [];
+  findBlocks = [];
   if (needle) {
     for (const block of transcript.children) {
       const from = findMatches.length;
@@ -3534,10 +3586,32 @@ function runFind(): void {
           findMatches.push(range);
         }
       }
+      if (findMatches.length > from) findBlocks.push({ block, from, to: findMatches.length });
     }
   }
   findIndex = Math.min(findIndex, Math.max(findMatches.length - 1, 0));
   showFindMatch();
+}
+
+/**
+ * Marks the matches on the screen and up to a screen above and below it. WebKit takes over a second for every paint
+ * while thousands are marked, so the rest are marked as they come near.
+ */
+function markMatches(): void {
+  cancelAnimationFrame(findFrame);
+  findFrame = 0;
+  if (!highlights || !HighlightClass || findBar.hidden) return;
+  const view = scroller.getBoundingClientRect();
+  const near = (rect: DOMRect) => rect.height > 0 && rect.bottom > view.top - view.height && rect.top < view.bottom + view.height;
+  const marked = findBlocks
+    .filter(({ block }) => near(block.getBoundingClientRect()))
+    .flatMap(({ from, to }) => findMatches.slice(from, to))
+    .filter((match) => near(match.getBoundingClientRect()));
+  highlights.set("find", new HighlightClass(...marked));
+}
+
+function markMatchesSoon(): void {
+  if (findMatches.length > 0) findFrame ||= requestAnimationFrame(markMatches);
 }
 
 function showFindMatch(): void {
@@ -3567,9 +3641,6 @@ function stepFind(by: number): void {
   showFindMatch();
 }
 
-/** Which of the matches each message or step group holds, so those near the screen are found without measuring them all. */
-let findBlocks: { block: Element; from: number; to: number }[] = [];
-let findFrame = 0;
 function openFind(): void {
   findBar.hidden = false;
   findInput.focus();
@@ -3579,8 +3650,8 @@ function openFind(): void {
 
 function closeFind(): void {
   findBar.hidden = true;
-  findBlocks = [];
   findMatches = [];
+  findBlocks = [];
   highlights?.delete("find");
   highlights?.delete("find-current");
   promptEl.focus();
@@ -3591,36 +3662,16 @@ findInput.addEventListener("input", () => {
   runFind();
 });
 findInput.addEventListener("keydown", (event) => {
-      if (findMatches.length > from) findBlocks.push({ block, from, to: findMatches.length });
   if (event.key === "Enter") {
     event.preventDefault();
     stepFind(event.shiftKey ? -1 : 1);
   } else if (event.key === "Escape") closeFind();
 });
 $("find-next").addEventListener("click", () => stepFind(1));
-/**
- * Marks the matches on the screen and up to a screen above and below it. WebKit takes over a second for every paint
- * while thousands are marked, so the rest are marked as they come near.
- */
-function markMatches(): void {
-  cancelAnimationFrame(findFrame);
-  findFrame = 0;
-  if (!highlights || !HighlightClass || findBar.hidden) return;
-  const view = scroller.getBoundingClientRect();
-  const near = (rect: DOMRect) => rect.height > 0 && rect.bottom > view.top - view.height && rect.top < view.bottom + view.height;
-  const marked = findBlocks
-    .filter(({ block }) => near(block.getBoundingClientRect()))
-    .flatMap(({ from, to }) => findMatches.slice(from, to))
-    .filter((match) => near(match.getBoundingClientRect()));
-  highlights.set("find", new HighlightClass(...marked));
-}
-
-function markMatchesSoon(): void {
-  if (findMatches.length > 0) findFrame ||= requestAnimationFrame(markMatches);
-}
-
 $("find-prev").addEventListener("click", () => stepFind(-1));
 $("find-close").addEventListener("click", closeFind);
+scroller.addEventListener("scroll", markMatchesSoon, { passive: true });
+new ResizeObserver(markMatchesSoon).observe(transcript);
 
 setPane("no-sidebar", localStorage.getItem("kerfl.no-sidebar") === "1");
 setPane("no-panel", localStorage.getItem("kerfl.no-panel") === "1");
@@ -3656,7 +3707,6 @@ function showFolderDialog(): void {
   newError.hidden = true;
   newDialog.showModal();
 }
-  findBlocks = [];
 
 deleteCancel.addEventListener("click", () => deleteDialog.close());
 deleteConfirm.addEventListener("click", () => void confirmDelete());
@@ -3675,8 +3725,6 @@ $("claude-app-import").addEventListener("click", async () => {
   const button = $("claude-app-import") as HTMLButtonElement;
   const label = button.lastChild as Text;
   const original = "From Claude app";
-scroller.addEventListener("scroll", markMatchesSoon, { passive: true });
-new ResizeObserver(markMatchesSoon).observe(transcript);
   button.disabled = true;
   label.textContent = "Bringing over…";
   try {
