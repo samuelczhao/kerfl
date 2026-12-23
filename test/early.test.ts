@@ -103,9 +103,10 @@ test("a process that has not read what another turn added to its conversation is
   expect(lines("answer").map((line) => line.split(" ")[1])).not.toContain(pid);
 });
 
-test("a turn elsewhere leaves it, and preparing another turn or opening a terminal stops it", async () => {
+test("a turn elsewhere or on a copy of the conversation leaves it, and preparing another turn or opening a terminal stops it", async () => {
   const first = await prepared();
   await run("elsewhere", { nativeSessionId: "native-2" });
+  await run("a side question, on a copy of the conversation", { forkNative: true, planOnly: true });
   expect(alive(first)).toBe(true);
   const second = await prepared({ nativeSessionId: "native-3" });
   await until(() => !alive(first));

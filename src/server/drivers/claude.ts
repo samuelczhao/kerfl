@@ -865,7 +865,7 @@ function turnCommand(request: TurnSetup): Command {
     cmd: request.reviewedFolders ? readOnlyCommand(cmd, request.reviewedFolders, [claudeConfigDir(request.account), join(homedir(), ".claude")]) : cmd,
     cwd: request.cwd,
     env: childEnv(request.account, extra),
-    conversation: request.nativeSessionId,
+    conversation: request.forkNative ? null : request.nativeSessionId,
     conversationFile: request.nativeSessionId ? sessionFileNow(request.account, request.nativeSessionId) : null,
   };
 }

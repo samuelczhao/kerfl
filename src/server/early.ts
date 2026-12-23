@@ -4,9 +4,9 @@ export interface Command {
   cmd: string[];
   cwd: string;
   env: Record<string, string>;
-  /** The vendor's id of the conversation the command reads when it starts and then adds to. */
+  /** The vendor's id of the conversation the command reads when it starts and then adds to; none when it adds to a copy. */
   conversation?: string | null;
-  /** The file that conversation is kept in. */
+  /** The file with the conversation the command reads when it starts. */
   conversationFile?: string | null;
 }
 
