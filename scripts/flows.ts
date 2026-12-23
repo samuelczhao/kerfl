@@ -316,7 +316,37 @@ async function manage(kit: Kit): Promise<void> {
 
 /** What the user does in the first moment after opening a session, before the page has had time to settle. */
 async function early({ page, check, has, gone, run, open, say, atEnd }: Kit): Promise<void> {
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const transcript = document.querySelector("#transcript")!;
+      const observer = new MutationObserver(() => {
+        if (!transcript.textContent!.includes("end-of-Medium")) return;
+        observer.disconnect();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }));
+        const input = document.querySelector<HTMLInputElement>("#find-input")!;
+        input.value = "const";
+        input.dispatchEvent(new Event("input"));
+        Object.assign(window, { foundAtOnce: document.querySelector("#find-count")!.textContent });
+      });
+      observer.observe(transcript, { childList: true, subtree: true });
+    });
+  });
   await has("#transcript", "end-of-Medium");
+  /** Whether every code block that names no language is coloured, as each of the made-up ones can be. */
+  const coloured = () =>
+    page.waitForFunction(() => {
+      const blocks = [...document.querySelectorAll("#transcript .codeblock")].filter((block) => !block.querySelector(".code-language"));
+      return blocks.length > 5 && blocks.every((block) => block.querySelector("code > span[class^=hljs-]"));
+    }).then(() => true, () => false);
+  check("code that names no language is coloured", await coloured());
+  await page.reload();
+  const foundAtOnce = await page.waitForFunction(() => (window as unknown as { foundAtOnce?: string }).foundAtOnce).then((found) => found.jsonValue());
+  check("and is after a search in the first moment", await coloured());
+  await page.fill("#find-input", "");
+  await page.fill("#find-input", "const");
+  const foundLater = await page.locator("#find-count").textContent();
+  check("a search while the page loads counts every match", foundAtOnce === foundLater && /of [1-9]/.test(foundLater!), [foundAtOnce, foundLater]);
+  await page.keyboard.press("Escape");
   /** Opens a session and calls `then` in the very task in which its last message is there. */
   const openAnd = <T>(title: string, then: string): Promise<T> =>
     run(

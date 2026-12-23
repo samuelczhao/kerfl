@@ -720,9 +720,36 @@ function copyButton(text: () => string, title: string, className: string): HTMLB
 
 const AUTO_DETECT_MAX_CHARS = 4000;
 
+/** The languages highlight.js has not compiled for guessing yet. All of them together take it 40 ms or more, once. */
+const uncompiled = hljs.listLanguages();
+/** Code drawn plain because its language cannot be guessed yet. */
+let uncoloured: { node: HTMLElement; code: string }[] = [];
+
+/** Compiles languages for as long as `milliseconds` allows, then colours the code that waited for them. */
+function colourWaiting(milliseconds: number): void {
+  const first = uncoloured[0];
+  if (!first) return;
+  const until = performance.now() + milliseconds;
+  while (uncompiled.length > 0 && performance.now() < until) hljs.highlight(first.code, { language: uncompiled.pop()!, ignoreIllegals: false });
+  if (uncompiled.length > 0) return;
+  for (const { node, code } of uncoloured) node.innerHTML = hljs.highlightAuto(code).value;
+  uncoloured = [];
+}
+
+/** Colours the code that waits, in slices that each follow a painted frame. */
+function colourSoon(): void {
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      colourWaiting(SLICE_MS);
+      if (uncoloured.length > 0) colourSoon();
+    }),
+  );
+}
+
 /**
  * A fenced code block, coloured for its language: the one the fence names, else a guess for blocks short
- * enough to guess quickly. highlight.js escapes the code in the markup it returns.
+ * enough to guess quickly. The first guess comes after the code is on the screen, since it takes long. highlight.js
+ * escapes the code in the markup it returns.
  */
 function codeBlock(code: string, language: string): HTMLElement {
   const block = el("div", "codeblock");
@@ -731,8 +758,12 @@ function codeBlock(code: string, language: string): HTMLElement {
   const known = language && hljs.getLanguage(language) ? language : "";
   try {
     if (known) node.innerHTML = hljs.highlight(code, { language: known, ignoreIllegals: true }).value;
-    else if (!language && code.length <= AUTO_DETECT_MAX_CHARS && code.includes("\n")) node.innerHTML = hljs.highlightAuto(code).value;
-    else node.textContent = code;
+    else if (language || code.length > AUTO_DETECT_MAX_CHARS || !code.includes("\n")) node.textContent = code;
+    else if (uncompiled.length === 0) node.innerHTML = hljs.highlightAuto(code).value;
+    else {
+      node.textContent = code;
+      if (uncoloured.push({ node, code }) === 1) colourSoon();
+    }
   } catch {
     node.textContent = code;
   }
@@ -3831,6 +3862,7 @@ const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range
 /** Every case-insensitive match of the find box's text in the open conversation, marked and counted. */
 function runFind(): void {
   drawEarlier();
+  colourWaiting(Number.POSITIVE_INFINITY);
   const needle = findInput.value.toLowerCase();
   findMatches = [];
   findBlocks = [];
