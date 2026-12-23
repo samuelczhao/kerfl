@@ -73,6 +73,12 @@ export const SUB_GUIDANCE = [
   BROWSER_GUIDANCE,
 ].join("\n\n");
 
+/** What no agent does in Auto without a yes. Claude Code's classifier enforces it; Codex can only be told. */
+export const ASK_FIRST = [
+  "Anything that changes a production system or its data: deploying or promoting to production, migrations or writes against production databases, and changes to production cloud resources, settings, secrets or DNS. Stop and ask the user first.",
+  "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
+];
+
 /** The standing guidance for a session's agent, by whether it leads or was started by another session. */
 export function sessionGuidance(session: Pick<Session, "parentId">): string {
   return session.parentId ? SUB_GUIDANCE : LEAD_GUIDANCE;

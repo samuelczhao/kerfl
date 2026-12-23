@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { ASK_FIRST } from "../roles.ts";
 import { childEnv, runLines, truncate } from "../spawn.ts";
 import { EFFORTS, type Access, type Account, type AgentEvent, type CommandRun, type Driver, type Effort, type TerminalCommand, type TerminalRequest, type TurnOutcome, type TurnRequest, type TurnResult } from "../types.ts";
 
@@ -23,6 +24,12 @@ const SANDBOX_ARGS: Record<Access, string[]> = {
 
 /** The levels every Codex model takes, for a model whose own list is not known. */
 const COMMON_EFFORTS: readonly string[] = ["low", "medium", "high"];
+
+/**
+ * Codex's reviewer goes by its own policy, which can only be replaced whole, so the agent is told what needs a yes. It
+ * is told at every level, because Codex takes these instructions only when a conversation starts.
+ */
+const ASK_FIRST_RULE = `Whatever else you may do without asking, these need the user's yes for that specific action:\n${ASK_FIRST.map((rule) => `- ${rule}`).join("\n")}`;
 
 function codexHome(account: Account): string {
   return account.configDir ?? join(homedir(), ".codex");
@@ -54,7 +61,7 @@ function sharedArgs(request: TurnRequest | TerminalRequest): string[] {
   if (request.effort) args.push("-c", `model_reasoning_effort="${codexEffort(request.account, request.model, request.effort)}"`);
   // KerfL's own tools ask the user themselves where they need to. Codex would otherwise review each call, or refuse it.
   if (request.toolServerUrl) args.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`, "-c", 'mcp_servers.kerfl.default_tools_approval_mode="approve"');
-  if (request.guidance) args.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
+  if (request.guidance) args.push("-c", `developer_instructions=${JSON.stringify(`${request.guidance}\n\n${ASK_FIRST_RULE}`)}`);
   return args;
 }
 

@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
+import { ASK_FIRST } from "../roles.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
@@ -50,8 +51,7 @@ const AUTO_MODE = {
     ],
     soft_deny: [
       "$defaults",
-      "Anything that changes a production system or its data: deploying or promoting to production, migrations or writes against production databases, and changes to production cloud resources, settings, secrets or DNS. Stop and ask the user first.",
-      "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
+      ...ASK_FIRST,
     ],
   },
 };

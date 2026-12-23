@@ -123,7 +123,8 @@ test("the standing guidance reaches each agent whole and once: on its command li
   const forCodex = [(await codexRun({ guidance })).args, codexTerminalCommand({ ...terminalRequest, guidance }).cmd];
   for (const args of forCodex) {
     const setting = args.find((arg) => arg.startsWith("developer_instructions="))!;
-    expect(Bun.TOML.parse(setting)).toEqual({ developer_instructions: guidance });
+    const { developer_instructions: told } = Bun.TOML.parse(setting) as { developer_instructions: string };
+    expect(told.split(guidance)).toEqual(["", expect.stringMatching(/need the user's yes[^]*production[^]*real money/)]);
   }
 
   const reply = (await handleMcp({} as Engine, new Store(":memory:"), "s1", { jsonrpc: "2.0", id: 1, method: "initialize" })) as { result: { instructions: string } };
