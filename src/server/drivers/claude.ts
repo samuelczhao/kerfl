@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { startEarly, type Command } from "../early.ts";
+import { noteLeaving, startEarly, type Command } from "../early.ts";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
 import { ASK_FIRST } from "../roles.ts";
@@ -631,6 +631,13 @@ export async function claudeSessionFile(account: Account, nativeSessionId: strin
   return null;
 }
 
+/** `claudeSessionFile` without a wait, for the start of a turn. */
+function sessionFileNow(account: Account, nativeSessionId: string): string | null {
+  const projects = join(claudeConfigDir(account), "projects");
+  if (!existsSync(projects)) return null;
+  return readdirSync(projects).map((project) => join(projects, project, `${nativeSessionId}.jsonl`)).find((path) => existsSync(path)) ?? null;
+}
+
 const TROUBLE_TAIL_BYTES = 512 * 1024;
 
 /**
@@ -859,6 +866,7 @@ function turnCommand(request: TurnSetup): Command {
     cwd: request.cwd,
     env: childEnv(request.account, extra),
     conversation: request.nativeSessionId,
+    conversationFile: request.nativeSessionId ? sessionFileNow(request.account, request.nativeSessionId) : null,
   };
 }
 
@@ -958,6 +966,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     });
     stream.close();
     closeInput();
+    if (exit.leaving && stream.nativeSessionId) noteLeaving(stream.nativeSessionId, exit.leaving);
     return {
       outcome: stream.outcome(exit),
       nativeSessionId: stream.nativeSessionId ?? request.nativeSessionId,

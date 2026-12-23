@@ -333,6 +333,8 @@ export interface EngineOptions {
   workFolder?: (cwd: string) => Promise<WorkFolder | null>;
   /** Computer use on this Mac, served to every session's agent. */
   computer?: Computer;
+  /** Whether the Mac has no room for work that may turn out not to be needed. */
+  isMacBusy?: () => Promise<boolean>;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
   shell?: ShellPort;
   /** Whether the account's API answers now; a turn cut off by lost network waits for this. Defaults to `apiReachable`. */
@@ -2257,10 +2259,12 @@ export class Engine {
   }
 
   /**
-   * Called while the user types a message: gives the turn it will start a head start. An agent's own tool servers can
-   * take 10 seconds to connect, and it waits for them before it answers.
+   * Gives the session's next turn a head start: an agent's own tool servers can take 10 seconds to connect, and it waits
+   * for them before it answers. Called while the user types a message, and, with `typing` false, when one is only
+   * likely to follow; that is not worth it while the Mac is busy.
    */
-  prepareTurn(sessionId: string): void {
+  async prepareTurn(sessionId: string, typing = true): Promise<void> {
+    if (!typing && (await this.options.isMacBusy?.())) return;
     const session = this.store.requireSession(sessionId);
     if (this.isRunning(sessionId) || this.terminals.has(sessionId) || session.reviewOf || this.isUnavailable(session.accountId)) return;
     this.drivers[session.vendor]?.prepareTurn?.(this.turnSetup(session));

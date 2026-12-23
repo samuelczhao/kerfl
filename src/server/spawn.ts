@@ -20,6 +20,8 @@ export interface LineProcess {
   exitCode: number;
   stderrTail: string;
   aborted: boolean;
+  /** Set when the run was over before its process was: settles once that has exited. */
+  leaving?: Promise<unknown>;
 }
 
 /** A running command's stdin, left open for more input: `write` returns false once it is closed. */
@@ -115,7 +117,7 @@ export async function runLines(options: Command & {
     options.signal.removeEventListener("abort", onAbort);
     const linger = setTimeout(() => proc.kill("SIGTERM"), LINGER_MS);
     void proc.exited.then(() => clearTimeout(linger));
-    return { exitCode: 0, stderrTail: "", aborted };
+    return { exitCode: 0, stderrTail: "", aborted, leaving: proc.exited };
   }
   if (buffer.trim()) options.onLine(buffer.trim());
 

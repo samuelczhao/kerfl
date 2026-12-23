@@ -13,6 +13,7 @@ import { stopEarly } from "./early.ts";
 import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
 import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree, workFolder } from "./git.ts";
 import { readIdentity } from "./identity.ts";
+import { isMacBusy } from "./mac-load.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
@@ -48,6 +49,7 @@ function openShell(sessionId: string, size: TerminalSize): void {
 }
 
 const engine = new Engine(store, config, drivers, {
+  isMacBusy,
   computer,
   shell: {
     read: (sessionId, lines) => {
@@ -516,9 +518,8 @@ const server = Bun.serve({
     },
 
     "/api/sessions/:id/prepare": {
-      POST: handle((request) => {
-        guardWrite(request);
-        engine.prepareTurn(request.params.id);
+      POST: handle(async (request) => {
+        await engine.prepareTurn(request.params.id, (await body(request)).typing !== false);
         return json({ ok: true });
       }),
     },
