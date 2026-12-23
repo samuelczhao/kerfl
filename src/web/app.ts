@@ -513,7 +513,7 @@ function compactTokens(tokens: number): string {
   return tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
 }
 
-/** A ring by the model picker showing how full the open session's context window is. */
+/** A ring by the model picker showing how close the open session's conversation is to being compacted. */
 function renderContext(): void {
   const used = current?.contextUsed ?? null;
   const window = current?.contextWindow ?? null;
@@ -525,7 +525,7 @@ function renderContext(): void {
   const around = 2 * Math.PI * radius;
   contextMeter.className = `context-meter${share >= 0.9 ? " full" : share >= 0.7 ? " filling" : ""}`;
   contextMeter.innerHTML = `<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="${radius}" class="track"/><circle cx="8" cy="8" r="${radius}" class="fill" stroke-dasharray="${(share * around).toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 8 8)"/></svg><span>${percent}%</span>`;
-  contextMeter.title = `Context: ${compactTokens(used)} of ${compactTokens(window)} tokens used. /compact frees space.`;
+  contextMeter.title = `Context: ${compactTokens(used)} of the ${compactTokens(window)} tokens this conversation can fill before it is compacted. /compact does that now.`;
 }
 
 function renderControls(): void {

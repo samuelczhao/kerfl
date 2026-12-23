@@ -247,6 +247,33 @@ test("an overload that lasts is told once, and again only after the API has answ
   expect(events).toHaveLength(2);
 });
 
+test("the context is measured against the point where Claude Code says it compacts the conversation", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const start = { type: "stream_event", event: { type: "message_start" } };
+  const said = { type: "assistant", message: { model: "claude-opus-5-6", usage: { input_tokens: 183_500 }, content: [{ type: "text", text: "hi" }] } };
+  const result = { type: "result", is_error: false, result: "hi", modelUsage: { "claude-opus-5-6": { contextWindow: 1_000_000 } } };
+  const answer = (response: object) => ({ type: "control_response", response: { subtype: "success", request_id: "kerfl-context", response } });
+  const push = (...lines: object[]) => lines.forEach((line) => stream.push(JSON.stringify(line)));
+
+  expect(stream.takeContextRequest()).toBeNull();
+  push({ ...start, parent_tool_use_id: "task-1" });
+  expect(stream.takeContextRequest()).toBeNull();
+  push(start);
+  expect(JSON.parse(stream.takeContextRequest()!)).toEqual({ type: "control_request", request_id: "kerfl-context", request: { subtype: "get_context_usage", detail: "summary" } });
+  push(said, result);
+  push(start);
+  expect(stream.takeContextRequest()).toBeNull();
+  push(answer({ isAutoCompactEnabled: true, autoCompactThreshold: 367_000, maxTokens: 400_000 }), said, result);
+
+  push({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto" } }, start);
+  expect(stream.takeContextRequest()).not.toBeNull();
+  push(answer({ isAutoCompactEnabled: false, autoCompactThreshold: 367_000 }), said, result);
+
+  const windows = events.flatMap((event) => (event.type === "context" ? [event.window] : []));
+  expect(windows).toEqual([null, 367_000, 1_000_000]);
+});
+
 test("a compaction is reported with its sizes, and the context shrinks to the size after it", () => {
   const events: AgentEvent[] = [];
   const stream = new ClaudeStream((event) => events.push(event));

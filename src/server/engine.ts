@@ -382,7 +382,7 @@ export interface FamilyMember {
   model: string;
   effort: string;
   account: string;
-  /** How full its context window is after its last answer, or null before that is known. */
+  /** How close its conversation is to being compacted after its last answer, or null before that is known. */
   context: string | null;
   cwd: string;
   branch: string | null;

@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeDriver, claudeTerminalCommand } from "../src/server/drivers/claude.ts";
 import { codexDriver, codexTerminalCommand } from "../src/server/drivers/codex.ts";
-import type { Engine } from "../src/server/engine.ts";
+import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { LEAD_GUIDANCE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
@@ -17,6 +17,24 @@ appendFileSync(process.env.FAKE_LOG, JSON.stringify({ args: process.argv.slice(2
 for await (const chunk of process.stdin) {
   process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok", session_id: "native-1" }) + "\\n");
   break;
+}
+`;
+
+/** A stand-in `claude` that answers only once KerfL has asked it how full its context is, as Claude Code 2.1.355 says it. */
+const FAKE_CLAUDE_WITH_CONTEXT = `#!/usr/bin/env bun
+const out = (event) => process.stdout.write(JSON.stringify(event) + "\\n");
+let buffer = "";
+for await (const chunk of process.stdin) {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at !== -1; at = buffer.indexOf("\\n")) {
+    const line = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (line.type === "user") out({ type: "stream_event", event: { type: "message_start" } });
+    if (line.type !== "control_request" || line.request.subtype !== "get_context_usage") continue;
+    out({ type: "control_response", response: { subtype: "success", request_id: line.request_id, response: { totalTokens: 35504, maxTokens: 400000, autoCompactThreshold: 367000, isAutoCompactEnabled: true } } });
+    out({ type: "assistant", message: { model: "claude-haiku-5-5", usage: { input_tokens: 36700 }, content: [{ type: "text", text: "ok" }] } });
+    out({ type: "result", subtype: "success", is_error: false, result: "ok", modelUsage: { "claude-haiku-5-5": { contextWindow: 1000000 } } });
+  }
 }
 `;
 
@@ -117,4 +135,21 @@ test("a turn waits out an overloaded API, but a usage limit or a lost network st
   const sideQuestion = await claudeRun({ planOnly: true });
   expect(sideQuestion.env.CLAUDE_CODE_RETRY_WATCHDOG).toBeUndefined();
   expect(sideQuestion.env.CLAUDE_CONFIG_DIR).toBe(join(dir, "a"));
+});
+
+test("a session's context is measured against the point where Claude Code compacts it, not the model's whole window", async () => {
+  const bin = join(dir, "with-context");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), FAKE_CLAUDE_WITH_CONTEXT);
+  chmodSync(join(bin, "claude"), 0o755);
+  const store = new Store(":memory:");
+  const account = { id: "a", vendor: "claude" as const, label: "a", configDir: join(dir, "a"), env: { PATH: `${bin}:${realPath}` } };
+  const engine = new Engine(store, { port: 0, accounts: [account] }, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined } });
+  const lead = store.createSession({ title: "Lead", cwd: dir, vendor: "claude", accountId: "a", model: null, access: "auto" });
+  const sub = store.createSession({ title: "Sub", cwd: dir, vendor: "claude", accountId: "a", model: null, access: "auto", parentId: lead.id });
+  process.env.PATH = `${bin}:${process.env.PATH}`;
+
+  await engine.send(sub.id, "hello");
+
+  expect(engine.family(lead.id)[0]!.context).toBe("10% full (37k of 367k tokens)");
 });

@@ -199,6 +199,13 @@ const OVERLOAD_NOTICE_ATTEMPT = 5;
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
+const CONTEXT_REQUEST_ID = "kerfl-context";
+/**
+ * Asks a running Claude Code how full its context is, which also says where it compacts the conversation. It answers
+ * at once from what it knows: `summary` keeps it from sending requests to count tokens.
+ */
+const CONTEXT_REQUEST = `${JSON.stringify({ type: "control_request", request_id: CONTEXT_REQUEST_ID, request: { subtype: "get_context_usage", detail: "summary" } })}\n`;
+
 /**
  * Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. Claude Code answers a
  * built-in command such as /context with a "<synthetic>" message; its text is shown only when the turn
@@ -233,6 +240,8 @@ export class ClaudeStream {
   private said = false;
   private context: { used: number; model: string } | null = null;
   private toldOverloaded = false;
+  /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
+  private compaction: "unknown" | "due" | "asked" | { at: number | null } = "unknown";
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
@@ -283,6 +292,7 @@ export class ClaudeStream {
       }
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
       if (event.subtype === "compact_boundary") {
+        this.compaction = "unknown";
         const meta = event.compact_metadata ?? {};
         const after = Number(meta.post_tokens) || null;
         this.onEvent({ type: "compacted", byUser: meta.trigger === "manual", before: Number(meta.pre_tokens) || null, after });
@@ -294,6 +304,7 @@ export class ClaudeStream {
     } else if (event.type === "stream_event") {
       const streamed = event.event ?? {};
       if (parent.parent) return;
+      if (streamed.type === "message_start" && this.compaction === "unknown") this.compaction = "due";
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
         this.onEvent({ type: "text_delta", text: String(streamed.delta.text) });
       } else if (streamed.type === "content_block_start" && streamed.content_block?.type === "thinking") {
@@ -339,6 +350,9 @@ export class ClaudeStream {
           });
         }
       }
+    } else if (event.type === "control_response" && event.response?.request_id === CONTEXT_REQUEST_ID) {
+      const usage = event.response.response ?? {};
+      this.compaction = { at: (usage.isAutoCompactEnabled && Number(usage.autoCompactThreshold)) || null };
     } else if (event.type === "rate_limit_event") {
       const info = event.rate_limit_info ?? {};
       this.onEvent({
@@ -367,7 +381,8 @@ export class ClaudeStream {
       if (!this.result.isError) this.handOver();
       if (this.context) {
         const models = (event.modelUsage ?? {}) as Record<string, { contextWindow?: unknown }>;
-        const window = Number(models[this.context.model]?.contextWindow) || null;
+        const whole = Number(models[this.context.model]?.contextWindow) || null;
+        const window = this.compaction === "asked" ? null : typeof this.compaction === "object" ? (this.compaction.at ?? whole) : whole;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
       this.refused = this.result.isError ? this.refusal(this.result.text) : null;
@@ -396,6 +411,16 @@ export class ClaudeStream {
   noteSent(): void {
     this.sent++;
     this.backToWork();
+  }
+
+  /**
+   * The line to send Claude Code to learn where it compacts the conversation, once per run and again after it did, or
+   * null when there is nothing to ask. It is due as a reply starts, so that a resumed conversation is loaded by then.
+   */
+  takeContextRequest(): string | null {
+    if (this.compaction !== "due") return null;
+    this.compaction = "asked";
+    return CONTEXT_REQUEST;
   }
 
   /** Notes that the agent does more than wait on its background tasks again, and says so if it was only waiting. */
@@ -838,6 +863,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       onLine: (line) => {
         if (!CLOCK_LINE.test(line)) request.onActivity?.();
         stream.push(line);
+        const ask = stream.takeContextRequest();
+        if (ask) pipe?.write(ask);
       },
       finished: () => stream.done,
       cutOff: () => stream.refused !== null,
