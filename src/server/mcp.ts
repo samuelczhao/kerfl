@@ -1,13 +1,14 @@
 import { statSync } from "node:fs";
 import { basename } from "node:path";
 import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
+import { MODEL_CHOICES } from "./defaults.ts";
 import type { Engine } from "./engine.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
+import { EFFORTS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -34,6 +35,24 @@ const TOOLS = [
           description: "Give it its own git worktree and branch, so its edits cannot collide with yours. Use for any sub-session that edits files.",
         },
         cwd: { type: "string", description: "Absolute path of another folder to work in. Defaults to your folder." },
+        model: {
+          type: "string",
+          description:
+            "Leave this out for nearly everything: the default is the strong model, and it is right for any work with judgment in it, such as design, debugging, review, research or writing code that matters. " +
+            "Pick a smaller model only for work that is plainly mechanical and easy to check, such as a rename, running a command and reporting what it printed, or collecting files. " +
+            "When unsure, leave it out. Never pick a weaker model on your own initiative to save usage when the work could suffer. " +
+            `For Claude: ${MODEL_CHOICES.claude!.map(([value]) => value).join(", ")}. For Codex there is no choice, so leave it out.`,
+        },
+        effort: {
+          type: "string",
+          enum: [...EFFORTS],
+          description: "How hard the model thinks. Leave it out for nearly everything: the default is high effort. Lower it only for the same plainly mechanical, easily checked work as a smaller model.",
+        },
+        vendor: {
+          type: "string",
+          enum: ["claude", "codex"],
+          description: "Whose agent does the work. Defaults to your own. Choose the other one for a second opinion or a review, or when the user asks for it.",
+        },
       },
       required: ["title", "prompt"],
     },
@@ -296,7 +315,11 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   }
   if (name === "start_session") {
     if (typeof args.title !== "string" || typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("title and prompt are required.");
+    const choice = (value: unknown) => (value === undefined || value === null || value === "" ? undefined : String(value));
     const child = await engine.startChild(sessionId, {
+      model: choice(args.model),
+      effort: choice(args.effort),
+      vendor: choice(args.vendor),
       title: args.title,
       prompt: args.prompt,
       worktree: args.worktree === true,
@@ -308,6 +331,9 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
         title: child.title,
         cwd: child.cwd,
         branch: child.branch,
+        vendor: child.vendor,
+        model: child.model,
+        effort: child.effort,
         note: "Started. Its report will arrive as a message when its turn ends; do not poll for it.",
       }),
     );

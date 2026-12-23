@@ -107,6 +107,11 @@ account, can be given its own git worktree and branch (under `~/.kerfl/worktrees
 sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
 background tasks gets it at once. The sidebar shows the family as a tree.
 
+`start_session` can also choose what the sub-session runs on: `model` and `effort`, from the same names the pickers
+offer, and `vendor`, which starts it on the first account of the other vendor that is logged in and has usage left.
+Left out, a sub-session gets the defaults above. Leads are told to leave them out unless the work is plainly
+mechanical and easy to check.
+
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
 account with it; ones that are mid-turn stay where they are and are named in the transcript.

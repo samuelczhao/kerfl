@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
-import { startingModel } from "./defaults.ts";
+import { checkChoice, startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
@@ -320,6 +320,10 @@ export interface ChildRequest {
   prompt: string;
   cwd?: string;
   worktree?: boolean;
+  /** What to run it on, each left out for the usual choice; checked against what KerfL offers. */
+  model?: string;
+  effort?: string;
+  vendor?: string;
 }
 
 export interface FamilyMember {
@@ -1015,8 +1019,31 @@ export class Engine {
   }
 
   /**
-   * Starts a sub-session of `parentId` on the parent's account and runs its first turn in the background.
-   * @throws {Error} when the family is already too deep or too wide, or a requested worktree cannot be made.
+   * The account a sub-session asked for on `wanted` starts on: its parent's when that is the parent's vendor, else
+   * the first of that vendor that is logged in and has usage left.
+   * @throws {Error} when KerfL does not know the vendor here, or none of its accounts can work now.
+   */
+  private async childAccount(parent: Session, wanted: string | undefined): Promise<{ vendor: Vendor; accountId: string }> {
+    if (wanted === undefined || wanted === parent.vendor) return { vendor: parent.vendor, accountId: parent.accountId };
+    const vendors = [...new Set(this.config.accounts.map((account) => account.vendor))].filter((vendor) => this.drivers[vendor]);
+    const vendor = vendors.find((candidate) => candidate === wanted);
+    if (!vendor) throw new Error(`Unknown vendor: ${wanted}. Valid vendors: ${vendors.join(", ")}.`);
+    await this.refreshIdentities(60_000);
+    const accounts = this.accounts().filter((account) => account.vendor === vendor);
+    const usable = accounts.find((account) => account.availability === "ok");
+    if (usable) return { vendor, accountId: usable.id };
+    const why = accounts.map((account) => {
+      if (account.availability === "logged_out") return `${account.label} is not logged in`;
+      return `${account.label} is out of usage${account.limitedUntil ? ` until ${new Date(account.limitedUntil).toLocaleString()}` : ""}`;
+    });
+    throw new Error(`No ${vendor} account can work now: ${why.join("; ")}. Leave vendor out to start it on ${parent.vendor}.`);
+  }
+
+  /**
+   * Starts a sub-session of `parentId` on the parent's account, or on another vendor's when asked, and runs its first
+   * turn in the background.
+   * @throws {Error} when the family is already too deep or too wide, the model, effort or vendor asked for cannot
+   * be used, or a requested worktree cannot be made.
    */
   async startChild(parentId: string, request: ChildRequest): Promise<Session> {
     const parent = this.store.requireSession(parentId);
@@ -1024,6 +1051,8 @@ export class Engine {
     if (this.store.listChildren(parentId).filter((child) => !child.archivedAt).length >= MAX_CHILDREN) {
       throw new Error(`A session can have at most ${MAX_CHILDREN} sub-sessions open at once. Archive finished ones to start more.`);
     }
+    const { vendor, accountId } = await this.childAccount(parent, request.vendor);
+    const chosen = checkChoice(vendor, request);
 
     let cwd = request.cwd ?? parent.cwd;
     let branch: string | null = null;
@@ -1041,14 +1070,15 @@ export class Engine {
       cwd = path;
     }
 
-    const starting = startingModel(parent.vendor, true) ?? { model: parent.model, effort: parent.effort };
+    const sameVendor = { model: parent.model, effort: parent.effort };
+    const starting = startingModel(vendor, true) ?? (vendor === parent.vendor ? sameVendor : { model: null, effort: null });
     const child = this.store.createSession({
       title: truncate(request.title, 60),
       cwd,
-      vendor: parent.vendor,
-      accountId: parent.accountId,
-      model: starting.model,
-      effort: starting.effort,
+      vendor,
+      accountId,
+      model: chosen.model ?? starting.model,
+      effort: chosen.effort ?? starting.effort,
       access: parent.access,
       parentId,
       branch,

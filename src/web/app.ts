@@ -1,7 +1,8 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import { MODEL_CHOICES } from "../server/defaults.ts";
+import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall, Vendor } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -77,16 +78,6 @@ const ICONS: Record<string, string> = {
   "arrow-down": '<path d="M10 4v12M5 11l5 5 5-5"/>',
 };
 
-const MODELS: Record<string, [string, string][]> = {
-  claude: [
-    ["", "Default model"],
-    ["fable", "Fable"],
-    ["opus", "Opus"],
-    ["sonnet", "Sonnet"],
-    ["haiku", "Haiku"],
-  ],
-  codex: [["", "Default model"]],
-};
 const VENDOR_APPS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 const OTHER_MODEL = "__other__";
 const USAGE_WARNING = 0.75;
@@ -483,7 +474,7 @@ function accountOptions(select: HTMLSelectElement, selected: string | null): voi
 function renderSelects(): void {
   accountOptions(accountSelect, current?.accountId ?? null);
   accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
-  const models = [...(MODELS[current?.vendor ?? ""] ?? [["", "Default model"]])] as [string, string][];
+  const models: [string, string][] = [["", "Default model"], ...(MODEL_CHOICES[current?.vendor as Vendor] ?? [])];
   if (current?.model && !models.some(([value]) => value === current?.model)) models.push([current.model, current.model]);
   fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
