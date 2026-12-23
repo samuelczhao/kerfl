@@ -1,0 +1,234 @@
+/**
+ * What `perf.ts` and `flows.ts` run KerfL against: made-up sessions, a stand-in `claude` and `codex`, and an engine on a
+ * spare port with a data folder of its own in the temp folder. Nothing real is read or used.
+ */
+import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Store } from "../src/server/store.ts";
+
+const PLAYWRIGHT = "playwright-core@1.66.1";
+export const seedDir = join(tmpdir(), "kerfl-perf-seed-1");
+
+export type BrowserName = "webkit" | "chromium";
+
+export const option = (name: string, fallback: string) => {
+  const at = process.argv.indexOf(`--${name}`);
+  return at === -1 ? fallback : process.argv[at + 1]!;
+};
+
+const freePort = () => {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const { port } = probe;
+  void probe.stop(true);
+  return port!;
+};
+
+/* Made-up data, in the proportions of a real KerfL: 85 sessions, 2,600 messages, 29,000 steps. */
+
+const WORDS = "the engine reads a session and sends only what changed so each page stays quick while one turn streams its answer to the user".split(" ");
+let random = 7;
+const next = (max: number) => (random = (random * 48271) % 2147483647) % max;
+const words = (count: number) => Array.from({ length: count }, () => WORDS[next(WORDS.length)]!).join(" ");
+const code = (lines: number) => Array.from({ length: lines }, (_, i) => `  const value${i} = await read("${words(2)}", { limit: ${next(900)} }); // ${words(3)}`).join("\n");
+
+function reply(index: number): string {
+  const parts = [`## ${words(4)}`, `${words(40)} **${words(3)}** and \`${words(1)}.ts\`. ${words(30)}`, Array.from({ length: 5 }, () => `- ${words(12)} \`${words(1)}\``).join("\n"), words(70)];
+  if (index % 6 === 0) parts.push(`\`\`\`ts\n${code(18)}\n\`\`\``);
+  if (index % 13 === 0) parts.push(`\`\`\`\n${code(12)}\n\`\`\``);
+  if (index % 9 === 0) parts.push(`| ${words(1)} | ${words(1)} |\n|---|---|\n${Array.from({ length: 6 }, () => `| ${words(3)} | ${words(4)} |`).join("\n")}`);
+  return parts.join("\n\n");
+}
+
+const git = (cwd: string, args: string[], stdin?: string) => {
+  const run = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=Perf", "-c", "user.email=perf@example.com", ...args], { stdin: stdin ? Buffer.from(stdin) : undefined });
+  if (!run.success) throw new Error(`git ${args[0]}: ${run.stderr}`);
+};
+
+/** Writes the made-up folder and sessions once; every run works on a copy. */
+export function seed(): void {
+  if (existsSync(join(seedDir, "done"))) return;
+  rmSync(seedDir, { recursive: true, force: true });
+  const repo = join(seedDir, "repo");
+  mkdirSync(repo, { recursive: true });
+  git(repo, ["init", "-q", "-b", "main"]);
+  const file = (path: string, text: string) => `M 100644 inline ${path}\ndata ${Buffer.byteLength(text)}\n${text}\n`;
+  const tree = Array.from({ length: 12_000 }, (_, i) => file(`src/part${i % 200}/file${i}.ts`, `export const id = ${i};\n${i < 60 ? code(120) : ""}\n`)).join("");
+  git(repo, ["fast-import", "--quiet"], `commit refs/heads/main\ncommitter Perf <perf@example.com> 1700000000 +0000\ndata 5\nstart\n${tree}\n`);
+  git(repo, ["checkout", "-q", "-f", "main"]);
+  git(repo, ["checkout", "-q", "-b", "work"]);
+  for (let i = 0; i < 40; i++) writeFileSync(join(repo, `src/part${i % 200}/file${i}.ts`), `export const id = ${i};\n${code(120)}\n`);
+  git(repo, ["commit", "-qam", "work"]);
+  for (let i = 40; i < 46; i++) writeFileSync(join(repo, `src/part${i % 200}/file${i}.ts`), `export const id = ${i};\n${code(60)}\n`);
+
+  const store = new Store(join(seedDir, "kerfl.sqlite"));
+  const db = store["db"];
+  let at = Date.now() - 90 * 86_400_000;
+  db.transaction(() => {
+    const parents: string[] = [];
+    for (let s = 0; s < 85; s++) {
+      const [title, messages, steps] = s === 82 ? ["Small", 12, 40] : s === 83 ? ["Big", 394, 3483] : s === 84 ? ["Medium", 110, 900] : [`Session ${s} ${words(3)}`, 25, 295];
+      const parentId = s % 3 !== 0 && s < 82 ? parents.at(-1)! : null;
+      const session = store.createSession({ title, cwd: repo, vendor: "claude", accountId: "a", model: "opus", effort: "high", access: "auto", parentId, createdAt: (at += 60_000) });
+      if (!parentId) parents.push(session.id);
+      for (let m = 0; m < messages; m++) {
+        const user = m % 3 === 0;
+        const text = m === messages - 1 ? `${reply(m)}\n\nend-of-${title}` : user ? words(35) : reply(m);
+        store.appendMessage(session.id, { role: user && m !== messages - 1 ? "user" : "assistant", vendor: user ? null : "claude", accountId: user ? null : "a", text, createdAt: (at += 1000) });
+        for (let t = Math.floor((steps * m) / messages); t < Math.floor((steps * (m + 1)) / messages); t++) {
+          const edit = t % 30 === 0;
+          store.appendToolCall(session.id, {
+            callId: `${s}-${t}`,
+            parentCallId: null,
+            name: edit ? "Write" : t % 9 === 0 ? "Read" : "Bash",
+            summary: edit ? join(repo, `src/part${t % 40}/file${t % 40}.${t % 60 === 0 ? "md" : "ts"}`) : t % 9 === 0 ? join(repo, "src/part1/file1.ts") : `rg "${words(3)}" src | head -${next(50)}`,
+            title: t % 2 ? words(6) : null,
+            change: edit ? code(30).split("\n").map((line) => `+${line}`).join("\n") : null,
+            result: words(60).slice(0, 340),
+            ok: t % 40 !== 0,
+            createdAt: at + t,
+          });
+        }
+      }
+    }
+  })();
+  db.close();
+  writeFileSync(join(seedDir, "done"), "");
+}
+
+/**
+ * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
+ * asks for approval first, all else gets one long reply. "linger" keeps the process alive for a while after its answer.
+ */
+const FAKE_CLAUDE = `#!/usr/bin/env bun
+if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: (process.env.CLAUDE_CONFIG_DIR ?? "x").split("/").pop() + "@example.com" })); process.exit(0); }
+const out = (event) => process.stdout.write(JSON.stringify({ session_id: "native-1", ...event }) + "\\n");
+if (process.argv.includes("json")) { await Bun.stdin.text(); out({ type: "result", subtype: "success", is_error: false, result: "{}" }); process.exit(0); }
+const mcpAt = process.argv.indexOf("--mcp-config");
+if (!process.argv.includes("-p") && !process.argv.includes("--print")) { console.log("fake terminal ready"); process.stdin.on("data", (d) => console.log("typed:" + String(d).trim())); await new Promise(() => {}); }
+const callTool = async (name, args) => {
+  const url = JSON.parse(process.argv[mcpAt + 1]).mcpServers.kerfl.url;
+  const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  return await r.text();
+};
+const long = ${JSON.stringify(Array.from({ length: 7 }, (_, i) => reply(i * 6)).join("\n\n"))};
+const delta = (text) => out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+const answer = async (line) => {
+  const { uuid, message } = JSON.parse(line);
+  out({ type: "system", subtype: "init" });
+  out({ type: "user", isReplay: true, uuid, message });
+  const usage = { input_tokens: 1000, output_tokens: 10 };
+  let text = "ok";
+  const said = JSON.stringify(message.content);
+  linger ||= said.includes("linger");
+  if (said.includes("ask me")) {
+    out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "ask1", name: "Bash", input: { command: "touch approved.txt", description: "Touch a file" } }] } });
+    const answer = await callTool("approve", { tool_name: "Bash", input: { command: "touch approved.txt" }, tool_use_id: "ask1" });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ask1", content: "answer " + (answer.includes("allow") ? "allowed" : "denied") }] } });
+    text = "the answer was " + (answer.includes("allow") ? "allowed" : "denied");
+  } else if (said.includes("burst")) {
+    for (let i = 0; i < 1500; i++) {
+      out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "t" + i + process.pid, name: "Bash", input: { command: "echo " + i, description: "Step " + i } }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" + i + process.pid, content: "done " + i }] } });
+    }
+  } else {
+    const reply = String(message.content).match(/short|linger/) ? "A short answer." : long;
+    text = "";
+    for (let at = 0, n = 0; at < reply.length; at += 18, n++) {
+      const part = reply.slice(at, at + 18) + (n % 8 === 0 ? " at" + Date.now() + " " : "");
+      text += part;
+      delta(part);
+      await Bun.sleep(reply === long ? 8 : 100);
+    }
+  }
+  out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "text", text }] } });
+  out({ type: "result", subtype: "success", is_error: false, result: text, modelUsage: { opus: { contextWindow: 200000 } } });
+};
+let linger = false;
+let buffer = "";
+let turn = Promise.resolve();
+for await (const chunk of process.stdin) {
+  buffer += chunk;
+  for (let at = buffer.indexOf("\\n"); at !== -1; at = buffer.indexOf("\\n")) { { const line = buffer.slice(0, at); turn = turn.then(() => answer(line)); } buffer = buffer.slice(at + 1); }
+}
+if (linger) await Bun.sleep(2500);
+`;
+
+/** Takes a turn's time and then answers, as `codex exec --json` does. */
+const FAKE_CODEX = `#!/usr/bin/env bun
+const out = (e) => process.stdout.write(JSON.stringify(e) + "\\n");
+if (process.argv[2] !== "exec") { console.log("Logged in using ChatGPT"); process.exit(0); }
+out({ type: "thread.started", thread_id: "codex-1" }); await Bun.sleep(1800);
+out({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "codex answer" } });
+out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+`;
+
+/** Compiles the engine of a checkout, with its page, into `folder`. */
+export async function buildEngine(root: string, folder: string): Promise<string> {
+  mkdirSync(folder, { recursive: true });
+  const engine = join(folder, "engine");
+  const build = Bun.spawn(["bun", "build", "--compile", "--minify", "src/server/index.ts", "--outfile", engine], { cwd: resolve(root), stdout: "ignore", stderr: "pipe" });
+  if ((await build.exited) !== 0) throw new Error(await new Response(build.stderr).text());
+  return engine;
+}
+
+/** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
+export async function startEngine(binary: string, home: string) {
+  seed();
+  const port = freePort();
+  const accounts = [...["a", "b", "c"].map((id) => ({ id, vendor: "claude" })), { id: "x", vendor: "codex" }];
+  for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
+  cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
+  for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX]] as const) {
+    writeFileSync(join(home, "bin", name), script);
+    chmodSync(join(home, "bin", name), 0o755);
+  }
+  writeFileSync(join(home, "x/auth.json"), JSON.stringify({ OPENAI_API_KEY: "made-up" }));
+  writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: accounts.map((account) => ({ ...account, configDir: join(home, account.id) })) }));
+  const base = `http://127.0.0.1:${port}`;
+  const run = async () => {
+    const engine = Bun.spawn([binary], {
+      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, KERFL_HOME: home, PORT: String(port), NODE_ENV: "production" },
+      stdout: "ignore",
+      stderr: "inherit",
+    });
+    const end = async () => {
+      engine.kill();
+      await engine.exited;
+    };
+    const stop = async () => {
+      await end();
+      rmSync(home, { recursive: true, force: true });
+    };
+    for (let tries = 0; !(await fetch(`${base}/api/state`).then((r) => r.ok, () => false)); tries++) {
+      if (tries > 100) {
+        await stop();
+        throw new Error("The engine did not start.");
+      }
+      await Bun.sleep(50);
+    }
+    /** Ends the engine and starts it again on the same data and port. */
+    const restart = async (): ReturnType<typeof run> => {
+      await end();
+      return run();
+    };
+    return { base, pid: engine.pid, stop, restart };
+  };
+  return run();
+}
+
+/** Playwright is not a dependency of KerfL: it is taken from KERFL_PLAYWRIGHT, or else installed once in the temp folder. */
+export async function launch(name: BrowserName): Promise<any> {
+  const folder = process.env.KERFL_PLAYWRIGHT ?? join(tmpdir(), "kerfl-playwright");
+  const run = (...command: string[]) => {
+    if (!Bun.spawnSync(command, { cwd: folder, stdout: "ignore", stderr: "inherit" }).success) throw new Error(`${command.join(" ")} failed.`);
+  };
+  if (!existsSync(join(folder, "node_modules/playwright-core"))) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "package.json"), "{}");
+    run("bun", "add", PLAYWRIGHT);
+  }
+  const { [name]: launcher } = await import(join(folder, "node_modules/playwright-core/index.mjs"));
+  if (!existsSync(launcher.executablePath())) run("bun", "node_modules/playwright-core/cli.js", "install", name);
+  return launcher.launch();
+}
