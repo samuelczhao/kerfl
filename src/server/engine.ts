@@ -1883,7 +1883,7 @@ export class Engine {
     const lastReply = this.store.listMessages(sessionId).findLast((message) => message.role === "assistant");
     const blocked = missing !== null && saysBlocked(lastReply?.text ?? "");
     const wakes = this.wakeUps(sessionId).length > 0;
-    const paused = blocked ? "The sub-session says it is blocked; its report says on what. " : wakes ? "The sub-session has set itself a wake-up. " : "";
+    const paused = wakes ? "The sub-session has set itself a wake-up and goes on then. " : blocked ? "The sub-session says it is blocked; its report says on what. " : "";
     const checked = afterRound(line, missing === null ? null : `${paused}${missing}`);
     if (checked.state !== "open" || paused) {
       this.setFinishLine(sessionId, checked);

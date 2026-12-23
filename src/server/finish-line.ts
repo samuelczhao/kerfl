@@ -55,7 +55,7 @@ function terms(line: FinishLine, cwd: string): string {
         ]
       : []),
     "End each turn with your whole report, because the parent may see only your last reply.",
-    "If you cannot get there without something from the parent or the user, or a command is refused or needs a yes you do not have, do not look for a way around it: start a line of your reply with BLOCKED: and say what you need. Write that word only then.",
+    "If you cannot get there without something from the parent or the user, or a command is refused or needs a yes you do not have, do not look for a way around it: start a line of your reply with BLOCKED: and say what you need. Write that word only then, not while you wait for a wake-up you set.",
   ];
   return `${parts.join("\n")}\n${how.join(" ")}`;
 }

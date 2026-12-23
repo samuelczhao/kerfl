@@ -340,12 +340,12 @@ test("a round that waits for usage goes on with that round's own prompt after a 
 test("a sub-session that set itself a wake-up is left alone until then, and one KerfL gave up on gets no new rounds from it", async () => {
   const ctx = setup((_, round) => {
     if (round < 3) ctx.engine.wakeMe(ctx.store.listChildren(ctx.lead.id)[0]!.id, 5, "look at CI");
-    return reply("CI is still running.");
+    return reply("BLOCKED: CI is still running.");
   }, [unmet("CI has not passed."), unmet("CI has not passed.")]);
   const child = await start(ctx, { done_when: "CI is green", max_rounds: 2 });
   await settle(ctx);
   expect(ctx.rounds).toHaveLength(1);
-  expect(ctx.leadHeard[0]).toContain("Finish line: not met yet, after 1 of 2 rounds. The sub-session has set itself a wake-up. CI has not passed.");
+  expect(ctx.leadHeard[0]).toContain("Finish line: not met yet, after 1 of 2 rounds. The sub-session has set itself a wake-up and goes on then. CI has not passed.");
 
   ctx.engine.lookAfterSessions(Date.now() + 6 * 60_000);
   await settle(ctx);
