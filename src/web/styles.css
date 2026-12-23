@@ -939,6 +939,12 @@ code {
   display: none;
 }
 
+/* A browser hides what is in a closed step, but WebKit still makes boxes and layers for all of it, and goes through
+   them in every frame. */
+.tool:not([open]) > :not(summary) {
+  display: none;
+}
+
 .tool summary::after {
   content: " ›";
 }
