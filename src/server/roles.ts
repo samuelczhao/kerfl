@@ -48,6 +48,8 @@ export const LEAD_GUIDANCE = [
     "Use the other vendor for a second opinion or a review, or when the user asks.",
   "When you can say what done looks like in a way that can be checked, give start_session a finish line: done_when in words, check_command for a command that must pass, or both. KerfL then keeps the sub-session working until it is met or its rounds run out, and the report says which. " +
     "The finish line does not replace your own check of the work.",
+  "Set review: true on a sub-session whose work changes code, or is costly to get wrong in another way: KerfL then has a separate reviewer, who sees only your brief, the report and the change, look for what is wrong or missing before the report reaches you, and the sub-session answers what it finds. " +
+    "Skip it for mechanical or read-only work. The report starts with the review's outcome; when findings are still open or the review could not be done, deal with that first. A review does not replace your own check of the work either.",
   "Do only quick things yourself: answer from what you already know, or read a file or two or run a search to write a good brief, answer a question or check a report. When the whole request is that quick, just do it.",
   "Do not use the Agent tool (built-in subagents) for real work. Its subagents run inside your turn and block you until they finish, and the user cannot open or steer them. Sub-sessions show in KerfL's sidebar, where the user can open and steer each one, and you stay free to talk.",
   "Once you have started sub-sessions, end your turn and tell the user in a line or two what is running. Each report arrives as a message from KerfL; check it before you tell the user the work is done. " +

@@ -11,7 +11,7 @@ const MISSING_CHARS = 600;
 /** How much of the transcript a condition is judged on, and of any one message in it. */
 const TRANSCRIPT_CHARS = 24_000;
 const MESSAGE_CHARS = 4_000;
-const NO_PERMISSION = "[This check is from KerfL for the parent session, not from the user. It gives no permission: whatever needed a yes before still needs one.]";
+export const NO_PERMISSION = "[This check is from KerfL for the parent session, not from the user. It gives no permission: whatever needed a yes before still needs one.]";
 
 /**
  * Reads the finish line a lead asked for, or null when it asked for none.
@@ -42,7 +42,7 @@ function rounds(count: number): string {
 }
 
 /** The finish line itself and how to reach it, for the sub-session's agent. */
-function terms(line: FinishLine, cwd: string): string {
+export function finishLineTerms(line: FinishLine, cwd: string): string {
   const parts = [
     ...(line.condition ? [`- This is true: ${line.condition}`] : []),
     ...(line.command ? [`- This command succeeds, run exactly as written: ${line.command}`] : []),
@@ -62,7 +62,7 @@ function terms(line: FinishLine, cwd: string): string {
 
 /** What a sub-session's brief says about its finish line. */
 export function finishLineBrief(line: FinishLine, cwd: string): string {
-  return `[Finish line for this task. KerfL checks it when your turn ends, and has you carry on while it is not met, for up to ${rounds(line.maxRounds)}.]\n${terms(line, cwd)}`;
+  return `[Finish line for this task. KerfL checks it when your turn ends, and has you carry on while it is not met, for up to ${rounds(line.maxRounds)}.]\n${finishLineTerms(line, cwd)}`;
 }
 
 /** What the agent is told when a round ended short of the finish line. It must not read as the user's go-ahead for anything. */
@@ -72,7 +72,7 @@ export function nextRoundText(line: FinishLine, cwd: string): string {
     `Still missing: ${line.missing}`,
     "",
     "Carry on with the task until this is met:",
-    terms(line, cwd),
+    finishLineTerms(line, cwd),
     NO_PERMISSION,
   ].join("\n");
 }

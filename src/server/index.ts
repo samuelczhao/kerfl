@@ -10,7 +10,7 @@ import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree, workFolder } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
@@ -65,6 +65,7 @@ const engine = new Engine(store, config, drivers, {
   createWorktree: addWorktree,
   removeWorktree,
   worktreeRoot,
+  workFolder,
   identify: readIdentity,
 });
 void engine.refreshIdentities();
@@ -487,7 +488,10 @@ const server = Bun.serve({
       POST: handle(async (request) => {
         const input = await body(request);
         const archive = input.archived !== false;
-        const family = archive ? engine.idleFamily(request.params.id) : [store.requireSession(request.params.id), ...store.listDescendants(request.params.id)];
+        // A reviewer whose review is over stays archived when the session it reviewed comes back.
+        const family = archive
+          ? engine.idleFamily(request.params.id)
+          : [store.requireSession(request.params.id), ...store.listDescendants(request.params.id).filter((session) => !session.reviewOf)];
         store.setArchived(
           family.map((member) => member.id),
           archive ? Date.now() : null,
