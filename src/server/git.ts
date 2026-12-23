@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -140,14 +140,30 @@ interface RefMove {
   action: string;
 }
 
-/** The moves of `ref` git still remembers, newest first. */
-async function reflog(cwd: string, ref: string): Promise<RefMove[]> {
-  const log = await git(cwd, ["log", "--walk-reflogs", "--format=%H %gs", ref, "--"]);
-  if (!log.ok || !log.out) return [];
-  return log.out.split("\n").map((line) => {
-    const [commit = "", ...action] = line.split(" ");
-    return { commit, action: action.join(" ") };
-  });
+const REFLOG_LINE = /^[0-9a-f]+ ([0-9a-f]+) .*?> \d+ [+-]\d+(?:\t(.*))?$/;
+
+/**
+ * The moves of the branch `ref` git still remembers, newest first. They are read from the file git keeps them in under
+ * `gitFolder`, the repository's own folder, because `git log` also opens every commit named there. Only a repository
+ * that keeps its refs in the newer reftable format has no such file.
+ */
+async function reflog(gitFolder: string, ref: string): Promise<RefMove[]> {
+  if (existsSync(join(gitFolder, "reftable"))) {
+    const log = await git(gitFolder, ["log", "--walk-reflogs", "--format=%H %gs", ref, "--"]);
+    if (!log.ok || !log.out) return [];
+    return log.out.split("\n").map((line) => {
+      const [commit = "", ...action] = line.split(" ");
+      return { commit, action: action.join(" ") };
+    });
+  }
+  const log = await readFile(join(gitFolder, "logs", ref), "utf8").catch(() => "");
+  return log
+    .split("\n")
+    .flatMap((line) => {
+      const [, commit, action = ""] = REFLOG_LINE.exec(line) ?? [];
+      return commit ? [{ commit, action }] : [];
+    })
+    .reverse();
 }
 
 /** Where branch `name` is, here and on origin: either copy can be behind the other. */
@@ -168,10 +184,9 @@ async function defaultBranch(cwd: string): Promise<string | null> {
   return null;
 }
 
-/** The branch the repository's main working folder is on. */
-async function mainFolderBranch(cwd: string): Promise<string | null> {
-  const common = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const branch = await git(common.out, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+/** The branch the main working folder of the repository at `gitFolder` is on. */
+async function mainFolderBranch(gitFolder: string): Promise<string | null> {
+  const branch = await git(gitFolder, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   return branch.ok ? branch.out : null;
 }
 
@@ -180,8 +195,8 @@ async function isAncestor(cwd: string, commit: string, of: string): Promise<bool
 }
 
 /** What `ref` pointed at before it had `commit`, or null when git no longer remembers. */
-async function tipBefore(cwd: string, ref: string, commit: string): Promise<string | null> {
-  const [moves, since] = await Promise.all([reflog(cwd, ref), git(cwd, ["rev-list", "--ancestry-path", `${commit}..${ref}`])]);
+async function tipBefore(cwd: string, gitFolder: string, ref: string, commit: string): Promise<string | null> {
+  const [moves, since] = await Promise.all([reflog(gitFolder, ref), git(cwd, ["rev-list", "--ancestry-path", `${commit}..${ref}`])]);
   const having = new Set([commit, ...since.out.split("\n")]);
   return moves.find((move) => !having.has(move.commit))?.commit ?? null;
 }
@@ -196,7 +211,7 @@ const MERGE_COMMIT = /^commit \(merge\)|: Merge made by /;
  * other branch is taken as it was before it had `head`. And when only the first part was merged, the start is where
  * the branch last landed on a commit from elsewhere (cut, moved forward, rebased), if that is earlier.
  */
-async function workStart(cwd: string, head: string, moves: RefMove[], tips: { ref: string; commit: string }[]): Promise<string | null> {
+async function workStart(cwd: string, gitFolder: string, head: string, moves: RefMove[], tips: { ref: string; commit: string }[]): Promise<string | null> {
   const landing = moves.find((move) => !PLAIN_COMMIT.test(move.action));
   const landedOn = landing && (/ onto ([0-9a-f]{40,64})$/.exec(landing.action)?.[1] ?? landing.commit);
   let start = (await git(cwd, ["merge-base", head, ...tips.map((tip) => tip.commit)])).out;
@@ -204,7 +219,7 @@ async function workStart(cwd: string, head: string, moves: RefMove[], tips: { re
   if (start === head) {
     const ownWork = moves.length > 0 && (landedOn !== head || MERGE_COMMIT.test(landing!.action));
     if (!ownWork) return head;
-    const before = (await Promise.all(tips.map((tip) => tipBefore(cwd, tip.ref, head)))).filter((tip) => tip !== null);
+    const before = (await Promise.all(tips.map((tip) => tipBefore(cwd, gitFolder, tip.ref, head)))).filter((tip) => tip !== null);
     if (before.length > 0) start = (await git(cwd, ["merge-base", head, ...before])).out || head;
   }
   return landedOn && (await isAncestor(cwd, landedOn, start)) ? landedOn : start;
@@ -219,27 +234,29 @@ const knownBases = new Map<string, { key: string; base: BranchBase | null }>();
  * branch. Null on the default branch itself and when none of those exists.
  */
 async function branchBase(cwd: string, branch: string): Promise<BranchBase | null> {
-  const [head, standard, moves] = await Promise.all([git(cwd, ["rev-parse", "HEAD"]), defaultBranch(cwd), reflog(cwd, `refs/heads/${branch}`)]);
+  const [where, standard] = await Promise.all([git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD"]), defaultBranch(cwd)]);
   if (branch === standard) return null;
+  const [gitFolder = "", head = ""] = where.out.split("\n");
+  const moves = await reflog(gitFolder, `refs/heads/${branch}`);
   const made = branch.startsWith("kerfl/");
   const cut = made ? moves.findLast((move) => move.action.startsWith("branch: Created from ")) : undefined;
-  const names = made ? [cut?.action.split(" refs/heads/")[1], await mainFolderBranch(cwd), standard] : [standard];
+  const names = made ? [cut?.action.split(" refs/heads/")[1], await mainFolderBranch(gitFolder), standard] : [standard];
   for (const name of names) {
     if (!name || name === branch) continue;
     const tips = await branchTips(cwd, name);
     if (tips.length === 0) continue;
 
-    const key = [branch, head.out, name, ...tips.map((tip) => tip.commit)].join(" ");
+    const key = [branch, head, name, ...tips.map((tip) => tip.commit)].join(" ");
     const known = knownBases.get(cwd);
     if (known?.key === key) return known.base;
-    let commit = await workStart(cwd, head.out, moves, tips);
+    let commit = await workStart(cwd, gitFolder, head, moves, tips);
     // The branch it was cut from may have been rewritten or replaced since; nothing before the cut is this branch's work.
-    if (commit && cut && (await isAncestor(cwd, commit, cut.commit)) && (await isAncestor(cwd, cut.commit, head.out))) commit = cut.commit;
+    if (commit && cut && (await isAncestor(cwd, commit, cut.commit)) && (await isAncestor(cwd, cut.commit, head))) commit = cut.commit;
     let base: BranchBase | null = null;
     if (commit) {
       const [commits, ahead] = await Promise.all([
-        git(cwd, ["rev-list", "--count", `${commit}..${head.out}`]),
-        git(cwd, ["rev-list", "--count", head.out, "--not", commit, ...tips.map((tip) => tip.commit)]),
+        git(cwd, ["rev-list", "--count", `${commit}..${head}`]),
+        git(cwd, ["rev-list", "--count", head, "--not", commit, ...tips.map((tip) => tip.commit)]),
       ]);
       base = { name, commit, commits: Number(commits.out), ahead: Number(ahead.out) };
     }
