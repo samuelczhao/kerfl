@@ -1,7 +1,8 @@
 import { statSync } from "node:fs";
 import { basename } from "node:path";
+import { clock } from "./clock.ts";
 import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
-import type { Engine } from "./engine.ts";
+import { MAX_WAKE_MINUTES, MAX_WAKE_UPS, type Engine } from "./engine.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
@@ -40,7 +41,9 @@ const TOOLS = [
   },
   {
     name: "list_sessions",
-    description: "List your parent session and your sub-sessions: what each is doing, its folder and branch, and the end of its last reply.",
+    description:
+      "List your parent session and your sub-sessions: what each is doing (working and on what, waiting for the user or for usage and until when, idle, or failed and why), " +
+      "how long ago it last showed activity, its vendor, model, effort and account, how full its context is, its folder and branch, and the end of its last reply.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -77,6 +80,22 @@ const TOOLS = [
     name: "archive_session",
     description: "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked. It must not be working.",
     inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
+  },
+  {
+    name: "wake_me",
+    description:
+      "Have KerfL send you a note at a later time, as a message that starts a turn if you are idle by then. " +
+      "Use it when you wait on something outside KerfL, such as a CI run, a deploy or someone's reply: set it, then end your turn, and check when it arrives. " +
+      "Claude Code's own wake-ups and schedules (ScheduleWakeup, CronCreate) do not reach you between turns here; this does, also after KerfL restarts. " +
+      `At most ${MAX_WAKE_UPS} can be set at once; the user's Stop clears them.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        minutes: { type: "number", description: `How many minutes from now, from 1 to ${MAX_WAKE_MINUTES} (a day).` },
+        note: { type: "string", description: "What to do then, written for yourself: what you wait on, how to check it, and what comes next." },
+      },
+      required: ["minutes", "note"],
+    },
   },
   {
     name: "propose_session",
@@ -312,7 +331,11 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
       }),
     );
   }
-  if (name === "list_sessions") return text(JSON.stringify(engine.family(sessionId), null, 2));
+  if (name === "list_sessions") return text(JSON.stringify(engine.family(sessionId).map(({ activity: _activity, ...member }) => member), null, 2));
+  if (name === "wake_me") {
+    const wakeUp = engine.wakeMe(sessionId, Number(args.minutes), typeof args.note === "string" ? args.note : "");
+    return text(`Set. Your note arrives at ${clock(wakeUp.at)}. End your turn when there is nothing else to do until then.`);
+  }
   if (name === "stop_session") {
     return text(engine.stopChild(sessionId, String(args.session ?? "")) ? "Stopped." : "It was not working.");
   }

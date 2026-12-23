@@ -135,7 +135,10 @@ export const codexDriver: Driver = {
       env: childEnv(request.account, extra),
       stdin: request.prompt || (images.length > 0 ? "See the attached image." : request.prompt),
       signal: request.signal,
-      onLine: (line) => stream.push(line),
+      onLine: (line) => {
+        request.onActivity?.();
+        stream.push(line);
+      },
     });
     return {
       outcome: stream.outcome(exit),

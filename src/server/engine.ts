@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { clock } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
@@ -9,7 +10,7 @@ import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
 import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
-import type { Store, WaitingLists } from "./store.ts";
+import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import type {
   Access,
   Account,
@@ -26,6 +27,7 @@ import type {
   TerminalCommand,
   TodoItem,
   ToolCall,
+  TurnOutcome,
   UsageReading,
   Vendor,
 } from "./types.ts";
@@ -35,7 +37,7 @@ const CONTINUE_PROMPT =
 const PICK_UP_PROMPT =
   "Pick up this conversation: carry on with the most recent request above from where the previous agent stopped.";
 const NOT_FROM_USER =
-  "[The text above is from another KerfL session, not from the user. Act on it within what the user asked for; if it needs nothing from you, reply in one line.]";
+  "[The text above is from another KerfL session or from KerfL itself, not from the user. Act on it within what the user asked for; if it needs nothing from you, reply in one line.]";
 const SIDE_QUESTION =
   "[Side question from the user. Answer it briefly from what you already know in this conversation. Do not use tools, do not change anything, and do not carry on with the task.]";
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -47,6 +49,19 @@ const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
+const REASON_CHARS = 600;
+/** How long a sub-session waits on the user before its lead is told. */
+export const APPROVAL_NOTICE_MS = 10 * 60 * 1000;
+/** How long a working sub-session's agent shows nothing at all before its lead is told. */
+export const QUIET_NOTICE_MS = 30 * 60 * 1000;
+/** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
+export const QUIET_IN_STEP_NOTICE_MS = 60 * 60 * 1000;
+/** The most quiet time one look adds. A longer gap between looks means the Mac slept, when no agent could show anything. */
+const LONGEST_LOOK_MS = 60 * 1000;
+/** How many wake-ups a session can have set at once, and how far ahead. */
+export const MAX_WAKE_UPS = 5;
+export const MAX_WAKE_MINUTES = 24 * 60;
+const WAKE_NOTE_CHARS = 2000;
 const APPROVAL_DETAIL_CHARS = 4000;
 
 /** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
@@ -61,6 +76,14 @@ const MAX_RECONNECTS = 3;
  */
 const NETWORK_WAIT = { delaysMs: [15_000, 30_000, 60_000, 120_000, 300_000], budgetMs: 6 * 60 * 60 * 1000 };
 const REACHABLE_TIMEOUT_MS = 10_000;
+/**
+ * While every account of a session's vendor is out of usage: how long after the soonest reset the session tries to
+ * carry on, the least wait before the next try after one that found no usage, by how many did (then the last one
+ * again), and how far ahead of the start of the wait a try may lie before the user is asked for another model. The
+ * wait is made of steps, because timers stand still while the Mac sleeps and clocks do not, and an account may have
+ * usage again before its reset.
+ */
+const USAGE_WAIT = { marginMs: 60_000, stepMs: 30_000, retryMs: [5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000], budgetMs: 24 * 60 * 60 * 1000 };
 /** Where each vendor's agent sends its requests, and the setting in an account's environment that moves it. */
 const API_URLS: Partial<Record<Vendor, { url: string; env: string }>> = {
   claude: { url: "https://api.anthropic.com", env: "ANTHROPIC_BASE_URL" },
@@ -98,15 +121,24 @@ function pause(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+/** Resolves once `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}
+
 function duration(ms: number): string {
-  const [count, unit] = ms >= 60 * 60 * 1000 ? [Math.round(ms / (60 * 60 * 1000)), "hour"] : [Math.max(1, Math.round(ms / 60_000)), "minute"];
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const [count, unit] = minutes >= 60 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
 
-export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_model_choice", "waiting_for_approval", "failed"] as const;
+export const SESSION_ACTIVITIES = ["working", "idle", "waiting_for_usage", "waiting_for_model_choice", "waiting_for_approval", "failed"] as const;
 export type SessionActivity = (typeof SESSION_ACTIVITIES)[number];
 
 export interface AccountStatus {
@@ -198,6 +230,19 @@ export function compactedNote(byUser: boolean, before: number | null, after: num
   return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
 }
 
+/** What a card asks of the user, as in "waits for the user to …". */
+function wantedOfUser(request: ApprovalRequest): string {
+  if (request.questions) return `answer its question: ${request.summary}`;
+  if (request.plan !== undefined) return `approve its plan: ${request.summary}`;
+  return `approve ${request.tool}${request.summary ? `: ${request.summary}` : ""}`;
+}
+
+function contextInWords(session: Session): string | null {
+  const { contextUsed: used, contextWindow: window } = session;
+  if (!used) return null;
+  return window ? `${Math.round((used / window) * 100)}% full (${tokenCount(used)} of ${tokenCount(window)} tokens)` : `${tokenCount(used)} tokens`;
+}
+
 /** Tools that run any command at all, too broad to allow once and for all. */
 const SHELL_TOOLS = new Set(["Bash", "Terminal"]);
 
@@ -273,6 +318,8 @@ export interface EngineOptions {
   apiReachable?: (account: Account, signal: AbortSignal) => Promise<boolean>;
   /** How long to wait between those checks and in all, in ms, in place of the defaults. */
   networkWait?: { delaysMs: number[]; budgetMs: number };
+  /** How a session waits for an account to have usage again, in place of `USAGE_WAIT`. */
+  usageWait?: { marginMs: number; stepMs: number; retryMs: number[]; budgetMs: number };
 }
 
 /** A session's shell in the side panel, as its agent reaches it. */
@@ -327,7 +374,16 @@ export interface FamilyMember {
   title: string;
   relation: "parent" | "child";
   activity: SessionActivity;
+  /** What it is doing, in words, with the reason when its last turn failed. */
+  state: string;
+  /** How long ago its agent last showed anything, or a message reached it. */
+  lastActivity: string;
+  vendor: Vendor;
+  model: string;
+  effort: string;
   account: string;
+  /** How full its context window is after its last answer, or null before that is known. */
+  context: string | null;
   cwd: string;
   branch: string | null;
   lastReply: string | null;
@@ -339,6 +395,20 @@ interface AccountState {
   usage: AccountStatus["usage"];
 }
 
+/** What a running turn's agent is seen to do, for telling one that works quietly from one that is stuck. */
+interface TurnWatch {
+  /** When it last showed anything, in ms, and how long it has been quiet while the Mac was awake. */
+  activeAt: number;
+  quietMs: number;
+  /** Whether its lead was told of this quiet stretch. */
+  told: boolean;
+  /** Its steps still running, oldest first. */
+  steps: Map<string, { name: string; summary: string; createdAt: number }>;
+  backgroundTasks: number;
+  /** Waiting for the network to come back, which it does by itself. */
+  offline: boolean;
+}
+
 type TurnOrigin = "user" | "session";
 type AttemptEnd = "ok" | "stopped" | "failed" | "waiting_for_model_choice";
 /** Where an attempt left off when its account could not go on; `unread` are messages its agent was sent but never read. */
@@ -348,8 +418,19 @@ interface CutOff {
   unread: Message[];
 }
 const NOTHING_DONE: CutOff = { producedOutput: false, lostTasks: 0, unread: [] };
-/** `offline` carries the error when the attempt was cut off because its API could not be reached; it is retried on the same account. */
-type AttemptResult = { retry: CutOff; offline?: string } | { end: AttemptEnd };
+/**
+ * `offline` carries the error when the attempt was cut off because its API could not be reached; it is retried on the
+ * same account. `usedUp` says that no account of the vendor can go on now.
+ */
+type AttemptResult = { retry: CutOff; offline?: string; usedUp?: boolean } | { end: AttemptEnd };
+
+/** A running turn that waits for an account to have usage again. */
+interface UsageWait {
+  until: number;
+  accountId: string;
+  /** Ends the wait because the user moves the session elsewhere; the turn goes on there once `moved` resolves. */
+  leave(moved: Promise<void>): void;
+}
 
 /**
  * Runs turns for sessions and decides what happens when an account cannot continue: another account of
@@ -378,10 +459,17 @@ export class Engine {
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued: WaitingLists<string>;
   private readonly waiting = new Set<string>();
+  /** Running turns that wait for an account to have usage again. */
+  private readonly usageWaits = new Map<string, UsageWait>();
+  /** Usage checks under way, by account. */
+  private readonly usageReadings = new Map<string, Promise<TurnOutcome | null>>();
+  private readonly watches = new Map<string, TurnWatch>();
+  private lookedAt = Date.now();
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
+  /** `told` is set once the lead of the session was told that it waits on the user. */
+  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void; told?: boolean }>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
@@ -453,6 +541,7 @@ export class Engine {
   }
 
   activity(sessionId: string): SessionActivity {
+    if (this.usageWaits.has(sessionId)) return "waiting_for_usage";
     if (this.running.has(sessionId)) return this.pendingApprovals(sessionId).length > 0 ? "waiting_for_approval" : "working";
     if (this.waiting.has(sessionId)) return "waiting_for_model_choice";
     return this.failed.has(sessionId) ? "failed" : "idle";
@@ -461,6 +550,12 @@ export class Engine {
   /** When the session's last turn failed, or null when it did not. */
   failedAt(sessionId: string): number | null {
     return this.failed.get(sessionId) ?? null;
+  }
+
+  /** When a session that is out of usage carries on by itself, in ms, and on which account; null when it does not wait. */
+  usageWait(sessionId: string): { until: number; account: string } | null {
+    const wait = this.usageWaits.get(sessionId);
+    return wait ? { until: wait.until, account: this.label(wait.accountId) } : null;
   }
 
   /** Replaces the to-do list shown under a session's latest message. */
@@ -522,15 +617,7 @@ export class Engine {
       .then(() =>
         Promise.all(
           this.config.accounts.map(async (account) => {
-            const check = this.drivers[account.vendor]?.checkUsage;
-            const state = this.state(account.id);
-            if (!check || state.loggedOut) return;
-            const { outcome, usage } = await check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS));
-            if (usage) state.usage = { ...usage, checkedAt: Date.now() };
-            if (outcome.status === "logged_out") state.loggedOut = true;
-            if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
-            if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
-            this.saveAccount(account.id);
+            if (!this.state(account.id).loggedOut) await this.readUsage(account);
           }),
         ),
       )
@@ -539,6 +626,31 @@ export class Engine {
         this.usageCheck = null;
       });
     return this.usageCheck;
+  }
+
+  /**
+   * Takes a fresh usage reading on one account, with one small request on it, and records what it says about the
+   * account. Returns how the request ended, or null when the vendor has no such check. Calls made while the
+   * account is being read share the reading.
+   */
+  private readUsage(account: Account): Promise<TurnOutcome | null> {
+    const check = this.drivers[account.vendor]?.checkUsage;
+    if (!check) return Promise.resolve(null);
+    const underWay = this.usageReadings.get(account.id);
+    if (underWay) return underWay;
+    const reading = check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS))
+      .then(({ outcome, usage }) => {
+        const state = this.state(account.id);
+        if (usage) state.usage = { ...usage, checkedAt: Date.now() };
+        if (outcome.status === "logged_out") state.loggedOut = true;
+        if (outcome.status === "limit") state.limitedUntil = outcome.resetsAt ? outcome.resetsAt * 1000 : Date.now() + DEFAULT_LIMIT_MS;
+        if (outcome.status === "ok" && state.limitedUntil) state.limitedUntil = null;
+        this.saveAccount(account.id);
+        return outcome;
+      })
+      .finally(() => this.usageReadings.delete(account.id));
+    this.usageReadings.set(account.id, reading);
+    return reading;
   }
 
   /**
@@ -612,16 +724,22 @@ export class Engine {
   }
 
   /**
-   * Picks up after KerfL restarted. A turn the restart cut off carries on with the continue prompt when it was at
-   * work: not waiting on the user's answer, and not already carried on after an earlier restart. Any other is left
-   * for the user, marked failed with a note saying why, and Retry carries it on. Then what waited to go to a
-   * session goes out as it would have when its turn ended.
+   * Picks up after KerfL restarted. A turn that waited for usage goes on waiting. One the restart cut off carries on
+   * with the continue prompt when it was at work: not waiting on the user's answer, and not already carried on after
+   * an earlier restart. Any other is left for the user, marked failed with a note saying why, and Retry carries it
+   * on. Then what waited to go to a session goes out as it would have when its turn ended.
    */
   recoverAfterRestart(): void {
+    const leftForUser: { session: Session; why: string }[] = [];
     for (const turn of this.store.listOpenTurns()) {
       const session = this.store.getSession(turn.sessionId);
       if (!session) this.store.closeTurn(turn.sessionId);
       if (!session || this.isRunning(session.id)) continue;
+      if (turn.usageWait) {
+        const { prompt, promptSeq, attachments } = turn.usageWait;
+        this.runTurn(session.id, prompt, promptSeq, turn.origin, attachments, turn.restarts, turn.usageWait).catch((error) => console.error(`[${session.id}]`, error));
+        continue;
+      }
       if (turn.interruptedAt !== null) {
         this.failed.set(session.id, turn.interruptedAt);
         continue;
@@ -638,7 +756,10 @@ export class Engine {
       this.store.markTurnInterrupted(session.id, at);
       this.failed.set(session.id, at);
       this.system(session.id, `KerfL restarted ${why}, so the turn stopped. Retry or send a message to carry on.`, true);
+      leftForUser.push({ session, why: why.replace("your answer", "the user's answer") });
     }
+    // Only now, when every turn that carries on is running: a notice to an idle lead starts a turn of its own.
+    for (const { session, why } of leftForUser) this.tellLead(session, `stopped before it finished: KerfL restarted ${why}. A message to it carries it on.`);
     for (const sessionId of new Set([...this.queued.keys(), ...this.inbox.keys()])) {
       if (!this.store.getSession(sessionId) || this.isRunning(sessionId)) continue;
       this.sendQueued(sessionId, "ok");
@@ -694,8 +815,116 @@ export class Engine {
     await this.runTurn(sessionId, PICK_UP_PROMPT, null, this.store.requireSession(sessionId).parentId ? "session" : "user");
   }
 
+  /** Stops the running turn, or the wait for usage it is in, and clears the wake-ups the session has set. */
   stop(sessionId: string): void {
+    this.interrupt(sessionId);
+    const wakeUps = this.wakeUps(sessionId);
+    for (const wakeUp of wakeUps) this.store.deleteWakeUp(wakeUp.id);
+    if (wakeUps.length > 0) this.changed();
+  }
+
+  private interrupt(sessionId: string): void {
     this.running.get(sessionId)?.abort();
+  }
+
+  /**
+   * Has `note` sent to the session as its own wake-up `minutes` from now, also when KerfL restarts meanwhile.
+   * @throws {Error} when the time or the note is out of bounds, or the session has too many wake-ups set.
+   */
+  wakeMe(sessionId: string, minutes: number, note: string): WakeUp {
+    this.store.requireSession(sessionId);
+    if (!(minutes >= 1 && minutes <= MAX_WAKE_MINUTES)) throw new Error(`minutes is from 1 to ${MAX_WAKE_MINUTES}.`);
+    if (!note.trim() || note.length > WAKE_NOTE_CHARS) throw new Error(`note is required, at most ${WAKE_NOTE_CHARS} characters.`);
+    const set = this.wakeUps(sessionId);
+    if (set.length >= MAX_WAKE_UPS) {
+      throw new Error(`You already have ${MAX_WAKE_UPS} wake-ups set, the most a session can have. The next one comes at ${clock(set[0]!.at)}.`);
+    }
+    const wakeUp = this.store.addWakeUp(sessionId, Date.now() + minutes * 60_000, note.trim());
+    this.changed();
+    return wakeUp;
+  }
+
+  /** The wake-ups the session has set that have not come yet, the soonest first. */
+  wakeUps(sessionId: string): WakeUp[] {
+    return this.store.listWakeUps().filter((wakeUp) => wakeUp.sessionId === sessionId);
+  }
+
+  hasWakeUps(): boolean {
+    return this.store.listWakeUps().length > 0;
+  }
+
+  cancelWakeUp(sessionId: string, id: number): void {
+    if (!this.wakeUps(sessionId).some((wakeUp) => wakeUp.id === id)) return;
+    this.store.deleteWakeUp(id);
+    this.changed();
+  }
+
+  /**
+   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has waited on the user or
+   * been quiet for too long. The app calls this every few seconds; `now` is in ms.
+   */
+  lookAfterSessions(now = Date.now()): void {
+    const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
+    this.lookedAt = now;
+    for (const wakeUp of this.store.listWakeUps()) if (wakeUp.at <= now) this.sendWakeUp(wakeUp, now);
+    for (const [sessionId, watch] of [...this.watches]) {
+      const session = this.store.getSession(sessionId);
+      if (session?.parentId) this.lookAfterTurn(session, watch, passed, now);
+    }
+  }
+
+  private sendWakeUp(wakeUp: WakeUp, now: number): void {
+    this.store.deleteWakeUp(wakeUp.id);
+    this.changed();
+    if (this.store.getSession(wakeUp.sessionId)?.archivedAt) return;
+    this.deliver(wakeUp.sessionId, `[Your own wake-up, which you set ${duration(now - wakeUp.createdAt)} ago with wake_me. Your note:]\n${wakeUp.note}`);
+  }
+
+  private lookAfterTurn(session: Session, watch: TurnWatch, passed: number, now: number): void {
+    const pending = [...this.approvals.values()].filter((entry) => entry.request.sessionId === session.id);
+    for (const entry of pending) {
+      if (entry.told || now - entry.request.createdAt < APPROVAL_NOTICE_MS) continue;
+      entry.told = true;
+      const waited = duration(now - entry.request.createdAt);
+      this.tellLead(session, `has waited ${waited} for the user to ${wantedOfUser(entry.request)}. Only the user can answer that, in KerfL; its turn goes on once they do.`);
+    }
+    if (pending.length > 0 || watch.offline || this.usageWaits.has(session.id)) {
+      watch.quietMs = 0;
+      return;
+    }
+    watch.quietMs += passed;
+    const doing = this.inTheMiddleOf(watch, now);
+    if (watch.told || watch.quietMs < (doing ? QUIET_IN_STEP_NOTICE_MS : QUIET_NOTICE_MS)) return;
+    watch.told = true;
+    this.tellLead(
+      session,
+      `is working but has shown nothing for ${duration(watch.quietMs)}${doing ? `, while ${doing}` : ""}. It may be stuck. read_session shows what it last said; after stop_session, a message to it starts a new turn.`,
+    );
+  }
+
+  /** What a turn's agent was last seen to wait on: its oldest step still running, or its background tasks. */
+  private inTheMiddleOf(watch: TurnWatch, now: number): string | null {
+    const [step] = watch.steps.values();
+    if (step) return `running ${step.name}${step.summary ? `: ${truncate(step.summary, 120)}` : ""} (for ${duration(now - step.createdAt)})`;
+    if (watch.backgroundTasks > 0) return `waiting on ${watch.backgroundTasks} background task${watch.backgroundTasks === 1 ? "" : "s"}`;
+    return null;
+  }
+
+  /** Notes that the session's running agent showed it is at work. */
+  private noteActivity(sessionId: string): void {
+    const watch = this.watches.get(sessionId);
+    if (watch) Object.assign(watch, { activeAt: Date.now(), quietMs: 0, told: false });
+  }
+
+  /** Sends a sub-session's lead a notice about it from KerfL, the way reports arrive. */
+  private tellLead(session: Session, text: string): void {
+    if (session.parentId) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
+  }
+
+  /** Why the session's last turn failed, as its conversation says. */
+  private failureReason(sessionId: string): string {
+    const said = this.store.listMessages(sessionId).findLast((message) => message.error);
+    return said ? truncate(said.text, REASON_CHARS) : "no reason was recorded";
   }
 
   queuedTexts(sessionId: string): string[] {
@@ -713,12 +942,12 @@ export class Engine {
   /**
    * Sends one waiting message now instead of after the turn. It goes into the running turn when the agent can
    * take it there; otherwise the turn is stopped and the message goes out first, with any others still waiting.
-   * Returns which of the two happened.
+   * Returns which of the two happened. A turn that waits for usage keeps the message, which goes out when it carries on.
    */
   sendQueuedNow(sessionId: string, index: number): "steered" | "interrupted" | "none" {
     const texts = this.queuedTexts(sessionId);
     const text = texts[index];
-    if (text === undefined) return "none";
+    if (text === undefined || this.usageWaits.has(sessionId)) return "none";
     const files = texts.length === 1 ? (this.queuedFiles.get(sessionId) ?? []) : [];
     if (this.steer(sessionId, "user", text, files)) {
       if (files.length > 0) this.queuedFiles.delete(sessionId);
@@ -727,7 +956,8 @@ export class Engine {
     }
     this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
     this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
-    if (this.isRunning(sessionId)) this.stop(sessionId);
+    if (this.isRunning(sessionId)) this.interrupt(sessionId);
+    else this.sendQueued(sessionId, "ok");
     return "interrupted";
   }
 
@@ -775,14 +1005,19 @@ export class Engine {
     this.send(sessionId, texts.join("\n\n"), files).catch((error) => console.error(`[${sessionId}]`, error));
   }
 
+  /** Whether the session's agent is in the middle of a turn, rather than idle or waiting for usage. */
+  private isAtWork(sessionId: string): boolean {
+    return this.isRunning(sessionId) && !this.usageWaits.has(sessionId);
+  }
+
   /**
    * Moves a session to another vendor or account at the user's request, along with every idle sub-session
    * that was on the same account. A change of vendor first snapshots the working folder so it can be undone.
-   * Returns the moved sub-sessions as well.
+   * One that waits for usage stops waiting and carries on there. Returns the moved sub-sessions as well.
    * @throws {Error} when the session is mid-turn, or the vendor has no usable account or driver.
    */
   async switchTo(sessionId: string, vendor: Vendor, accountId?: string): Promise<{ session: Session; moved: Session[] }> {
-    if (this.isRunning(sessionId)) throw new Error("Stop the running turn before switching.");
+    if (this.isAtWork(sessionId)) throw new Error("Stop the running turn before switching.");
     if (this.terminals.has(sessionId)) throw new Error("Close the terminal before switching.");
     const session = this.store.requireSession(sessionId);
     if (!this.drivers[vendor]) throw new Error(`${vendor} is not set up yet.`);
@@ -793,9 +1028,11 @@ export class Engine {
     if (target.id === session.accountId) return { session, moved: [] };
 
     const family = this.store.listDescendants(sessionId).filter((member) => member.accountId === session.accountId);
-    const busy = family.filter((member) => this.isRunning(member.id));
+    const busy = family.filter((member) => this.isAtWork(member.id));
+    const moving = [session, ...family.filter((candidate) => !this.isAtWork(candidate.id))];
+    using _done = this.leaveUsageWaits(moving);
     const moved: Session[] = [];
-    for (const member of [session, ...family.filter((candidate) => !this.isRunning(candidate.id))]) {
+    for (const member of moving) {
       let note = `Switched from ${this.label(member.accountId)} to ${this.label(target.id)}.`;
       if (vendor === member.vendor) {
         await this.carryNativeSession(member.id, vendor, this.account(member.accountId), target);
@@ -809,11 +1046,18 @@ export class Engine {
       const model = vendor === member.vendor ? member.model : (startingModel(vendor, member.parentId !== null)?.model ?? null);
       const updated = this.store.updateSession(member.id, { vendor, accountId: target.id, model });
       this.system(member.id, note);
-      this.emit(member.id, { kind: "state", running: false, session: updated });
+      this.emit(member.id, { kind: "state", running: this.isRunning(member.id), session: updated });
       if (member.id !== sessionId) moved.push(updated);
     }
     this.changed();
     return { session: this.store.requireSession(sessionId), moved };
+  }
+
+  /** Ends the usage waits of `sessions`, whose turns go on, wherever the sessions are by then, once the result is disposed. */
+  private leaveUsageWaits(sessions: Session[]): Disposable {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    for (const { id } of sessions) this.usageWaits.get(id)?.leave(promise);
+    return { [Symbol.dispose]: resolve };
   }
 
   /**
@@ -880,8 +1124,11 @@ export class Engine {
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
     }
     if (!this.isUnavailable(account.id)) return true;
-    const moved = "retry" in (await this.failOver(session, account, NOTHING_DONE));
-    if (!moved) this.waiting.add(sessionId);
+    const moved = await this.failOver(session, account);
+    if (!moved) {
+      this.askForModel(session, account);
+      this.waiting.add(sessionId);
+    }
     this.emit(sessionId, { kind: "state", running: false, session: this.store.requireSession(sessionId) });
     this.changed();
     return moved;
@@ -1177,6 +1424,32 @@ export class Engine {
     return answered;
   }
 
+  /** What a session is doing, as its lead or sub-session is told it. */
+  private stateInWords(session: Session): string {
+    const now = Date.now();
+    const activity = this.activity(session.id);
+    const watch = this.watches.get(session.id);
+    if (activity === "waiting_for_approval") {
+      const { request } = [...this.approvals.values()].find((entry) => entry.request.sessionId === session.id)!;
+      return `waiting for the user to ${wantedOfUser(request)}, for ${duration(now - request.createdAt)}`;
+    }
+    if (activity === "waiting_for_usage") {
+      const wait = this.usageWait(session.id)!;
+      return `out of usage; continues by itself at ${clock(wait.until)} on ${wait.account}`;
+    }
+    if (activity === "waiting_for_model_choice") return "out of usage; waiting for the user to pick another model";
+    if (activity === "failed") return `its last turn failed ${duration(now - this.failed.get(session.id)!)} ago: ${this.failureReason(session.id)}`;
+    if (activity === "working") {
+      if (watch?.offline) return "working; waiting for the network to come back";
+      const doing = watch && this.inTheMiddleOf(watch, now);
+      return doing ? `working; ${doing}` : "working";
+    }
+    if (this.terminals.has(session.id)) return "open in the terminal";
+    if (session.archivedAt) return "idle, archived";
+    const [wakeUp] = this.wakeUps(session.id);
+    return wakeUp ? `idle; wakes itself at ${clock(wakeUp.at)}` : "idle";
+  }
+
   /** The sessions a session may talk to: its parent and its direct sub-sessions. */
   family(sessionId: string): FamilyMember[] {
     const session = this.store.requireSession(sessionId);
@@ -1186,7 +1459,13 @@ export class Engine {
       title: member.title,
       relation,
       activity: this.activity(member.id),
+      state: this.stateInWords(member),
+      lastActivity: `${duration(Date.now() - (this.watches.get(member.id)?.activeAt ?? this.store.lastActivityAt(member.id)))} ago`,
+      vendor: member.vendor,
+      model: member.model ?? "default",
+      effort: member.effort ?? "default",
       account: this.label(member.accountId),
+      context: contextInWords(member),
       cwd: member.cwd,
       branch: member.branch,
       lastReply: this.lastReply(member.id),
@@ -1270,6 +1549,7 @@ export class Engine {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
+        this.noteActivity(sessionId);
         this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
@@ -1350,7 +1630,10 @@ export class Engine {
     this.runTurn(sessionId, asGiven("note", text), message.seq, "session").catch((error) => console.error(`[${sessionId}]`, error));
   }
 
-  /** `restarts` is how often this turn was already carried on after a restart cut it off. */
+  /**
+   * `restarts` is how often this turn was already carried on after a restart cut it off. `waited` is set for a turn
+   * that waited for usage when KerfL last stopped: it goes on waiting, then carries on from where it left off.
+   */
   private async runTurn(
     sessionId: string,
     prompt: string,
@@ -1358,9 +1641,11 @@ export class Engine {
     origin: TurnOrigin,
     attachments: Attachment[] = [],
     restarts = 0,
+    waited: WaitingTurn | null = null,
   ): Promise<void> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
+    this.watches.set(sessionId, { activeAt: Date.now(), quietMs: 0, told: false, steps: new Map(), backgroundTasks: 0, offline: false });
     this.store.openTurn(sessionId, origin, restarts);
     this.startedAt.set(sessionId, Date.now());
     this.live.set(sessionId, []);
@@ -1370,13 +1655,16 @@ export class Engine {
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
     this.changed();
     let end: AttemptEnd = "failed";
-    const replies: string[] = [];
+    let stoppedWaiting = false;
+    const replies: string[] = waited?.replies ?? [];
     try {
-      let cutOff = null as CutOff | null;
+      let cutOff: CutOff | null = waited;
+      let wait = waited;
       const maxAttempts = this.config.accounts.length + 1;
       let reconnects = 0;
-      for (let attempt = 0; ; attempt++) {
-        if (attempt - reconnects === maxAttempts) {
+      let attempts = 0;
+      for (let goOnWaiting = waited !== null; ; goOnWaiting = false) {
+        if (attempts === maxAttempts) {
           this.keepUnseen(sessionId, cutOff?.unread ?? []);
           const why = "each account this turn moved to ran out of usage or was logged out";
           this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
@@ -1385,36 +1673,69 @@ export class Engine {
         const resuming = cutOff?.producedOutput ?? false;
         const task = resuming ? CONTINUE_PROMPT : prompt;
         const attemptPrompt = cutOff?.lostTasks ? `${task}\n\n${lostTasksNote(cutOff.lostTasks)}` : task;
-        const result = await this.attempt(sessionId, attemptPrompt, resuming ? null : promptSeq, controller.signal, replies, resuming ? [] : attachments, cutOff);
+        const result: AttemptResult = goOnWaiting
+          ? { retry: { ...NOTHING_DONE, unread: cutOff?.unread ?? [] }, usedUp: true }
+          : await this.attempt(sessionId, attemptPrompt, resuming ? null : promptSeq, controller.signal, replies, resuming ? [] : attachments, cutOff);
         if ("end" in result) {
           end = result.end;
           break;
         }
+        attempts += 1;
+        cutOff = {
+          producedOutput: resuming || result.retry.producedOutput,
+          lostTasks: result.retry.lostTasks + (result.retry.producedOutput ? 0 : (cutOff?.lostTasks ?? 0)),
+          unread: result.retry.unread,
+        };
         if (result.offline !== undefined && !controller.signal.aborted) {
+          attempts -= 1;
+          const watch = this.watches.get(sessionId)!;
+          watch.offline = true;
           const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
+          watch.offline = false;
           if (gaveUp) {
             this.keepUnseen(sessionId, result.retry.unread);
             this.system(sessionId, gaveUp, true);
             break;
           }
         }
+        if (result.usedUp && !controller.signal.aborted) {
+          const { vendor } = this.store.requireSession(sessionId);
+          const sameWait: WaitingTurn | null = result.retry.producedOutput ? null : wait;
+          if (sameWait && !goOnWaiting) this.countUsageTry(sameWait);
+          wait = {
+            ...(sameWait ?? { since: Date.now(), tries: 0, until: 0, accountId: "", notBefore: 0 }),
+            ...{ prompt, promptSeq, attachments, replies },
+            ...cutOff,
+          };
+          const waitEnded = await this.waitForUsage(sessionId, wait, controller.signal);
+          if (waitEnded === "gave up") {
+            const session = this.store.requireSession(sessionId);
+            this.keepUnseen(sessionId, cutOff.unread);
+            this.askForModel(session, this.account(session.accountId));
+            end = "waiting_for_model_choice";
+            break;
+          }
+          stoppedWaiting = controller.signal.aborted;
+          attempts = 0;
+          if (waitEnded === "left") wait = null;
+          if (this.store.requireSession(sessionId).vendor !== vendor) {
+            this.keepUnseen(sessionId, cutOff.unread, vendor);
+            cutOff.unread = [];
+          }
+        }
         if (controller.signal.aborted) {
-          this.keepUnseen(sessionId, result.retry.unread);
+          this.keepUnseen(sessionId, cutOff.unread);
           this.system(sessionId, "Stopped.");
           end = "stopped";
           break;
         }
-        cutOff = {
-          producedOutput: resuming || result.retry.producedOutput,
-          lostTasks: result.retry.lostTasks + (result.retry.producedOutput ? 0 : (cutOff?.lostTasks ?? 0)),
-          unread: result.retry.unread,
-        };
       }
     } catch (error) {
       this.system(sessionId, `Turn failed: ${error instanceof Error ? error.message : String(error)}`, true);
     } finally {
       this.store.closeTurn(sessionId);
       this.running.delete(sessionId);
+      this.watches.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
       this.steering.delete(sessionId);
@@ -1431,9 +1752,14 @@ export class Engine {
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
       if (origin === "session" && session.parentId) this.report(session, end, replies);
+      else if (end === "failed") this.tellLead(session, `failed a turn the user started in it: ${this.failureReason(sessionId)}`);
+      else if (end === "waiting_for_model_choice") this.tellLead(session, "is out of usage and is waiting for the user to pick another model.");
       if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
-      this.sendQueued(sessionId, end);
-      this.drain(sessionId);
+      // Sending what waits would start a turn that waits for usage all over again, right after the user stopped this one.
+      if (!stoppedWaiting) {
+        this.sendQueued(sessionId, end);
+        this.drain(sessionId);
+      }
     }
   }
 
@@ -1441,7 +1767,7 @@ export class Engine {
     const outcome: Record<AttemptEnd, string> = {
       ok: "finished a turn",
       stopped: "was stopped by the user",
-      failed: "failed its turn",
+      failed: `failed its turn (${this.failureReason(session.id)})`,
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",
     };
     const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
@@ -1469,7 +1795,7 @@ export class Engine {
       return { end: "failed" };
     }
     const unread = cutOff?.unread ?? [];
-    if (this.isUnavailable(account.id)) return this.failOver(session, account, { ...NOTHING_DONE, unread });
+    if (this.isUnavailable(account.id)) return { retry: { ...NOTHING_DONE, unread }, usedUp: !(await this.failOver(session, account)) };
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
@@ -1479,6 +1805,9 @@ export class Engine {
     this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
+    const watch = this.watches.get(sessionId);
+    if (watch) Object.assign(watch, { steps: openTools, backgroundTasks: 0 });
+    this.noteActivity(sessionId);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
@@ -1494,6 +1823,7 @@ export class Engine {
       guidance: sessionGuidance(session),
       signal,
       attachments,
+      onActivity: () => this.noteActivity(sessionId),
       onSteerable: (send) => {
         if (!send) {
           this.steering.delete(sessionId);
@@ -1537,9 +1867,11 @@ export class Engine {
           openTools.delete(event.id);
           if (open) this.store.appendToolCall(sessionId, { ...open, result: event.summary, ok: event.ok });
         }
+        this.noteActivity(sessionId);
         this.noteLive(sessionId, event);
         this.emit(sessionId, { kind: "agent", event });
         if (event.type !== "background") return;
+        if (watch) watch.backgroundTasks = event.tasks;
         this.onlyWaiting.delete(sessionId);
         if (!event.idle || event.tasks === 0) return;
         this.onlyWaiting.add(sessionId);
@@ -1547,6 +1879,7 @@ export class Engine {
       },
     });
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
+    openTools.clear();
 
     let seenSeq = cursor.seenSeq;
     const lastWords = result.text.trim().length > 0;
@@ -1560,6 +1893,8 @@ export class Engine {
     } else if (handedOverSeq !== null) {
       seenSeq = handedOverSeq;
     }
+    // All it showed is in the conversation now. The turn may go on for hours, so a page opened by then would show it twice.
+    this.live.set(sessionId, []);
     const stillBorrowed = Boolean(cursor.forkOnResume) && result.nativeSessionId === cursor.nativeSessionId;
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
 
@@ -1590,7 +1925,100 @@ export class Engine {
     }
     const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
     if (outcome.status === "error") return { retry: leftOff, offline: outcome.detail };
-    return this.failOver(session, account, leftOff);
+    return { retry: leftOff, usedUp: !(await this.failOver(session, account)) };
+  }
+
+  /**
+   * Holds a turn until an account of the session's vendor has usage again, moves the session to that account and says
+   * so. `turn` is saved while it waits, so the wait goes on after a restart. "left" means the wait was ended from
+   * outside: the user stopped the turn, or moved the session elsewhere. "gave up" means there is nothing to wait for:
+   * no logged-in account will have usage within the wait budget.
+   */
+  private async waitForUsage(sessionId: string, turn: WaitingTurn, signal: AbortSignal): Promise<"ready" | "left" | "gave up"> {
+    const { marginMs, stepMs, budgetMs } = this.options.usageWait ?? USAGE_WAIT;
+    const left = new AbortController();
+    const over = AbortSignal.any([signal, left.signal]);
+    let moved: Promise<void> | null = null;
+    const leave = (whenMoved: Promise<void>) => {
+      moved = whenMoved;
+      this.usageWaits.delete(sessionId);
+      left.abort();
+    };
+    try {
+      while (!over.aborted) {
+        const session = this.store.requireSession(sessionId);
+        const next = this.soonestWithUsage(session);
+        if (!next) return "gave up";
+        const now = Date.now();
+        const until = next.limitedUntil === null ? now : Math.max(next.limitedUntil + marginMs, turn.notBefore);
+        if (until > turn.since + budgetMs) return "gave up";
+        if (until > now) {
+          this.showUsageWait(session, turn, { until, accountId: next.account.id, leave });
+          await pause(Math.min(until - now, stepMs), over);
+          continue;
+        }
+        if (!this.usageWaits.has(sessionId)) {
+          this.usageWaits.set(sessionId, { until, accountId: next.account.id, leave });
+          this.store.setUsageWait(sessionId, turn);
+        }
+        const hasUsage = await Promise.race([this.hasUsage(next.account), aborted(over)]);
+        if (over.aborted) break;
+        if (!hasUsage) {
+          this.countUsageTry(turn);
+          continue;
+        }
+        this.usageWaits.delete(sessionId);
+        const label = this.label(next.account.id);
+        const from = this.account(session.accountId);
+        await this.moveTo(session, from, next.account, from.id === next.account.id ? `${label} has usage again, so this session carries on.` : `${label} has usage again. Continuing on ${label}.`);
+        return "ready";
+      }
+      await moved;
+      return "left";
+    } finally {
+      this.usageWaits.delete(sessionId);
+      this.store.setUsageWait(sessionId, null);
+      this.changed();
+    }
+  }
+
+  /** Records and shows when a waiting turn tries again and on which account, with a note in the chat when that is news. */
+  private showUsageWait(session: Session, turn: WaitingTurn, wait: UsageWait): void {
+    const shown = this.usageWaits.get(session.id);
+    const isNews = wait.until !== turn.until || wait.accountId !== turn.accountId;
+    if (shown && !isNews) return;
+    const first = turn.until === 0;
+    turn.until = wait.until;
+    turn.accountId = wait.accountId;
+    this.usageWaits.set(session.id, wait);
+    this.store.setUsageWait(session.id, turn);
+    if (isNews) {
+      const why = first ? `${this.whyUnavailable(session.accountId)} No other ${session.vendor} account has usage left either.` : "Still out of usage.";
+      this.system(session.id, `${why} This session continues by itself at ${clock(wait.until)} on ${this.label(wait.accountId)}.`);
+    }
+    this.changed();
+  }
+
+  /** Notes on a waiting turn that a try found no usage, which puts off the next one. */
+  private countUsageTry(turn: WaitingTurn): void {
+    const { retryMs } = this.options.usageWait ?? USAGE_WAIT;
+    turn.notBefore = Date.now() + (retryMs[Math.min(turn.tries, retryMs.length - 1)] ?? 0);
+    turn.tries += 1;
+  }
+
+  /** The logged-in account of the session's vendor that is out of usage for the shortest time from now, the session's own first among equals. */
+  private soonestWithUsage(session: Session): { account: Account; limitedUntil: number | null } | null {
+    const candidates = this.config.accounts
+      .filter((account) => account.vendor === session.vendor && !this.state(account.id).loggedOut)
+      .map((account) => ({ account, limitedUntil: this.state(account.id).limitedUntil }))
+      .sort((a, b) => (a.limitedUntil ?? 0) - (b.limitedUntil ?? 0) || Number(b.account.id === session.accountId) - Number(a.account.id === session.accountId));
+    return candidates[0] ?? null;
+  }
+
+  /** Whether an account has usage now, by one usage check. A check that does not tell counts as yes: the turn finds out. */
+  private async hasUsage(account: Account): Promise<boolean> {
+    const outcome = await this.readUsage(account).catch(() => null);
+    return outcome?.status !== "limit" && outcome?.status !== "logged_out";
   }
 
   /**
@@ -1617,38 +2045,43 @@ export class Engine {
     return null;
   }
 
-  /** Leaves messages no agent read for the session's next turn to be told about, when no other attempt takes this one over. */
-  private keepUnseen(sessionId: string, unread: Message[]): void {
+  /** Leaves messages no agent read for the vendor's next turn in the session to be told about, when no other attempt takes this one over. */
+  private keepUnseen(sessionId: string, unread: Message[], vendor = this.store.requireSession(sessionId).vendor): void {
     const first = unread[0];
     if (!first) return;
-    const { vendor } = this.store.requireSession(sessionId);
     const cursor = this.store.getCursor(sessionId, vendor);
     this.store.setCursor(sessionId, vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, first.seq - 1) });
   }
 
-  /** Hands the session to the next usable account of the same vendor, or stops and asks the user to pick another model. */
-  private async failOver(session: Session, account: Account, cutOff: CutOff): Promise<AttemptResult> {
-    const state = this.state(account.id);
-    const reason = state.loggedOut
-      ? `${this.label(account.id)} is not logged in.`
-      : `${this.label(account.id)} is out of usage${state.limitedUntil ? ` until ${new Date(state.limitedUntil).toLocaleString()}` : ""}.`;
-
+  /** Hands the session to the next usable account of the same vendor; false when there is none. */
+  private async failOver(session: Session, account: Account): Promise<boolean> {
     const replacement = nextSameVendorAccount(this.config.accounts, session.vendor, account.id, (id) => this.isUnavailable(id));
-    if (replacement) {
-      await this.carryNativeSession(session.id, session.vendor, account, replacement);
-      const updated = this.store.updateSession(session.id, { accountId: replacement.id });
-      this.system(session.id, `${reason} Continuing on ${this.label(replacement.id)}.`);
-      this.emit(session.id, { kind: "state", running: true, session: updated });
-      this.changed();
-      return { retry: cutOff };
-    }
+    if (!replacement) return false;
+    await this.moveTo(session, account, replacement, `${this.whyUnavailable(account.id)} Continuing on ${this.label(replacement.id)}.`);
+    return true;
+  }
 
-    this.keepUnseen(session.id, cutOff.unread);
+  /** Puts a running session on another account of its vendor with its native conversation, and says so with `note`. */
+  private async moveTo(session: Session, from: Account, to: Account, note: string): Promise<void> {
+    if (from.id !== to.id) await this.carryNativeSession(session.id, session.vendor, from, to);
+    const updated = this.store.updateSession(session.id, { accountId: to.id });
+    this.system(session.id, note);
+    this.emit(session.id, { kind: "state", running: true, session: updated });
+    this.changed();
+  }
+
+  private whyUnavailable(accountId: string): string {
+    const state = this.state(accountId);
+    if (state.loggedOut) return `${this.label(accountId)} is not logged in.`;
+    return `${this.label(accountId)} is out of usage${state.limitedUntil ? ` until ${new Date(state.limitedUntil).toLocaleString()}` : ""}.`;
+  }
+
+  /** Tells the user that no account of the session's vendor can go on, and offers the other vendors. */
+  private askForModel(session: Session, account: Account): void {
     const options = this.accounts().filter((status) => status.vendor !== session.vendor && status.availability === "ok" && this.drivers[status.vendor]);
-    const detail = `${reason} No other ${session.vendor} account is available. Pick another model to continue.`;
+    const detail = `${this.whyUnavailable(account.id)} No other ${session.vendor} account is available. Pick another model to continue.`;
     this.system(session.id, detail);
     this.emit(session.id, { kind: "needs_switch", detail, options });
-    return { end: "waiting_for_model_choice" };
   }
 
   /** Keeps the vendor's native conversation when the new account can resume it; otherwise the new account starts from a full catch-up. */

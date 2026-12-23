@@ -184,7 +184,12 @@ const awake = new KeepAwake();
 
 setInterval(() => {
   for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
-  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns());
+  try {
+    engine.lookAfterSessions();
+  } catch (error) {
+    console.error("Could not look after the sessions:", error);
+  }
+  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns() || engine.hasWakeUps());
 }, TERMINAL_WATCH_MS);
 
 const ACCOUNT_QUESTION = "belongstoanotheraccount";
@@ -304,6 +309,7 @@ const server = Bun.serve({
         void engine.refreshIdentities(60_000);
         const replies = store.lastReplyTimes();
         const imported = store.importedUntilTimes();
+        const wakeUps = store.listWakeUps();
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
@@ -317,6 +323,8 @@ const server = Bun.serve({
               repliedAt: replies.get(session.id) ?? null,
               importedUntil: imported.get(session.id) ?? null,
               failedAt: engine.failedAt(session.id),
+              usageWait: engine.usageWait(session.id),
+              wakeUps: wakeUps.filter((wakeUp) => wakeUp.sessionId === session.id),
             };
           }),
           home: homedir(),
@@ -422,6 +430,14 @@ const server = Bun.serve({
       }),
     },
 
+    "/api/sessions/:id/wake-ups/:wakeUp": {
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        engine.cancelWakeUp(request.params.id, Number(request.params.wakeUp));
+        return json({ ok: true });
+      }),
+    },
+
     "/api/sessions/:id/switch": {
       POST: handle(async (request) => {
         const input = await body(request);
@@ -436,7 +452,7 @@ const server = Bun.serve({
         if (input.pickUp === true) {
           const movedIds = new Set([session.id, ...moved.map((member) => member.id)]);
           for (const id of new Set([session.id, ...waiting])) {
-            if (movedIds.has(id)) background(id, engine.pickUp(id));
+            if (movedIds.has(id) && !engine.isRunning(id)) background(id, engine.pickUp(id));
           }
         }
         return json(session);

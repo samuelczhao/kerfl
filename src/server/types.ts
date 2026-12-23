@@ -107,6 +107,11 @@ export interface TurnRequest {
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
+  /**
+   * Called whenever the agent's program prints anything that shows it at work, also what no event is made of, such as
+   * thinking. Not called for the "still running" lines it prints by the clock while a command runs.
+   */
+  onActivity?(): void;
 }
 
 export interface TurnResult {
