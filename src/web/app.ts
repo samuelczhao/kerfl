@@ -1,7 +1,8 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
-import type { FolderDiff, FolderStatus } from "../server/git.ts";
+import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
+import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import { FINISH_LINE_NOTE, type AgentEvent, type Attachment, type FinishLine, type Message, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -14,6 +15,10 @@ interface SessionRow extends Session {
   /** For a session brought over from the Claude app, when the last turn read there was said. */
   importedUntil: number | null;
   failedAt: number | null;
+  /** When it carries on by itself after running out of usage, in ms, and on which account. */
+  usageWait: { until: number; account: string } | null;
+  /** The notes the session asked to be sent later, the soonest first. */
+  wakeUps: { id: number; at: number; note: string }[];
 }
 
 interface AppState {
@@ -255,6 +260,17 @@ function usageText(status: AccountStatus): string {
   return status.vendor === "claude" ? "usage not checked yet" : "ready";
 }
 
+/** How a session that waits for usage says so, or null when it does not wait. */
+function usageWaitText(session: SessionRow | undefined): string | null {
+  const wait = session?.usageWait;
+  return wait ? `Out of usage. Continues at ${clock(wait.until)} on ${wait.account}.` : null;
+}
+
+/** The open session's row in the list, which has what the session itself does not. */
+function currentRow(): SessionRow | undefined {
+  return app.sessions.find((session) => session.id === current?.id);
+}
+
 /* Sidebar */
 
 function sessionItem(session: SessionRow, depth: number, children: SessionRow[]): HTMLElement {
@@ -288,6 +304,7 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
       working: "Working",
       idle: "",
       waiting_for_approval: "Needs your approval",
+      waiting_for_usage: usageWaitText(session) ?? "",
       waiting_for_model_choice: "Needs a model choice",
       failed: "Last turn failed",
     };
@@ -519,7 +536,8 @@ function renderControls(): void {
   terminalView.hidden = !terminalPane;
   $("main").classList.toggle("in-terminal", Boolean(terminalPane));
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
-  statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
+  const usageWait = running ? currentRow()?.usageWait : null;
+  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
   const placeholder = !current
     ? "Open or start a session"
@@ -537,13 +555,14 @@ function renderControls(): void {
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
-  accountSelect.disabled = !current || running || terminalOpen;
+  accountSelect.disabled = !current || (running && !usageWait) || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
   accessSelect.disabled = !current;
   renderSelects();
   renderWorking();
   renderUsageBanner();
+  renderQueue();
   renderAccountChip();
   renderPanel();
 }
@@ -882,10 +901,16 @@ function renderRetry(): void {
   });
 }
 
+/** Who a note that did not come from the user is from, by how the engine opens it. */
+function noteSource(text: string): string {
+  if (text.startsWith("[From KerfL:") || text.startsWith(FINISH_LINE_NOTE)) return "From KerfL";
+  return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
+}
+
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
-  else if (message.role === "note") node.append(el("div", "who", message.text.startsWith(FINISH_LINE_NOTE) ? "From KerfL" : "From another session"), renderRichText(message.text));
+  else if (message.role === "note") node.append(el("div", "who", noteSource(message.text)), renderRichText(message.text));
   else if (message.error) {
     node.classList.add("error");
     const retry = el("button", "retry link");
@@ -1260,7 +1285,7 @@ function note(text: string): void {
 }
 
 function renderWorking(): void {
-  if (!running) {
+  if (!running || currentRow()?.usageWait) {
     workingEl.remove();
     clearInterval(workingTimer);
     workingTimer = undefined;
@@ -1431,8 +1456,21 @@ function showSwitchBanner(detail: string, options: AccountStatus[]): void {
   banner.hidden = false;
 }
 
-/** Warns above the message box when the session's account is close to, or past, a usage limit. */
+/** Says above the message box when a session out of usage carries on, or warns that its account is close to, or past, a limit. */
 function renderUsageBanner(): void {
+  const waiting = running ? usageWaitText(currentRow()) : null;
+  if (waiting) {
+    const others = app.accounts.filter((other) => other.vendor !== current?.vendor && other.availability === "ok" && app.vendors.includes(other.vendor));
+    const choices = others.map((other) => {
+      const button = el("button", "link-button", `Continue now on ${other.label}`);
+      button.type = "button";
+      button.addEventListener("click", () => void switchAccount(other, true));
+      return button;
+    });
+    usageBanner.replaceChildren(icon("clock"), el("span", "usage-text", waiting), ...choices);
+    usageBanner.hidden = false;
+    return;
+  }
   const status = account(current?.accountId);
   const used = status?.usage?.utilization ?? null;
   const limited = status?.availability === "limited";
@@ -1560,7 +1598,7 @@ interface AttentionItem {
   /** The session to open: the main session, or the sub-session where the user has to act. */
   open: string;
   reason: string;
-  tone: "amber" | "red" | "blue";
+  tone: "amber" | "red" | "blue" | "waiting_for_usage";
   rank: number;
   at: number;
 }
@@ -1576,10 +1614,12 @@ function mainSessionOf(session: SessionRow): SessionRow {
 /**
  * What waits on the user, listed under main sessions: an approval, a model choice, a failed turn, or a reply they
  * have not read. A sub-session's reply goes to its main session, which answers in turn, so only what the user
- * must act on in a sub-session is listed, under its main session's name.
+ * must act on in a sub-session is listed, under its main session's name. A family that waits for usage carries on
+ * by itself, so it comes last, in one row.
  */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const waitingFamilies = new Map<SessionRow, SessionRow[]>();
   for (const session of app.sessions) {
     if (session.archivedAt) continue;
     const main = mainSessionOf(session);
@@ -1589,6 +1629,8 @@ function attentionItems(): AttentionItem[] {
     if (session.activity === "waiting_for_approval") {
       const tool = session.approval ? toolTitle(session.approval) : "a tool";
       add(sub ? `${sub} wants to run ${tool}.` : `Wants to run ${tool}`, "amber", 0, session.updatedAt);
+    } else if (session.usageWait) {
+      waitingFamilies.set(main, [...(waitingFamilies.get(main) ?? []), session]);
     } else if (session.activity === "waiting_for_model_choice") {
       add(sub ? `${sub} is out of usage. Pick another model there.` : "Out of usage. Pick another model to continue.", "amber", 1, session.updatedAt);
     } else if (session.failedAt && session.failedAt > lastSeen) {
@@ -1596,6 +1638,12 @@ function attentionItems(): AttentionItem[] {
     } else if (!sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
       add("New reply.", "blue", 3, session.repliedAt);
     }
+  }
+  for (const [main, waiting] of waitingFamilies) {
+    const next = waiting.includes(main) ? main : waiting.reduce((soonest, session) => (session.usageWait!.until < soonest.usageWait!.until ? session : soonest));
+    const text = usageWaitText(next)!;
+    const whose = next === main ? "" : waiting.length === 1 ? `Its sub-session “${next.title}”: ` : `${waiting.length} of its sub-sessions: `;
+    items.push({ session: main, open: next.id, reason: whose + text, tone: "waiting_for_usage", rank: 4, at: next.updatedAt });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
 }
@@ -1895,7 +1943,9 @@ function environmentLine(session: Session): HTMLElement {
   where.append(icon("folder"), el("span", "path", shortPath(session.cwd)));
   if (branch) where.append(icon("branch"), el("span", "path", branch));
   where.title = [session.cwd, branch].filter(Boolean).join(" · ");
-  line.append(where);
+  const work = el("span", "work");
+  line.append(where, work);
+  const base = folder?.base;
   if (folder && folder.filesChanged > 0) {
     const changes = el("button", "changes");
     changes.type = "button";
@@ -1906,11 +1956,27 @@ function environmentLine(session: Session): HTMLElement {
       el("span", "removed", `−${folder.linesRemoved}`),
     );
     changes.addEventListener("click", () => void showChanges());
-    line.append(changes);
+    work.append(changes);
   } else {
-    line.append(el("span", "clean", folder ? "No changes" : "Not a git repo"));
+    work.append(el("span", "clean", !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
+  }
+  if (base && base.commits > 0) {
+    const ahead = el("button", "changes", base.ahead > 0 ? `${commitCount(base.ahead)} ahead of ${base.name}` : `${commitCount(base.commits)}, merged into ${base.name}`);
+    ahead.type = "button";
+    ahead.title = `Show everything done on this branch ${sinceText(base)}`;
+    ahead.addEventListener("click", () => void showChanges("branch"));
+    work.append(ahead);
   }
   return line;
+}
+
+function commitCount(count: number): string {
+  return `${count} commit${count === 1 ? "" : "s"}`;
+}
+
+/** Where the branch's work starts, such as "since main at abc1234". */
+function sinceText(base: BranchBase): string {
+  return `since ${base.name} at ${base.commit.slice(0, 7)}`;
 }
 
 interface DiffLine {
@@ -2004,43 +2070,100 @@ function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
   return node;
 }
 
-async function showChanges(): Promise<void> {
+/** A diff's totals, then its files one by one. */
+function diffNodes(data: FolderDiff, cwd: string): HTMLElement[] {
+  const files = parseDiff(data.diff);
+  const nodes: HTMLElement[] = [];
+  const count = data.filesChanged + data.untracked.length;
+  if (count > 0) {
+    const summary = el("div", "diff-summary", `${count} ${count === 1 ? "file" : "files"} changed`);
+    const counts = el("span", "counts");
+    counts.append(el("span", "plus", `+${data.linesAdded}`), el("span", "minus", `−${data.linesRemoved}`));
+    summary.append(counts);
+    nodes.push(summary);
+  }
+  nodes.push(...files.map((file) => diffFileNode(file, cwd)));
+  for (const path of data.untracked) {
+    const row = el("div", "diff-file untracked-file");
+    const name = el("span", "diff-name");
+    const slash = path.lastIndexOf("/");
+    if (slash >= 0) name.append(el("span", "diff-dir", path.slice(0, slash + 1)));
+    name.append(el("b", undefined, path.slice(slash + 1)));
+    const open = el("button", "link diff-open", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => openFile(`${cwd.replace(/\/$/, "")}/${path}`));
+    row.append(icon("file"), name, el("span", "diff-status", "new, not tracked"), open);
+    nodes.push(row);
+  }
+  if (data.truncated) nodes.push(el("p", "panel-empty", `The diff is too long to show in full. It is cut off in file ${files.length} of ${data.filesChanged}.`));
+  return nodes;
+}
+
+/** The buttons that switch the diff tab between its views; a folder without a branch to review has only one view. */
+function changesBar(data: FolderChanges): HTMLElement[] {
+  const { base, filesChanged } = data.folder;
+  if (!base) return [];
+  const shown = data.view === "commit" ? "commits" : data.view;
+  const bar = el("div", "diff-views");
+  for (const [view, label, count] of [["uncommitted", "Uncommitted", filesChanged], ["branch", "Branch", 0], ["commits", "Commits", base.commits]] as const) {
+    const button = el("button", view === shown ? "active" : undefined, label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(view === shown));
+    if (count > 0) button.append(el("span", "count", String(count)));
+    button.addEventListener("click", () => void showChanges(view));
+    bar.append(button);
+  }
+  if (shown === "uncommitted") return [bar];
+  const merged = base.commits > 0 && base.ahead === 0 ? `, merged into ${base.name}` : "";
+  return [bar, el("p", "diff-since", `${capital(sinceText(base))}${merged}`)];
+}
+
+function changesNodes(data: FolderChanges, cwd: string): HTMLElement[] {
+  if (data.view === "commits") {
+    if (data.commits.length === 0) return [el("p", "panel-empty", "No commits on this branch yet.")];
+    const rows = data.commits.map((commit) => {
+      const row = el("button", "panel-row commit-row");
+      row.type = "button";
+      row.title = commit.subject;
+      row.append(el("span", "hash", commit.hash.slice(0, 7)), el("span", "grow", commit.subject), el("span", "time", ago(commit.committedAt)));
+      row.addEventListener("click", () => void showChanges(commit.hash));
+      return row;
+    });
+    const total = data.folder.base?.commits ?? 0;
+    return total > rows.length ? [...rows, el("p", "panel-empty", `The newest ${rows.length} of ${total} commits.`)] : rows;
+  }
+  const nodes = diffNodes(data.diff, cwd);
+  if (data.view === "commit") {
+    const { commit } = data;
+    const head = el("div", "commit-head");
+    head.append(el("h3", undefined, commit.subject), el("p", "about", `${commit.hash.slice(0, 7)} · ${when(commit.committedAt)}`));
+    if (commit.body) head.append(el("p", "body", commit.body));
+    return [head, ...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "This commit changes no files.")])];
+  }
+  if (nodes.length > 0) return nodes;
+  return [el("p", "panel-empty", data.view === "branch" ? "Nothing changed on this branch." : "No uncommitted changes.")];
+}
+
+/**
+ * Shows the folder's changes in the diff tab: `view` is "uncommitted", "branch", "commits" or a commit's hash. Without
+ * it KerfL picks the uncommitted changes, or the branch when nothing is uncommitted.
+ */
+async function showChanges(view?: string): Promise<void> {
   if (!current) return;
   const sessionId = current.id;
-  const body = el("div", "panel-doc", "Loading…");
+  const body = tabsFor(sessionId).find((tab) => tab.id === "changes")?.body ?? el("div", "panel-doc", "Loading…");
+  const asked = crypto.randomUUID();
+  body.dataset.asked = asked;
   openPanelTab({ id: "changes", title: "Changes", body });
   try {
-    const data = await api<FolderDiff>(`/api/sessions/${sessionId}/diff`);
+    const data = await api<FolderChanges>(`/api/sessions/${sessionId}/diff${view ? `?view=${view}` : ""}`);
+    if (body.dataset.asked !== asked) return;
+    if (current?.id === sessionId) folder = data.folder;
     const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
-    const files = parseDiff(data.diff);
-    const nodes: HTMLElement[] = [];
-    if (files.length > 0 || data.untracked.length > 0) {
-      const added = files.reduce((sum, file) => sum + file.added, 0);
-      const removed = files.reduce((sum, file) => sum + file.removed, 0);
-      const count = files.length + data.untracked.length;
-      const summary = el("div", "diff-summary", `${count} ${count === 1 ? "file" : "files"} changed`);
-      const counts = el("span", "counts");
-      counts.append(el("span", "plus", `+${added}`), el("span", "minus", `−${removed}`));
-      summary.append(counts);
-      nodes.push(summary);
-    }
-    nodes.push(...files.map((file) => diffFileNode(file, cwd)));
-    for (const path of data.untracked) {
-      const row = el("div", "diff-file untracked-file");
-      const name = el("span", "diff-name");
-      const slash = path.lastIndexOf("/");
-      if (slash >= 0) name.append(el("span", "diff-dir", path.slice(0, slash + 1)));
-      name.append(el("b", undefined, path.slice(slash + 1)));
-      const open = el("button", "link diff-open", "Open");
-      open.type = "button";
-      open.addEventListener("click", () => openFile(`${cwd.replace(/\/$/, "")}/${path}`));
-      row.append(icon("file"), name, el("span", "diff-status", "new, not tracked"), open);
-      nodes.push(row);
-    }
-    if (data.truncated) nodes.push(el("p", "panel-empty", "The diff is too long to show in full."));
-    body.replaceChildren(...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "No uncommitted changes.")]));
+    body.replaceChildren(...changesBar(data), ...changesNodes(data, cwd));
+    if (body.isConnected) panel.scrollTop = 0;
   } catch (error) {
-    body.textContent = errorText(error);
+    if (body.dataset.asked === asked) body.textContent = errorText(error);
   }
 }
 
@@ -2260,9 +2383,22 @@ function onUiEvent(event: UiEvent): void {
   }
 }
 
+/** A row above the message box for a note the session asked to be sent later. */
+function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HTMLElement {
+  const row = el("div", "queued");
+  const cancel = iconButton("close", "Cancel this wake-up", "icon-button small");
+  cancel.addEventListener("click", () => void api(`/api/sessions/${sessionId}/wake-ups/${wakeUp.id}`, "DELETE").catch((error) => note(errorText(error))));
+  row.title = wakeUp.note;
+  row.append(el("span", "queued-label", `Wakes itself at ${clock(wakeUp.at)}`), el("span", "queued-text", wakeUp.note), cancel);
+  return row;
+}
+
 function renderQueue(): void {
-  queueEl.hidden = queued.length === 0;
+  const open = currentRow();
+  const wakeUps = open?.wakeUps ?? [];
+  queueEl.hidden = queued.length + wakeUps.length === 0;
   queueEl.replaceChildren(
+    ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
     ...queued.map((text, index) => {
       const row = el("div", "queued");
       row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
@@ -2272,7 +2408,7 @@ function renderQueue(): void {
       now.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "POST", {}).catch((error) => note(errorText(error)));
       });
-      row.append(now);
+      if (!open?.usageWait) row.append(now);
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));
@@ -2306,6 +2442,7 @@ function newsFor(before: SessionRow, after: SessionRow): string | null {
     if (after.approval?.startsWith("ExitPlanMode")) return "Has a plan for you to approve.";
     return `Wants to run ${after.approval ? toolTitle(after.approval) : "a tool"}.`;
   }
+  if (after.activity === "waiting_for_usage") return usageWaitText(after);
   if (after.activity === "waiting_for_model_choice") return "Out of usage. Pick another model to continue.";
   if (after.activity === "failed") return "Its turn failed.";
   if (before.activity === "working" && after.activity === "idle") return "Finished.";
@@ -2694,7 +2831,7 @@ function runCommand(text: string): boolean {
 }
 
 function stopTurn(): void {
-  if (current && running) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
+  if (current && (running || currentRow()?.wakeUps.length)) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
 }
 
 /* The / menu */

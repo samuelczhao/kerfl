@@ -199,6 +199,9 @@ function permissionArgs(access: Access, toolServerUrl: string | null, memoryFold
  */
 const WAKE_GRACE_MS = 60_000;
 
+/** Marks the line Claude Code prints every 30 seconds while a command runs, whether or not the command does anything. */
+const HEARTBEAT = '"type":"tool_progress"';
+
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
@@ -851,7 +854,10 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       env: childEnv(request.account, extra),
       stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
-      onLine: (line) => stream.push(line),
+      onLine: (line) => {
+        if (!line.includes(HEARTBEAT)) request.onActivity?.();
+        stream.push(line);
+      },
       finished: () => stream.done,
       cutOff: () => stream.refused !== null,
       keepStdinOpen: (opened) => {

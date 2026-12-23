@@ -115,6 +115,11 @@ export interface TurnRequest {
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
   /** Called for each shell command the agent runs itself, those of its subagents left out. */
   onCommand?(run: CommandRun): void;
+  /**
+   * Called whenever the agent's program prints anything that shows it at work, also what no event is made of, such as
+   * thinking. Not called for the "still running" lines it prints by the clock while a command runs.
+   */
+  onActivity?(): void;
 }
 
 export interface TurnResult {

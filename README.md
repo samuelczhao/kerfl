@@ -6,6 +6,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 - **Same vendor, another account** (one Claude login → the next): automatic when an account runs out of usage or is
   logged out. The same native conversation is resumed under the next account. Background tasks the agent had
   running stop with the old account; the agent is told, and gets the messages and reports that were waiting for it.
+  With every account of the vendor out of usage, the session waits and carries on by itself at the soonest reset
+  (see Usage).
 - **Another vendor** (Claude → Codex): only when you pick it. The new agent is given everything said since it
   last took part, and the working folder is snapshotted to `refs/kerfl/…` first when it is a git repo.
 
@@ -54,9 +56,17 @@ not ship a copy. Without the Claude app the page uses the system font.
 ## Side panel
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
-  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
-- The top line shows the session's folder and branch, and how many files have uncommitted changes. Click the
-  changes to read the diff in a tab of the panel.
+  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it. A session
+  that waits for a usage reset comes last, with a ring instead of a dot: it carries on without you.
+- The top line shows the session's folder and branch, how many files have uncommitted changes, and how far the branch
+  is ahead, such as "3 commits ahead of main". Click either to read the diff in the panel's Changes tab.
+- **Changes** has up to three views. **Uncommitted** is what is not committed yet. **Branch** is everything done on the
+  branch, uncommitted changes included. **Commits** lists the branch's commits; click one to see its diff. The tab opens
+  on Branch when everything is committed. The default branch has only the first view.
+- The Branch view names where it starts, such as "Since main at abc1234". For a worktree KerfL made, that is where the
+  branch left the branch it was cut from; for any other branch, where it left the default branch (origin's, or `main`
+  or `master`). What the branch took in from there later is left out, and its work still shows once it is merged there,
+  for as long as git's reflog remembers the merge (90 days, unless you changed that).
 - **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
   step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
@@ -69,8 +79,17 @@ not ship a copy. Without the Claude app the page uses the system font.
 reading: how much of the plan limit is used, when it resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
 first re-reads which email each account folder is logged into, so a new `/login` shows up, then takes a fresh
 reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
-KerfL never does it on its own. Claude Code reports the limit that is closest to running out
+KerfL does it on its own only for a session that waits for a reset, and then on one account. Claude Code reports the limit that is closest to running out
 (weekly in practice), not every limit. Codex has no reading yet.
+
+**When every account is out.** A session whose vendor has no account with usage left waits and carries on by itself a
+minute after the soonest reset, on that account, the way it does when it moves to another account. It shows "Out of
+usage. Continues at 04:10 on …". At that time KerfL takes one usage reading on the account, shared by every session
+that waits for it, and spends the turn only if there is usage. If there is none, the session waits for the new reset
+time, or tries again after 5, 15, 30 and then every 60 minutes. It asks you to pick another model instead when no
+logged-in account has usage within a day from the start of the wait. Stop ends the wait. Picking another account, or
+**Continue now on …** for another vendor, ends it too and the turn carries on there. The wait survives a restart of the
+engine. A session in the terminal does not wait; it asks you as before.
 
 If a folder's saved login was issued for a different account than the email it shows, its card says which
 account turns there really run on and gives the `claude auth login` command that fixes it. Until then, that
@@ -102,9 +121,10 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
 ## Sub-sessions
 
 An agent can start sub-sessions, each a full session of its own, through four tools KerfL offers it:
-`start_session`, `list_sessions`, `send_message` and `read_session`. A sub-session starts on its parent's
-account, can be given its own git worktree and branch (under `~/.kerfl/worktrees`), and its reply is
-sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
+`start_session`, `list_sessions`, `send_message` and `read_session`. `list_sessions` says what each one is doing, or
+why it failed, how long ago it last showed activity, its model, effort and account, and how full its context is.
+A sub-session starts on its parent's account, can be given its own git worktree and branch (under
+`~/.kerfl/worktrees`), and its reply is sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
 background tasks gets it at once. The sidebar shows the family as a tree.
 
 `start_session` can also choose what the sub-session runs on: `model` and `effort`, from the same names the pickers
@@ -123,9 +143,26 @@ the line and its state above the message box.
   call. It has to run exactly as written and after the last edit. In "read only" and "plan" it is refused.
 - The condition is judged by a small Claude model with no tools, from the session's transcript. This works for Codex
   sub-sessions too, as long as one Claude account can answer.
-- A sub-session that needs something from its lead or from you says it is blocked, which ends its turn at once. A new
-  message to it carries on towards the line.
+- A sub-session that needs something from its lead or from you says it is blocked, which ends its turn at once. So does
+  one that has set itself a wake-up. Either uses up a round, and the next message or the wake-up carries on.
+- Once KerfL has stopped, only a new message from the lead gives the sub-session its rounds again.
 - The line and its count of rounds are saved with the session, so they outlast a restart and a move between accounts.
+
+KerfL also sends a session a note, marked as from KerfL, when one of its sub-sessions
+
+- failed a turn that is not reported to it, such as one you started there or one a restart cut off;
+- has waited 10 minutes for you to approve something or answer a question;
+- has shown nothing for 30 minutes while it works, or for an hour while a command or background task runs.
+
+Each is told once. Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
+except the "still running" line Claude Code prints every 30 seconds during a command. Time the Mac sleeps does not count
+as quiet. The times are `APPROVAL_NOTICE_MS`, `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
+
+**Wake-ups.** With `wake_me`, any session can have KerfL send it a note up to a day later, for example to check a CI run.
+It arrives as a message marked as the session's own wake-up and starts a turn if the session is idle. Claude Code's own
+wake-ups need a process that keeps running, which KerfL does not have between turns. A session can have five set at
+once. They show above the message box, where you can cancel each one; `/stop` clears them all, and so does Stop during
+a turn. They survive a restart of the engine.
 
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
@@ -189,8 +226,8 @@ two parts:
   the engine running; **Quit KerfL and Stop Engine** (⌥⌘Q) stops it too. **Restart Engine** picks up a new
   build; it ends open terminals, and what was said in them is copied into the chat first.
 
-While a turn is running or a terminal is open, the engine holds `caffeinate -i`, so the Mac does not fall
-asleep on its own. Closing a laptop's lid still sleeps it.
+While a turn is running or waits for usage, a wake-up is set, or a terminal is open, the engine holds `caffeinate -i`,
+so the Mac does not fall asleep on its own. Closing a laptop's lid still sleeps it.
 
 In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's
 clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone. It
@@ -261,7 +298,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.
-- Diffs and a file pane (the side panel shows only the count of changed files and lines).
+- Comments on the lines of a diff.
 - Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
 - Removing a sub-session's worktree when it is archived; only deleting the session does that.
-- Account state (out of usage, logged out) is kept in memory and is found again after a restart.
+- Waiting for a usage reset in the terminal; only chat turns wait.

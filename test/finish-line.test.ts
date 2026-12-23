@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
 import { claudeDriver, parseVerdict } from "../src/server/drivers/claude.ts";
-import { Engine } from "../src/server/engine.ts";
+import { Engine, type EngineOptions } from "../src/server/engine.ts";
 import { afterRound, judgedTranscript, MAX_ROUNDS, nextRoundText, parseFinishLine, saysBlocked } from "../src/server/finish-line.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
@@ -32,7 +32,7 @@ const unmet = (missing: string): FinishVerdict => ({ met: false, missing });
 const MET: FinishVerdict = { met: true, missing: "" };
 
 /** An engine whose sub-sessions answer with `round` and whose judge gives `verdicts` in turn; the lead only takes notes. */
-function setup(round: Round, verdicts: (FinishVerdict | null)[] = [], store = new Store(":memory:")) {
+function setup(round: Round, verdicts: (FinishVerdict | null)[] = [], store = new Store(":memory:"), options: EngineOptions = {}) {
   const rounds: TurnRequest[] = [];
   const leadHeard: string[] = [];
   const judged: (FinishEvidence & { account: string })[] = [];
@@ -52,7 +52,7 @@ function setup(round: Round, verdicts: (FinishVerdict | null)[] = [], store = ne
       return verdicts.shift() ?? null;
     },
   };
-  const engine = new Engine(store, config, { claude, codex: { vendor: "codex", runTurn } });
+  const engine = new Engine(store, config, { claude, codex: { vendor: "codex", runTurn } }, options);
   const lead = store.listSessions().find((session) => !session.parentId) ?? store.createSession({ title: "Lead", cwd: dir, vendor: "claude", accountId: "claude-a", model: null, access: "auto" });
   return { store, engine, lead, rounds, leadHeard, judged };
 }
@@ -310,6 +310,54 @@ test("a finish line and its count survive a restart in the middle of a round", a
   await settle(second);
   expect(second.rounds[0]!.prompt).toContain("cut off before it finished");
   expect(second.leadHeard[0]).toContain("Finish line: met after 2 rounds.");
+});
+
+test("a round that waits for usage goes on with that round's own prompt after a restart, and what the command did before still counts", async () => {
+  const path = join(dir, "usage.sqlite");
+  const options: EngineOptions = { usageWait: { marginMs: 5, stepMs: 1000, retryMs: [20], budgetMs: 60 * 60 * 1000 } };
+  const outOfUsage = (text: string): TurnResult => ({ outcome: { status: "limit", resetsAt: (Date.now() + 300) / 1000, detail: "limit" }, nativeSessionId: "native", text });
+  const first = setup(
+    (request, round) => {
+      if (round === 1) return reply("Half done.");
+      if (round === 2) ran(request, "1", "bun test", true);
+      return outOfUsage(round === 2 ? "Tests pass." : "");
+    },
+    [],
+    new Store(path),
+    options,
+  );
+  const child = await start(first, { check_command: "bun test" });
+  for (let tries = 0; first.engine.activity(child) !== "waiting_for_usage" && tries < 2000; tries++) await Bun.sleep(1);
+  expect(first.store.listOpenTurns()[0]!.usageWait!.prompt).toContain("after round 1 of 5: not met");
+
+  const second = setup(() => reply("Wrote it up."), [], new Store(path), options);
+  second.engine.recoverAfterRestart();
+  await settle(second);
+  expect(second.rounds).toHaveLength(1);
+  expect(second.leadHeard.at(-1)).toContain("Finish line: met after 2 rounds.");
+});
+
+test("a sub-session that set itself a wake-up is left alone until then, and one KerfL gave up on gets no new rounds from it", async () => {
+  const ctx = setup((_, round) => {
+    if (round < 3) ctx.engine.wakeMe(ctx.store.listChildren(ctx.lead.id)[0]!.id, 5, "look at CI");
+    return reply("CI is still running.");
+  }, [unmet("CI has not passed."), unmet("CI has not passed.")]);
+  const child = await start(ctx, { done_when: "CI is green", max_rounds: 2 });
+  await settle(ctx);
+  expect(ctx.rounds).toHaveLength(1);
+  expect(ctx.leadHeard[0]).toContain("Finish line: not met yet, after 1 of 2 rounds. The sub-session has set itself a wake-up. CI has not passed.");
+
+  ctx.engine.lookAfterSessions(Date.now() + 6 * 60_000);
+  await settle(ctx);
+  expect(ctx.rounds).toHaveLength(2);
+  expect(ctx.leadHeard[1]).toContain("Finish line: NOT met. KerfL stopped after 2 rounds.");
+
+  ctx.engine.lookAfterSessions(Date.now() + 6 * 60_000);
+  await settle(ctx);
+  expect(ctx.rounds).toHaveLength(3);
+  expect(ctx.judged).toHaveLength(2);
+  expect(ctx.leadHeard[2]).not.toContain("Finish line");
+  expect(ctx.store.requireSession(child).finishLine).toMatchObject({ state: "gave_up", rounds: 2 });
 });
 
 test("a finish line that could never be shown or read is refused before anything starts", async () => {
