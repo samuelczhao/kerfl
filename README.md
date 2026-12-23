@@ -55,8 +55,15 @@ not ship a copy. Without the Claude app the page uses the system font.
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
   waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
-- The top line shows the session's folder and branch, and how many files have uncommitted changes. Click the
-  changes to read the diff in a tab of the panel.
+- The top line shows the session's folder and branch, how many files have uncommitted changes, and how far the branch
+  is ahead, such as "3 commits ahead of main". Click either to read the diff in the panel's Changes tab.
+- **Changes** has up to three views. **Uncommitted** is what is not committed yet. **Branch** is everything done on the
+  branch, uncommitted changes included. **Commits** lists the branch's commits; click one to see its diff. The tab opens
+  on Branch when everything is committed. The default branch has only the first view.
+- The Branch view names where it starts, such as "Since main at abc1234". For a worktree KerfL made, that is where the
+  branch left the branch it was cut from; for any other branch, where it left the default branch (origin's, or `main`
+  or `master`). What the branch took in from there later is left out, and its work still shows once it is merged there,
+  for as long as git's reflog remembers the merge (90 days, unless you changed that).
 - **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
   step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
@@ -240,7 +247,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 - Gemini CLI and OpenCode drivers.
 - Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.
-- Diffs and a file pane (the side panel shows only the count of changed files and lines).
+- Comments on the lines of a diff.
 - Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
 - Removing a sub-session's worktree when it is archived; only deleting the session does that.
 - Account state (out of usage, logged out) is kept in memory and is found again after a restart.

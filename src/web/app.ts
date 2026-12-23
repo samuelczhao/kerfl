@@ -1,6 +1,6 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
-import type { FolderDiff, FolderStatus } from "../server/git.ts";
+import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -1878,7 +1878,9 @@ function environmentLine(session: Session): HTMLElement {
   where.append(icon("folder"), el("span", "path", shortPath(session.cwd)));
   if (branch) where.append(icon("branch"), el("span", "path", branch));
   where.title = [session.cwd, branch].filter(Boolean).join(" · ");
-  line.append(where);
+  const work = el("span", "work");
+  line.append(where, work);
+  const base = folder?.base;
   if (folder && folder.filesChanged > 0) {
     const changes = el("button", "changes");
     changes.type = "button";
@@ -1889,11 +1891,27 @@ function environmentLine(session: Session): HTMLElement {
       el("span", "removed", `−${folder.linesRemoved}`),
     );
     changes.addEventListener("click", () => void showChanges());
-    line.append(changes);
+    work.append(changes);
   } else {
-    line.append(el("span", "clean", folder ? "No changes" : "Not a git repo"));
+    work.append(el("span", "clean", !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
+  }
+  if (base && base.commits > 0) {
+    const ahead = el("button", "changes", base.ahead > 0 ? `${commitCount(base.ahead)} ahead of ${base.name}` : `${commitCount(base.commits)}, merged into ${base.name}`);
+    ahead.type = "button";
+    ahead.title = `Show everything done on this branch ${sinceText(base)}`;
+    ahead.addEventListener("click", () => void showChanges("branch"));
+    work.append(ahead);
   }
   return line;
+}
+
+function commitCount(count: number): string {
+  return `${count} commit${count === 1 ? "" : "s"}`;
+}
+
+/** Where the branch's work starts, such as "since main at abc1234". */
+function sinceText(base: BranchBase): string {
+  return `since ${base.name} at ${base.commit.slice(0, 7)}`;
 }
 
 interface DiffLine {
@@ -1987,43 +2005,100 @@ function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
   return node;
 }
 
-async function showChanges(): Promise<void> {
+/** A diff's totals, then its files one by one. */
+function diffNodes(data: FolderDiff, cwd: string): HTMLElement[] {
+  const files = parseDiff(data.diff);
+  const nodes: HTMLElement[] = [];
+  const count = data.filesChanged + data.untracked.length;
+  if (count > 0) {
+    const summary = el("div", "diff-summary", `${count} ${count === 1 ? "file" : "files"} changed`);
+    const counts = el("span", "counts");
+    counts.append(el("span", "plus", `+${data.linesAdded}`), el("span", "minus", `−${data.linesRemoved}`));
+    summary.append(counts);
+    nodes.push(summary);
+  }
+  nodes.push(...files.map((file) => diffFileNode(file, cwd)));
+  for (const path of data.untracked) {
+    const row = el("div", "diff-file untracked-file");
+    const name = el("span", "diff-name");
+    const slash = path.lastIndexOf("/");
+    if (slash >= 0) name.append(el("span", "diff-dir", path.slice(0, slash + 1)));
+    name.append(el("b", undefined, path.slice(slash + 1)));
+    const open = el("button", "link diff-open", "Open");
+    open.type = "button";
+    open.addEventListener("click", () => openFile(`${cwd.replace(/\/$/, "")}/${path}`));
+    row.append(icon("file"), name, el("span", "diff-status", "new, not tracked"), open);
+    nodes.push(row);
+  }
+  if (data.truncated) nodes.push(el("p", "panel-empty", `The diff is too long to show in full. It is cut off in file ${files.length} of ${data.filesChanged}.`));
+  return nodes;
+}
+
+/** The buttons that switch the diff tab between its views; a folder without a branch to review has only one view. */
+function changesBar(data: FolderChanges): HTMLElement[] {
+  const { base, filesChanged } = data.folder;
+  if (!base) return [];
+  const shown = data.view === "commit" ? "commits" : data.view;
+  const bar = el("div", "diff-views");
+  for (const [view, label, count] of [["uncommitted", "Uncommitted", filesChanged], ["branch", "Branch", 0], ["commits", "Commits", base.commits]] as const) {
+    const button = el("button", view === shown ? "active" : undefined, label);
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(view === shown));
+    if (count > 0) button.append(el("span", "count", String(count)));
+    button.addEventListener("click", () => void showChanges(view));
+    bar.append(button);
+  }
+  if (shown === "uncommitted") return [bar];
+  const merged = base.commits > 0 && base.ahead === 0 ? `, merged into ${base.name}` : "";
+  return [bar, el("p", "diff-since", `${capital(sinceText(base))}${merged}`)];
+}
+
+function changesNodes(data: FolderChanges, cwd: string): HTMLElement[] {
+  if (data.view === "commits") {
+    if (data.commits.length === 0) return [el("p", "panel-empty", "No commits on this branch yet.")];
+    const rows = data.commits.map((commit) => {
+      const row = el("button", "panel-row commit-row");
+      row.type = "button";
+      row.title = commit.subject;
+      row.append(el("span", "hash", commit.hash.slice(0, 7)), el("span", "grow", commit.subject), el("span", "time", ago(commit.committedAt)));
+      row.addEventListener("click", () => void showChanges(commit.hash));
+      return row;
+    });
+    const total = data.folder.base?.commits ?? 0;
+    return total > rows.length ? [...rows, el("p", "panel-empty", `The newest ${rows.length} of ${total} commits.`)] : rows;
+  }
+  const nodes = diffNodes(data.diff, cwd);
+  if (data.view === "commit") {
+    const { commit } = data;
+    const head = el("div", "commit-head");
+    head.append(el("h3", undefined, commit.subject), el("p", "about", `${commit.hash.slice(0, 7)} · ${when(commit.committedAt)}`));
+    if (commit.body) head.append(el("p", "body", commit.body));
+    return [head, ...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "This commit changes no files.")])];
+  }
+  if (nodes.length > 0) return nodes;
+  return [el("p", "panel-empty", data.view === "branch" ? "Nothing changed on this branch." : "No uncommitted changes.")];
+}
+
+/**
+ * Shows the folder's changes in the diff tab: `view` is "uncommitted", "branch", "commits" or a commit's hash. Without
+ * it KerfL picks the uncommitted changes, or the branch when nothing is uncommitted.
+ */
+async function showChanges(view?: string): Promise<void> {
   if (!current) return;
   const sessionId = current.id;
-  const body = el("div", "panel-doc", "Loading…");
+  const body = tabsFor(sessionId).find((tab) => tab.id === "changes")?.body ?? el("div", "panel-doc", "Loading…");
+  const asked = crypto.randomUUID();
+  body.dataset.asked = asked;
   openPanelTab({ id: "changes", title: "Changes", body });
   try {
-    const data = await api<FolderDiff>(`/api/sessions/${sessionId}/diff`);
+    const data = await api<FolderChanges>(`/api/sessions/${sessionId}/diff${view ? `?view=${view}` : ""}`);
+    if (body.dataset.asked !== asked) return;
+    if (current?.id === sessionId) folder = data.folder;
     const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
-    const files = parseDiff(data.diff);
-    const nodes: HTMLElement[] = [];
-    if (files.length > 0 || data.untracked.length > 0) {
-      const added = files.reduce((sum, file) => sum + file.added, 0);
-      const removed = files.reduce((sum, file) => sum + file.removed, 0);
-      const count = files.length + data.untracked.length;
-      const summary = el("div", "diff-summary", `${count} ${count === 1 ? "file" : "files"} changed`);
-      const counts = el("span", "counts");
-      counts.append(el("span", "plus", `+${added}`), el("span", "minus", `−${removed}`));
-      summary.append(counts);
-      nodes.push(summary);
-    }
-    nodes.push(...files.map((file) => diffFileNode(file, cwd)));
-    for (const path of data.untracked) {
-      const row = el("div", "diff-file untracked-file");
-      const name = el("span", "diff-name");
-      const slash = path.lastIndexOf("/");
-      if (slash >= 0) name.append(el("span", "diff-dir", path.slice(0, slash + 1)));
-      name.append(el("b", undefined, path.slice(slash + 1)));
-      const open = el("button", "link diff-open", "Open");
-      open.type = "button";
-      open.addEventListener("click", () => openFile(`${cwd.replace(/\/$/, "")}/${path}`));
-      row.append(icon("file"), name, el("span", "diff-status", "new, not tracked"), open);
-      nodes.push(row);
-    }
-    if (data.truncated) nodes.push(el("p", "panel-empty", "The diff is too long to show in full."));
-    body.replaceChildren(...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "No uncommitted changes.")]));
+    body.replaceChildren(...changesBar(data), ...changesNodes(data, cwd));
+    if (body.isConnected) panel.scrollTop = 0;
   } catch (error) {
-    body.textContent = errorText(error);
+    if (body.dataset.asked === asked) body.textContent = errorText(error);
   }
 }
 
