@@ -1,5 +1,7 @@
 # KerfL
 
+<img src="assets/kerfl-logo.png" alt="The KerfL logo: three green leaves on a dark green tile" width="128">
+
 A personal coding harness: one local web app in front of several coding agents, each running in its own
 vendor's CLI. One conversation can move between accounts and between vendors without copying anything by hand.
 
