@@ -48,7 +48,7 @@ async function ask(cwd: string, ...args: string[]): Promise<string> {
 async function read(cwd: string) {
   const [status, uncommitted, branch] = await Promise.all([folderStatus(cwd), folderChanges(cwd, "uncommitted"), folderChanges(cwd, "branch")]);
   const shown = (changes: typeof branch) => (changes && "diff" in changes ? { diff: changes.diff.diff, untracked: changes.diff.untracked } : null);
-  return { status, uncommitted: shown(uncommitted), branch: shown(branch) };
+  return { status, withViews: [uncommitted?.folder, branch?.folder], uncommitted: shown(uncommitted), branch: shown(branch) };
 }
 
 /** Reads every view of the folder, checks each against what git says at this moment, and reads it all once more. */
@@ -66,7 +66,7 @@ async function expectRight(cwd: string, after: string): Promise<void> {
   const untracked = others.split("\n").filter(Boolean);
   const sum = (column: number) => rows.reduce((total, row) => total + (Number(row[column]) || 0), 0);
   const status = { branch: branch === "HEAD" ? null : branch, filesChanged: rows.length + untracked.length, linesAdded: sum(0), linesRemoved: sum(1) };
-  expect({ after, ...seen }).toMatchObject({ after, status, uncommitted: { diff: uncommitted, untracked }, branch: { diff: sinceBase, untracked } });
+  expect({ after, ...seen }).toMatchObject({ after, status, withViews: [status, status], uncommitted: { diff: uncommitted, untracked }, branch: { diff: sinceBase, untracked } });
   expect({ after, ...(await read(cwd)) }).toEqual({ after, ...seen });
 }
 
@@ -173,7 +173,9 @@ test("what is ignored, and how files are compared, is seen when it changes", asy
     },
     "those attributes edited": () => write(tree, "src/deep/.gitattributes", "e.txt binary\n"),
     "the repository's own attributes": () => write(repo, ".git/info/attributes", "a.txt binary\n"),
-    "a setting": () => (rmSync(join(repo, ".git/info/attributes")), void git(tree, "config", "diff.context", "1")),
+    "a rename": () => void git(tree, "mv", "b.txt", "moved.txt"),
+    "renames counted as two files": () => void git(tree, "config", "diff.renames", "false"),
+    "another setting": () => (rmSync(join(repo, ".git/info/attributes")), void git(tree, "config", "diff.context", "1")),
     "a setting in another file": () => (writeFileSync(settings, ""), void git(tree, "config", "include.path", settings)),
     "a setting changed in that other file": () => writeFileSync(settings, "[diff]\n\tnoprefix = true\n"),
   });

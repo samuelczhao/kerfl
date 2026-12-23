@@ -121,6 +121,8 @@ interface Checkout {
   branch: string | null;
   /** The repository's own folder, which worktrees share. */
   gitFolder: string;
+  /** Whether git's settings say how renames are counted, so that a diff which always looks for them can count otherwise. */
+  countsRenamesItsWay: boolean;
   /** Two readings with the same mark have the same tracked changes against any commit. Null when git cannot tell that cheaply. */
   mark: string | null;
 }
@@ -166,7 +168,7 @@ async function readCheckout(cwd: string): Promise<Checkout | null> {
   const stamps = [index, ...files.map((file) => join(top, file)), ...attributes].map(fileStamp);
   const facts = [head, edited.out, settings.out, ...stamps].join("\n");
   const mark = top && edited.ok && !hasSubmodule ? new Bun.CryptoHasher("sha256").update(facts).digest("hex") : null;
-  return { cwd, head, branch: branch === "HEAD" ? null : branch, gitFolder, mark };
+  return { cwd, head, branch: branch === "HEAD" ? null : branch, gitFolder, countsRenamesItsWay: /(^|\0)diff\.renames\b/.test(settings.out), mark };
 }
 
 const FOLDERS_REMEMBERED = 30;
@@ -187,29 +189,43 @@ async function unlessKnown<T>({ cwd, mark }: Checkout, question: string, ask: ()
   return answer;
 }
 
-/** One reading of a folder for the page. Each part is a promise of its own, so nothing waits for a part it does not need. */
-function readFolder(cwd: string) {
+interface LineCounts {
+  files: number;
+  added: number;
+  removed: number;
+}
+
+/** Adds up what `git diff --numstat` prints: a line for each file, with its added and removed lines first. */
+function addUp(numstat: string): LineCounts {
+  const rows = numstat.split("\n").filter(Boolean).map((line) => line.split("\t"));
+  const sum = (column: number) => rows.reduce((total, row) => total + (Number(row[column]) || 0), 0);
+  return { files: rows.length, added: sum(0), removed: sum(1) };
+}
+
+/**
+ * One reading of a folder for the page. Each part is a promise of its own, so nothing waits for a part it does not need.
+ * With `withDiff` the uncommitted changes are read too, by the same git command that counts them.
+ */
+function readFolder(cwd: string, withDiff = false) {
   const checkout = readCheckout(cwd);
   const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard"]).then(({ out }) => (out ? out.split("\n") : []));
   const base = checkout.then((at) => (at?.branch ? branchBase(at, at.branch) : null));
-  const rows = checkout.then((at) =>
+  const uncommitted = checkout.then((at) => (at && withDiff ? trackedDiff(at, at.head) : null));
+  const counts = checkout.then((at) =>
     at &&
-    unlessKnown(at, "numstat", async () => {
+    unlessKnown(at, "counts", async () => {
+      const diff = at.countsRenamesItsWay ? null : await uncommitted;
+      if (diff) return diff.counts;
       const numstat = await git(cwd, ["diff", "--numstat", at.head, "--"]);
-      return numstat.ok ? numstat.out.split("\n").filter(Boolean).map((line) => line.split("\t")) : null;
+      return numstat.ok ? addUp(numstat.out) : null;
     }),
   );
-  const status = Promise.all([checkout, untracked, base, rows]).then(([at, files, from, changed]): FolderStatus | null => {
+  const status = Promise.all([checkout, untracked, base, counts]).then(([at, files, from, changed]): FolderStatus | null => {
     if (!at) return null;
-    return {
-      branch: at.branch,
-      filesChanged: (changed?.length ?? 0) + files.length,
-      linesAdded: (changed ?? []).reduce((sum, row) => sum + (Number(row[0]) || 0), 0),
-      linesRemoved: (changed ?? []).reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
-      base: from,
-    };
+    const { files: edited, added, removed } = changed ?? { files: 0, added: 0, removed: 0 };
+    return { branch: at.branch, filesChanged: edited + files.length, linesAdded: added, linesRemoved: removed, base: from };
   });
-  return { checkout, untracked, base, status };
+  return { checkout, untracked, base, uncommitted, status };
 }
 
 /** The branch, its base and the uncommitted changes of a working folder, or null when it is not a git repository. */
@@ -418,10 +434,11 @@ function readDiff(out: string): TrackedDiff {
 }
 
 /** The changes to a folder's tracked files since a commit, uncommitted ones included, or null when git does not have that commit. */
-function trackedDiff(at: Checkout, since: string): Promise<TrackedDiff | null> {
+function trackedDiff(at: Checkout, since: string): Promise<{ diff: TrackedDiff; counts: LineCounts } | null> {
   return unlessKnown(at, `diff ${since}`, async () => {
-    const diff = await git(at.cwd, ["diff", ...DIFF_OPTIONS, since, "--"]);
-    return diff.ok ? readDiff(diff.out) : null;
+    const { ok, out } = await git(at.cwd, ["diff", "--numstat", ...DIFF_OPTIONS, since, "--"]);
+    const numstat = /^(?:(?:\d+|-)\t.*\n)*/.exec(out)![0];
+    return ok ? { diff: readDiff(out.slice(numstat.length)), counts: addUp(numstat) } : null;
   });
 }
 
@@ -458,8 +475,9 @@ export type FolderChanges = { folder: FolderStatus } & (
  * the branch when it has commits and nothing is uncommitted. Null when there is no such commit or no git repository.
  */
 export async function folderChanges(cwd: string, asked: string | null = null): Promise<FolderChanges | null> {
-  const { checkout, untracked, base, status } = readFolder(cwd);
-  if (asked && /^[0-9a-f]{7,64}$/.test(asked)) {
+  const isCommit = asked !== null && /^[0-9a-f]{7,64}$/.test(asked);
+  const { checkout, untracked, base, uncommitted, status } = readFolder(cwd, !isCommit && asked !== "branch" && asked !== "commits");
+  if (isCommit) {
     const [folder, [commit], shown] = await Promise.all([
       status,
       readCommits(cwd, ["-n", "1", asked]),
@@ -471,19 +489,17 @@ export async function folderChanges(cwd: string, asked: string | null = null): P
     const [folder, commits] = await Promise.all([status, base.then((from) => from && readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${from.commit}..HEAD`]))]);
     if (folder && commits) return { folder, view: "commits", commits };
   }
-  const read = async (view: "uncommitted" | "branch") => {
-    const [at, from] = await Promise.all([checkout, view === "branch" ? base : null]);
-    const since = view === "branch" ? from?.commit : at?.head;
-    return at && since ? trackedDiff(at, since) : null;
+  const since = async (commit: string | undefined) => {
+    const at = await checkout;
+    return at && trackedDiff(at, commit ?? at.head);
   };
+  const sinceBase = () => base.then((from) => (from ? since(from.commit) : null));
   // The view asked for is read along with the status, which only then tells whether the folder has that view.
-  const expected = asked === "branch" ? "branch" : "uncommitted";
-  const [folder, files, first] = await Promise.all([status, untracked, read(expected)]);
+  const [folder, files, early] = await Promise.all([status, untracked, asked === "branch" ? sinceBase() : uncommitted]);
   if (!folder) return null;
   const branch = folder.base !== null && (asked === "branch" || (asked !== "uncommitted" && folder.filesChanged === 0 && folder.base.commits > 0));
-  const view = branch ? "branch" : "uncommitted";
-  const diff = view === expected ? first : await read(view);
-  return diff && { folder, view, diff: { ...diff, untracked: files } };
+  const read = branch === (asked === "branch") && early ? early : await (branch ? sinceBase() : since(undefined));
+  return read && { folder, view: branch ? "branch" : "uncommitted", diff: { ...read.diff, untracked: files } };
 }
 
 const MENTION_LIMIT = 20_000;
