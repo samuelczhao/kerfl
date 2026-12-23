@@ -67,6 +67,15 @@ export function turnSettings(toolServerUrl: string | null, memoryFolder: string 
   return JSON.stringify({ ...settings, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
 }
 
+/**
+ * Offers the agent KerfL's own tools and lets it use them without asking. Claude Code hides a server's tools behind a
+ * tool search unless `alwaysLoad` is set, and an agent that has to search for `start_session` may never find it.
+ */
+function toolServerArgs(url: string): string[] {
+  const servers = { mcpServers: { kerfl: { type: "http", url, alwaysLoad: true } } };
+  return ["--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl"];
+}
+
 /** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
 function modeArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null): string[] {
   const mode = access === "full" ? "bypassPermissions" : cliMode(access);
@@ -503,9 +512,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   }
   if (request.model) cmd.push("--model", request.model);
   if (request.effort) cmd.push("--effort", request.effort);
-  if (request.toolServerUrl) {
-    cmd.push("--mcp-config", JSON.stringify({ mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } }), "--allowedTools", "mcp__kerfl");
-  }
+  if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
   cmd.push("--chrome");
   if (request.catchUp) cmd.push("--", request.catchUp);
@@ -784,10 +791,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     // unless it is told the move is meant. Moving a conversation to the next account is what KerfL does.
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId, "--allow-account-switch");
     if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
-    if (request.toolServerUrl) {
-      const servers = { mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } };
-      cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl");
-    }
+    if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
     if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
     const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;
