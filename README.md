@@ -47,6 +47,10 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where
   the language allows. In a browser it uses the browser's speech recognition; Chrome sends the audio to
   Google for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
+- **Head start**: Claude Code connects its tool servers each time it starts and waits for them before it answers, which
+  can take 10 seconds. So KerfL starts it when you begin to type, and your message goes to that process. It is stopped
+  when you have not typed for two minutes, and is not used when the turn needs another model, effort, access level or
+  account by then.
 - **Commands**: type `/` to see every command, as in Claude Code: KerfL's own, then the Claude Code commands and
   skills this account has in this folder, each with its description. Type to narrow the list, ↑ ↓ to move, Tab to
   fill one in, Enter to fill it in and send it when it needs nothing more, Esc to close. KerfL asks Claude Code
@@ -314,6 +318,7 @@ never reaches another.
 | Turn loop and the switching rules | `src/server/engine.ts` |
 | Catch-up text for an agent that missed part of the conversation | `src/server/handoff.ts` |
 | Claude Code driver (`claude -p`, stream-json) | `src/server/drivers/claude.ts` |
+| Starting `claude` while a message is being typed | `src/server/early.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |

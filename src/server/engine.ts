@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import { checkChoice, startingModel } from "./defaults.ts";
 import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
 import type { WorkFolder } from "./git.ts";
+import { stopEarly } from "./early.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { realPath } from "./real-paths.ts";
@@ -36,6 +37,7 @@ import type {
   TodoItem,
   ToolCall,
   TurnOutcome,
+  TurnSetup,
   UsageReading,
   Vendor,
 } from "./types.ts";
@@ -1130,6 +1132,7 @@ export class Engine {
     if (session.reviewOf) throw new Error("A reviewer cannot be opened in the terminal, where KerfL could not keep it from changing the work.");
     const driver = this.drivers[session.vendor];
     if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
+    stopEarly();
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
     const ask = options.continueLastRequest ? TERMINAL_CONTINUE : TERMINAL_PICK_UP;
@@ -2236,6 +2239,33 @@ export class Engine {
     this.deliver(session.parentId!, `[${reviewStatus(review, pending)} ${about}${findings ? `]\n${findings}\n\n[` : " "}Its report:]\n${body}`);
   }
 
+  /** What the session's next turn runs with. */
+  private turnSetup(session: Session): TurnSetup {
+    const cursor = this.store.getCursor(session.id, session.vendor);
+    return {
+      cwd: session.cwd,
+      account: this.account(session.accountId),
+      nativeSessionId: cursor.nativeSessionId,
+      forkNative: Boolean(cursor.forkOnResume),
+      planOnly: false,
+      model: session.model,
+      effort: session.effort,
+      access: session.access,
+      toolServerUrl: this.options.toolServerUrl?.(session.id) ?? null,
+      guidance: sessionGuidance(session),
+    };
+  }
+
+  /**
+   * Called while the user types a message: gives the turn it will start a head start. An agent's own tool servers can
+   * take 10 seconds to connect, and it waits for them before it answers.
+   */
+  prepareTurn(sessionId: string): void {
+    const session = this.store.requireSession(sessionId);
+    if (this.isRunning(sessionId) || this.terminals.has(sessionId) || session.reviewOf || this.isUnavailable(session.accountId)) return;
+    this.drivers[session.vendor]?.prepareTurn?.(this.turnSetup(session));
+  }
+
   /**
    * Runs one attempt on the session's current account, or moves to another same-vendor account and asks for a retry.
    * `cutOff` says where the attempt before it left off, when this one takes over from it.
@@ -2274,19 +2304,11 @@ export class Engine {
     this.noteActivity(sessionId);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
+      ...this.turnSetup(session),
       prompt: withCatchUp(prompt, unseen),
-      cwd: session.cwd,
-      account,
-      nativeSessionId: cursor.nativeSessionId,
-      forkNative: Boolean(cursor.forkOnResume),
-      planOnly: false,
-      model: session.model,
-      effort: session.effort,
-      access: reviewed && !driver.reviewsWithCommands ? "read" : session.access,
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
-      toolServerUrl: reviewed ? null : (this.options.toolServerUrl?.(sessionId) ?? null),
-      guidance: reviewed ? null : sessionGuidance(session),
-      ...(reviewed ? { reviewedFolders: reviewed } : {}),
+      ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
+      ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
       signal,
       attachments,
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
