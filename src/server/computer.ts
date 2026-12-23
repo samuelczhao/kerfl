@@ -362,6 +362,13 @@ export class Computer {
     if (this.holder?.sessionId === sessionId) this.holder = null;
   }
 
+  /** Drops everything held for a session that was deleted. */
+  forget(sessionId: string): void {
+    this.releaseInput(sessionId);
+    this.grants.delete(sessionId);
+    for (const key of [...this.shots.keys()]) if (key.startsWith(`${sessionId}:`)) this.shots.delete(key);
+  }
+
   private async run(sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
     if (name === "computer_apps") return this.listApps(sessionId);
     if (name === "computer_request_access") return this.requestAccess(sessionId, args, signal);

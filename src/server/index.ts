@@ -9,8 +9,8 @@ import { startingModel } from "./defaults.ts";
 import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
-import { APPROVAL_DECISIONS, Engine, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mentionableFiles } from "./git.ts";
+import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
+import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mentionableFiles, removeWorktree } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
@@ -34,6 +34,7 @@ const computer = new Computer(
   (sessionId) => store.requireSession(sessionId).access,
 );
 const shells = new Terminals();
+const worktreeRoot = join(kerflHome(), "worktrees");
 const SHELL_SIZE: TerminalSize = { cols: 120, rows: 32 };
 
 /** Starts the user's login shell for a session, in the session's folder. */
@@ -57,11 +58,13 @@ const engine = new Engine(store, config, drivers, {
       shells.write(sessionId, `${command}\r`);
       engine.showShell(sessionId);
     },
+    close: (sessionId) => shells.close(sessionId),
   },
   checkpoint: checkpointWorkingFolder,
   toolServerUrl: (sessionId, options) => `http://127.0.0.1:${port}/mcp/${sessionId}${options?.refuseCalls ? "?side=1" : ""}`,
   createWorktree: addWorktree,
-  worktreeRoot: join(kerflHome(), "worktrees"),
+  removeWorktree,
+  worktreeRoot,
   identify: readIdentity,
 });
 void engine.refreshIdentities();
@@ -258,7 +261,7 @@ function handle(handler: (request: Bun.BunRequest<any>) => Promise<Response> | R
       guardHost(request);
       return await handler(request);
     } catch (error) {
-      if (error instanceof HttpError) return json({ error: error.message }, error.status);
+      if (error instanceof HttpError || error instanceof SessionBusyError) return json({ error: error.message }, error.status);
       return json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   };
@@ -317,6 +320,7 @@ const server = Bun.serve({
             };
           }),
           home: homedir(),
+          worktreeRoot,
         });
       }),
     },
@@ -384,6 +388,11 @@ const server = Bun.serve({
         if (patch.access) engine.accessChanged(updated.id);
         engine.notifyChanged();
         return json(updated);
+      }),
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        if (!store.getSession(request.params.id)) throw new HttpError(404, "No such session.");
+        return json(await engine.deleteSession(request.params.id));
       }),
     },
 
@@ -461,11 +470,8 @@ const server = Bun.serve({
     "/api/sessions/:id/archive": {
       POST: handle(async (request) => {
         const input = await body(request);
-        const family = [store.requireSession(request.params.id), ...store.listDescendants(request.params.id)];
         const archive = input.archived !== false;
-        if (archive && family.some((member) => engine.isRunning(member.id) || engine.hasTerminal(member.id))) {
-          throw new HttpError(409, "Stop it first: this session or one of its sub-sessions is working or has a terminal open.");
-        }
+        const family = archive ? engine.idleFamily(request.params.id) : [store.requireSession(request.params.id), ...store.listDescendants(request.params.id)];
         store.setArchived(
           family.map((member) => member.id),
           archive ? Date.now() : null,

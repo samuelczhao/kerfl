@@ -102,7 +102,7 @@ export function survivingFolder(cwd: string): string {
  * Opens each Claude app session in KerfL with its whole conversation. The KerfL copy resumes from the app's
  * conversation as a fork, so the app's own copy is never written to. Running it again rebuilds the transcript
  * from the app's conversation, bringing over turns said there since, for copies that have not yet run a turn
- * of their own in KerfL; KerfL's own notes in them are kept.
+ * of their own in KerfL; KerfL's own notes in them are kept. A session the user deleted in KerfL is not opened again.
  */
 export async function importClaudeAppSessions(
   store: Store,
@@ -114,6 +114,7 @@ export async function importClaudeAppSessions(
   const kerflIds = new Map<string, string>();
   for (const app of sessions) {
     const found = await findConversation(accounts, app.nativeSessionId);
+    if (store.importWasDeleted(app.appId)) continue;
     if (!found) {
       result.skipped.push({ title: app.title, reason: "its conversation file is not in any Claude account folder" });
       continue;
@@ -216,6 +217,7 @@ async function catchUp(
   if (unchanged && cursor.nativeSessionId === app.nativeSessionId && !stepsMissing) return false;
 
   await placeConversation(found.path, account, existing.session.cwd, app.nativeSessionId);
+  if (!store.getSession(existing.session.id)) return false;
   const notes = current.filter((message) => message.role === "system");
   const rebuilt = [
     ...turns.map((turn) => ({ role: turn.role, vendor: turn.role === "assistant" ? ("claude" as const) : null, accountId: turn.role === "assistant" ? found.account.id : null, text: turn.text, createdAt: turn.at ?? 0 })),
