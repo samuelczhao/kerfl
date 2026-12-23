@@ -28,6 +28,9 @@ export const REVIEW_BRIEF =
   "The reviewer sees only those two and the work itself, so report what is true of the work now, and call something checked only when you checked it. " +
   "If you cannot go on without something from the parent or the user, start a line of your reply with BLOCKED: and say what you need; the review then waits.]";
 
+/** Put among a sub-session's replies where it began to answer the findings, since what it said before may no longer hold. */
+export const ANSWERS_REVIEW = "[What follows is its answer to the review, after what is above. Where the two differ, this holds:]";
+
 const VERDICT_FORM = [
   "```json",
   '{"verdict": "fail", "findings": [{"severity": "important", "file": "src/a.ts", "line": 12, "problem": "What is wrong, when it shows, and what it leads to."}]}',

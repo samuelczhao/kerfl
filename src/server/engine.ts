@@ -10,11 +10,11 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { realPath } from "./real-paths.ts";
 import { keepEnd, reportBody } from "./reports.ts";
-import { ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
+import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
-import { matters, REVIEW_ROUNDS } from "./types.ts";
+import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
 import type {
   Access,
   Account,
@@ -1808,6 +1808,7 @@ export class Engine {
             const review = await this.reviewRound(sessionId, replies, controller.signal, atReview);
             reviewNews ||= review !== "unchanged";
             next = review === "unchanged" ? null : review;
+            if (next && next !== "stopped") replies.push(ANSWERS_REVIEW);
           }
           atReview = false;
           if (next === "stopped") end = "stopped";
@@ -2016,8 +2017,13 @@ export class Engine {
     return now;
   }
 
+  /** What the session said after message `seq`, with a line where it began to answer a review's findings. */
   private repliesAfter(sessionId: string, seq: number): string[] {
-    return this.store.listMessages(sessionId).flatMap((message) => (message.role === "assistant" && message.seq > seq ? [message.text] : []));
+    return this.store.listMessages(sessionId).flatMap(({ role, text, seq: at }) => {
+      if (at <= seq) return [];
+      if (role === "note" && text.startsWith(REVIEW_NOTE)) return [ANSWERS_REVIEW];
+      return role === "assistant" ? [text] : [];
+    });
   }
 
   /** Why the session's work is not done although its turn ended well, or null when it is. */
@@ -2089,6 +2095,7 @@ export class Engine {
     let asked = resumed && kept ? this.store.listMessages(kept.id).findLast((message) => message.role === "note") : undefined;
     let findings = asked ? readVerdict(this.repliesAfter(reviewer.id, asked.seq).join("\n\n")) : null;
     if (!asked) {
+      const knowsTask = Boolean(kept && this.store.getCursor(kept.id, kept.vendor).nativeSessionId);
       const [brief, ...later] = this.store.listMessages(session.id).filter((message) => message.role === "user" || message.role === "note");
       const request = reviewRequest({
         brief: brief?.text ?? "",
@@ -2096,7 +2103,7 @@ export class Engine {
           const from = role === "user" ? 0 : text.indexOf(FROM_PARENT);
           return from < 0 ? [] : [text.slice(from)];
         }),
-        report: reportBody(replies, REPORT_CHARS),
+        report: reportBody(knowsTask ? replies.slice(replies.lastIndexOf(ANSWERS_REVIEW) + 1) : replies, REPORT_CHARS) || "(no reply text)",
         place: {
           cwd: session.cwd,
           branch: session.branch,
@@ -2105,7 +2112,7 @@ export class Engine {
           limit: duration(REVIEW_LIMIT_MS),
         },
         found: review.rounds > 0 ? review.findings : null,
-        knowsTask: Boolean(kept && this.store.getCursor(kept.id, kept.vendor).nativeSessionId),
+        knowsTask,
       });
       asked = this.tellReviewer(reviewer.id, request);
     }

@@ -8,7 +8,7 @@ import { codexDriver } from "../src/server/drivers/codex.ts";
 import { Engine, REVIEW_LIMIT_MS, type EngineOptions } from "../src/server/engine.ts";
 import { workFolder } from "../src/server/git.ts";
 import { handleMcp } from "../src/server/mcp.ts";
-import { parseReview, readVerdict, reviewStatus } from "../src/server/review.ts";
+import { ANSWERS_REVIEW, parseReview, readVerdict, reviewStatus } from "../src/server/review.ts";
 import { MAX_CHILDREN } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, FinishVerdict, Review, Session, TurnRequest, TurnResult } from "../src/server/types.ts";
@@ -151,11 +151,11 @@ test("findings go back to the builder, and the same reviewer looks again at what
   expect(ctx.reviewed).toHaveLength(2);
   expect(ctx.reviewed[1]!.prompt).toStartWith("[Second look at the same work]");
   expect(ctx.reviewed[1]!.prompt).toContain("mean([]) is NaN.");
-  expect(ctx.reviewed[1]!.prompt).toContain("Empty lists give 0 now.");
+  expect(ctx.reviewed[1]!.prompt).toContain("<report>\nEmpty lists give 0 now.\n</report>");
   expect(ctx.reviewed[1]!.nativeSessionId).toBe("native");
   expect(ctx.leadHeard).toHaveLength(1);
   expect(ctx.leadHeard[0]).toStartWith("[Reviewed: passed after 2 rounds.");
-  expect(ctx.leadHeard[0]).toContain("Empty lists give 0 now.");
+  expect(ctx.leadHeard[0]).toEndWith(`Its report:]\nDone, handles everything.\n\n${ANSWERS_REVIEW}\n\nEmpty lists give 0 now.`);
   expect(reviewersOf(ctx.store, child)).toHaveLength(1);
 });
 
@@ -294,7 +294,7 @@ test("a restart in the middle of a review has the same reviewer go on, and a ver
   expect(reviewersOf(again.store, child).map((session) => session.id)).toEqual([reviewer!.id]);
   expect(again.leadHeard).toHaveLength(1);
   expect(again.leadHeard[0]).toStartWith("[Reviewed: passed after 2 rounds.");
-  expect(again.leadHeard[0]).toEndWith("Its report:]\nWrote mean().\n\nFixed.");
+  expect(again.leadHeard[0]).toEndWith(`Its report:]\nWrote mean().\n\n${ANSWERS_REVIEW}\n\nFixed.`);
 });
 
 test("a verdict the reviewer gave just before the restart is read, and nothing is asked twice", async () => {
@@ -340,6 +340,7 @@ test("a restart while the builder answers findings keeps the round", async () =>
   await settle(again);
   expect([again.built.length, again.reviewed.length]).toEqual([1, 1]);
   expect(again.reviewed[0]!.prompt).toStartWith("[Second look at the same work]");
+  expect(again.leadHeard[0]).toEndWith(`Its report:]\nWrote mean().\n\n${ANSWERS_REVIEW}\n\nFixed.`);
   expect(again.leadHeard[0]).toStartWith("[Reviewed: 1 finding still open after 2 rounds.");
 });
 
