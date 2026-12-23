@@ -10,7 +10,7 @@ import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
-import { addWorktree, checkpointWorkingFolder, folderDiff, folderStatus, mentionableFiles, removeWorktree } from "./git.ts";
+import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
@@ -492,9 +492,9 @@ const server = Bun.serve({
       GET: handle(async (request) => {
         const session = store.getSession(request.params.id);
         if (!session) throw new HttpError(404, "No such session.");
-        const diff = await folderDiff(session.cwd);
-        if (!diff) throw new HttpError(404, "This folder is not a git repository with a commit.");
-        return json(diff);
+        const changes = await folderChanges(session.cwd, new URL(request.url).searchParams.get("view"));
+        if (!changes) throw new HttpError(404, "This folder is not a git repository with that commit.");
+        return json(changes);
       }),
     },
 
