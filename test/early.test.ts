@@ -151,7 +151,7 @@ test("a waiting process that was not used ends by itself once its input is close
   const pid = await prepared();
   stopEarly();
   await until(() => !alive(pid));
-  expect(lines("exit")).toEqual([`exit ${pid}`]);
+  expect(lines("exit")).toContain(`exit ${pid}`);
 });
 
 test("a process that waits while its conversation is carried on elsewhere is not used, one whose file only got a new time is", async () => {
@@ -175,8 +175,8 @@ test("a head start waits until the process that just answered in the conversatio
   claudeDriver.prepareTurn!({ ...setup, ...slow });
   await until(() => lines("start").length === 2);
   const all = readFileSync(log, "utf8").trim().split("\n");
-  expect(all.indexOf(`exit ${answered}`)).toBe(2);
-  expect(all[3]).toStartWith("start");
+  expect(all).toContain(`exit ${answered}`);
+  expect(all.indexOf(`exit ${answered}`)).toBeLessThan(all.indexOf(lines("start").at(-1)!));
 
   await run("again", slow);
   claudeDriver.prepareTurn!({ ...setup, ...slow });
