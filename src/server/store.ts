@@ -84,6 +84,8 @@ export class Store {
     if (!messageColumns.includes("attachments")) this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
     if (!messageColumns.includes("error")) this.db.exec("ALTER TABLE messages ADD COLUMN error INTEGER");
     if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
+    const turnColumns = (this.db.query("PRAGMA table_info(open_turns)").all() as { name: string }[]).map((column) => column.name);
+    if (!turnColumns.includes("usage_wait")) this.db.exec("ALTER TABLE open_turns ADD COLUMN usage_wait TEXT");
   }
 
   createSession(input: {
@@ -451,6 +453,11 @@ export class Store {
     this.db.query("UPDATE open_turns SET waiting_on_user = ? WHERE session_id = ?").run(Number(waiting), sessionId);
   }
 
+  /** Records that the session's turn waits for an account to have usage again, and where it left off; null once it goes on. */
+  setUsageWait(sessionId: string, turn: WaitingTurn | null): void {
+    this.db.query("UPDATE open_turns SET usage_wait = ? WHERE session_id = ?").run(turn ? JSON.stringify(turn) : null, sessionId);
+  }
+
   /** Records that a turn cut off by a restart was not carried on, so the session waits on the user. */
   markTurnInterrupted(sessionId: string, at: number): void {
     this.db.query("UPDATE open_turns SET interrupted_at = ? WHERE session_id = ?").run(at, sessionId);
@@ -470,6 +477,7 @@ export class Store {
       waitingOnUser: Boolean(row.waiting_on_user),
       restarts: row.restarts,
       interruptedAt: row.interrupted_at ?? null,
+      usageWait: row.usage_wait ? (JSON.parse(row.usage_wait) as WaitingTurn) : null,
     }));
   }
 
@@ -506,6 +514,29 @@ export interface OpenTurn {
   waitingOnUser: boolean;
   restarts: number;
   interruptedAt: number | null;
+  usageWait: WaitingTurn | null;
+}
+
+/**
+ * A turn that waits for an account to have usage again: the wait so far, and where the turn left off, which is all
+ * it takes to carry it on, also after a restart. Times are in ms.
+ */
+export interface WaitingTurn {
+  /** When the turn first found every account out of usage, and how many tries since then found it still so. */
+  since: number;
+  tries: number;
+  /** The next try, and the account it is on, as last told to the user; `until` is 0 before that. */
+  until: number;
+  accountId: string;
+  /** After a try that found no usage, the soonest an account with a known limit is tried again. */
+  notBefore: number;
+  prompt: string;
+  promptSeq: number | null;
+  attachments: Attachment[];
+  replies: string[];
+  producedOutput: boolean;
+  lostTasks: number;
+  unread: Message[];
 }
 
 /** A list per session that saves each change as it is made, so what it holds is back after a restart. */

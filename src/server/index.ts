@@ -317,6 +317,7 @@ const server = Bun.serve({
               repliedAt: replies.get(session.id) ?? null,
               importedUntil: imported.get(session.id) ?? null,
               failedAt: engine.failedAt(session.id),
+              usageWait: engine.usageWait(session.id),
             };
           }),
           home: homedir(),
@@ -436,7 +437,7 @@ const server = Bun.serve({
         if (input.pickUp === true) {
           const movedIds = new Set([session.id, ...moved.map((member) => member.id)]);
           for (const id of new Set([session.id, ...waiting])) {
-            if (movedIds.has(id)) background(id, engine.pickUp(id));
+            if (movedIds.has(id) && !engine.isRunning(id)) background(id, engine.pickUp(id));
           }
         }
         return json(session);

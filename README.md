@@ -6,6 +6,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 - **Same vendor, another account** (one Claude login → the next): automatic when an account runs out of usage or is
   logged out. The same native conversation is resumed under the next account. Background tasks the agent had
   running stop with the old account; the agent is told, and gets the messages and reports that were waiting for it.
+  With every account of the vendor out of usage, the session waits and carries on by itself at the soonest reset
+  (see Usage).
 - **Another vendor** (Claude → Codex): only when you pick it. The new agent is given everything said since it
   last took part, and the working folder is snapshotted to `refs/kerfl/…` first when it is a git repo.
 
@@ -54,7 +56,8 @@ not ship a copy. Without the Claude app the page uses the system font.
 ## Side panel
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
-  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it.
+  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it. A session
+  that waits for a usage reset comes last, with a ring instead of a dot: it carries on without you.
 - The top line shows the session's folder and branch, and how many files have uncommitted changes. Click the
   changes to read the diff in a tab of the panel.
 - **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
@@ -69,8 +72,17 @@ not ship a copy. Without the Claude app the page uses the system font.
 reading: how much of the plan limit is used, when it resets and when the reading was taken. A reading arrives with every turn on that account. **Check usage**
 first re-reads which email each account folder is logged into, so a new `/login` shows up, then takes a fresh
 reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
-KerfL never does it on its own. Claude Code reports the limit that is closest to running out
+KerfL does it on its own only for a session that waits for a reset, and then on one account. Claude Code reports the limit that is closest to running out
 (weekly in practice), not every limit. Codex has no reading yet.
+
+**When every account is out.** A session whose vendor has no account with usage left waits and carries on by itself a
+minute after the soonest reset, on that account, the way it does when it moves to another account. It shows "Out of
+usage. Continues at 04:10 on …". At that time KerfL takes one usage reading on the account, shared by every session
+that waits for it, and spends the turn only if there is usage. If there is none, the session waits for the new reset
+time, or tries again after 5, 15, 30 and then every 60 minutes. It asks you to pick another model instead when no
+logged-in account has usage within a day from the start of the wait. Stop ends the wait. Picking another account, or
+**Continue now on …** for another vendor, ends it too and the turn carries on there. The wait survives a restart of the
+engine. A session in the terminal does not wait; it asks you as before.
 
 If a folder's saved login was issued for a different account than the email it shows, its card says which
 account turns there really run on and gives the `claude auth login` command that fixes it. Until then, that
@@ -169,8 +181,8 @@ two parts:
   the engine running; **Quit KerfL and Stop Engine** (⌥⌘Q) stops it too. **Restart Engine** picks up a new
   build; it ends open terminals, and what was said in them is copied into the chat first.
 
-While a turn is running or a terminal is open, the engine holds `caffeinate -i`, so the Mac does not fall
-asleep on its own. Closing a laptop's lid still sleeps it.
+While a turn is running or waits for usage, or a terminal is open, the engine holds `caffeinate -i`,
+so the Mac does not fall asleep on its own. Closing a laptop's lid still sleeps it.
 
 In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's
 clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone. It
@@ -243,4 +255,4 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 - Diffs and a file pane (the side panel shows only the count of changed files and lines).
 - Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
 - Removing a sub-session's worktree when it is archived; only deleting the session does that.
-- Account state (out of usage, logged out) is kept in memory and is found again after a restart.
+- Waiting for a usage reset in the terminal; only chat turns wait.

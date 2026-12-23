@@ -414,6 +414,11 @@ body.resizing #panel {
   background: var(--amber);
 }
 
+.dot.waiting_for_usage {
+  border: 1.5px solid var(--amber);
+  background: none;
+}
+
 .dot.failed,
 .dot.red {
   background: var(--red);

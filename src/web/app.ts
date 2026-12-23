@@ -1,5 +1,6 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
+import { clock } from "../server/clock.ts";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
@@ -13,6 +14,8 @@ interface SessionRow extends Session {
   /** For a session brought over from the Claude app, when the last turn read there was said. */
   importedUntil: number | null;
   failedAt: number | null;
+  /** When it carries on by itself after running out of usage, in ms, and on which account. */
+  usageWait: { until: number; account: string } | null;
 }
 
 interface AppState {
@@ -264,6 +267,17 @@ function usageText(status: AccountStatus): string {
   return status.vendor === "claude" ? "usage not checked yet" : "ready";
 }
 
+/** How a session that waits for usage says so, or null when it does not wait. */
+function usageWaitText(session: SessionRow | undefined): string | null {
+  const wait = session?.usageWait;
+  return wait ? `Out of usage. Continues at ${clock(wait.until)} on ${wait.account}.` : null;
+}
+
+/** The open session's row in the list, which has what the session itself does not. */
+function currentRow(): SessionRow | undefined {
+  return app.sessions.find((session) => session.id === current?.id);
+}
+
 /* Sidebar */
 
 function sessionItem(session: SessionRow, depth: number, children: SessionRow[]): HTMLElement {
@@ -297,6 +311,7 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
       working: "Working",
       idle: "",
       waiting_for_approval: "Needs your approval",
+      waiting_for_usage: usageWaitText(session) ?? "",
       waiting_for_model_choice: "Needs a model choice",
       failed: "Last turn failed",
     };
@@ -528,7 +543,8 @@ function renderControls(): void {
   terminalView.hidden = !terminalPane;
   $("main").classList.toggle("in-terminal", Boolean(terminalPane));
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
-  statusEl.textContent = !current || !running ? "" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
+  const usageWait = running ? currentRow()?.usageWait : null;
+  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
   const placeholder = !current
     ? "Open or start a session"
@@ -546,13 +562,14 @@ function renderControls(): void {
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
-  accountSelect.disabled = !current || running || terminalOpen;
+  accountSelect.disabled = !current || (running && !usageWait) || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
   accessSelect.disabled = !current;
   renderSelects();
   renderWorking();
   renderUsageBanner();
+  renderQueue();
   renderAccountChip();
   renderPanel();
 }
@@ -1269,7 +1286,7 @@ function note(text: string): void {
 }
 
 function renderWorking(): void {
-  if (!running) {
+  if (!running || currentRow()?.usageWait) {
     workingEl.remove();
     clearInterval(workingTimer);
     workingTimer = undefined;
@@ -1440,8 +1457,21 @@ function showSwitchBanner(detail: string, options: AccountStatus[]): void {
   banner.hidden = false;
 }
 
-/** Warns above the message box when the session's account is close to, or past, a usage limit. */
+/** Says above the message box when a session out of usage carries on, or warns that its account is close to, or past, a limit. */
 function renderUsageBanner(): void {
+  const waiting = running ? usageWaitText(currentRow()) : null;
+  if (waiting) {
+    const others = app.accounts.filter((other) => other.vendor !== current?.vendor && other.availability === "ok" && app.vendors.includes(other.vendor));
+    const choices = others.map((other) => {
+      const button = el("button", "link-button", `Continue now on ${other.label}`);
+      button.type = "button";
+      button.addEventListener("click", () => void switchAccount(other, true));
+      return button;
+    });
+    usageBanner.replaceChildren(icon("clock"), el("span", "usage-text", waiting), ...choices);
+    usageBanner.hidden = false;
+    return;
+  }
   const status = account(current?.accountId);
   const used = status?.usage?.utilization ?? null;
   const limited = status?.availability === "limited";
@@ -1569,7 +1599,7 @@ interface AttentionItem {
   /** The session to open: the main session, or the sub-session where the user has to act. */
   open: string;
   reason: string;
-  tone: "amber" | "red" | "blue";
+  tone: "amber" | "red" | "blue" | "waiting_for_usage";
   rank: number;
   at: number;
 }
@@ -1585,10 +1615,12 @@ function mainSessionOf(session: SessionRow): SessionRow {
 /**
  * What waits on the user, listed under main sessions: an approval, a model choice, a failed turn, or a reply they
  * have not read. A sub-session's reply goes to its main session, which answers in turn, so only what the user
- * must act on in a sub-session is listed, under its main session's name.
+ * must act on in a sub-session is listed, under its main session's name. A family that waits for usage carries on
+ * by itself, so it comes last, in one row.
  */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
+  const waitingFamilies = new Map<SessionRow, SessionRow[]>();
   for (const session of app.sessions) {
     if (session.archivedAt) continue;
     const main = mainSessionOf(session);
@@ -1598,6 +1630,8 @@ function attentionItems(): AttentionItem[] {
     if (session.activity === "waiting_for_approval") {
       const tool = session.approval ? toolTitle(session.approval) : "a tool";
       add(sub ? `${sub} wants to run ${tool}.` : `Wants to run ${tool}`, "amber", 0, session.updatedAt);
+    } else if (session.usageWait) {
+      waitingFamilies.set(main, [...(waitingFamilies.get(main) ?? []), session]);
     } else if (session.activity === "waiting_for_model_choice") {
       add(sub ? `${sub} is out of usage. Pick another model there.` : "Out of usage. Pick another model to continue.", "amber", 1, session.updatedAt);
     } else if (session.failedAt && session.failedAt > lastSeen) {
@@ -1605,6 +1639,12 @@ function attentionItems(): AttentionItem[] {
     } else if (!sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
       add("New reply.", "blue", 3, session.repliedAt);
     }
+  }
+  for (const [main, waiting] of waitingFamilies) {
+    const next = waiting.includes(main) ? main : waiting.reduce((soonest, session) => (session.usageWait!.until < soonest.usageWait!.until ? session : soonest));
+    const text = usageWaitText(next)!;
+    const whose = next === main ? "" : waiting.length === 1 ? `Its sub-session “${next.title}”: ` : `${waiting.length} of its sub-sessions: `;
+    items.push({ session: main, open: next.id, reason: whose + text, tone: "waiting_for_usage", rank: 4, at: next.updatedAt });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
 }
@@ -2244,6 +2284,7 @@ function onUiEvent(event: UiEvent): void {
 }
 
 function renderQueue(): void {
+  const open = currentRow();
   queueEl.hidden = queued.length === 0;
   queueEl.replaceChildren(
     ...queued.map((text, index) => {
@@ -2255,7 +2296,7 @@ function renderQueue(): void {
       now.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "POST", {}).catch((error) => note(errorText(error)));
       });
-      row.append(now);
+      if (!open?.usageWait) row.append(now);
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));
@@ -2289,6 +2330,7 @@ function newsFor(before: SessionRow, after: SessionRow): string | null {
     if (after.approval?.startsWith("ExitPlanMode")) return "Has a plan for you to approve.";
     return `Wants to run ${after.approval ? toolTitle(after.approval) : "a tool"}.`;
   }
+  if (after.activity === "waiting_for_usage") return usageWaitText(after);
   if (after.activity === "waiting_for_model_choice") return "Out of usage. Pick another model to continue.";
   if (after.activity === "failed") return "Its turn failed.";
   if (before.activity === "working" && after.activity === "idle") return "Finished.";

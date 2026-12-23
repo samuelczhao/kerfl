@@ -121,7 +121,7 @@ test("account limits and logins survive a restart, and a limit whose reset time 
   const path = newDatabase();
   const before = new Store(path);
   const session = newSession(before);
-  const resetsAt = Math.floor(Date.now() / 1000) + 3600;
+  const resetsAt = Math.floor(Date.now() / 1000) + 3 * 24 * 3600;
   const first = new Engine(before, config, {
     claude: answering([], (request) =>
       request.account.id === "claude-a"
