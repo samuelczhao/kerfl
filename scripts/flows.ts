@@ -31,13 +31,15 @@ interface Kit {
   say(text: string): Promise<void>;
   atEnd(): Promise<boolean>;
   restart(): Promise<void>;
+  /** Loads the page again. A request that this cuts off counts as an error of the page, which is left out. */
+  reload(): Promise<void>;
 }
 
 const patch = (kit: Kit, title: string, change: object) =>
   fetch(`${kit.base}/api/sessions/${kit.idOf(title)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
 
 /** Opening, typing, sending, streaming, the queue, stopping, approvals and many steps at once. */
-async function talk({ page, check, has, gone, run, open, say, atEnd }: Kit): Promise<void> {
+async function talk({ page, check, has, gone, run, open, say, atEnd, reload }: Kit): Promise<void> {
   const buttons = (send: boolean) => run((send) => (document.querySelector("#send") as HTMLElement).hidden !== send && (document.querySelector("#stop") as HTMLElement).hidden === send, send);
 
   check("opens the newest conversation at its end", (await has("#transcript", "end-of-Medium")) && (await atEnd()));
@@ -79,7 +81,7 @@ async function talk({ page, check, has, gone, run, open, say, atEnd }: Kit): Pro
   await gone(".working");
   const replies = () => run(() => [...document.querySelectorAll("#transcript .msg.assistant")].slice(-2).map((node) => node.textContent!.replace(/\d+:\d\d\s?[AP]M/g, "").replace(/\s+/g, " ").trim()));
   const live = await replies();
-  await page.reload();
+  await reload();
   await page.locator(".session-item", { hasText: "Small" }).first().click();
   await has("#transcript", "A short answer.");
   await page.waitForTimeout(150);
@@ -330,7 +332,7 @@ async function manage(kit: Kit): Promise<void> {
 }
 
 /** What the user does in the first moment after opening a session, before the page has had time to settle. */
-async function early({ page, check, has, gone, run, open, say, atEnd }: Kit): Promise<void> {
+async function early({ page, check, has, gone, run, open, say, atEnd, reload }: Kit): Promise<void> {
   await page.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
       const transcript = document.querySelector("#transcript")!;
@@ -354,7 +356,7 @@ async function early({ page, check, has, gone, run, open, say, atEnd }: Kit): Pr
       return blocks.length > 5 && blocks.every((block) => block.querySelector("code > span[class^=hljs-]"));
     }).then(() => true, () => false);
   check("code that names no language is coloured", await coloured());
-  await page.reload();
+  await reload();
   const foundAtOnce = await page.waitForFunction(() => (window as unknown as { foundAtOnce?: string }).foundAtOnce).then((found) => found.jsonValue());
   check("and is after a search in the first moment", await coloured());
   await page.fill("#find-input", "");
@@ -535,6 +537,11 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
         }),
       restart: async () => {
         engine = await engine.restart();
+      },
+      reload: async () => {
+        const before = errors.length;
+        await page.reload();
+        errors.push(...errors.splice(before).filter((message) => !/Load failed|Failed to fetch/.test(message)));
       },
     };
     await PARTS[name](kit);
