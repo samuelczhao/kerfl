@@ -1,8 +1,9 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
 import { clock } from "../server/clock.ts";
+import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
-import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
+import { FINISH_LINE_NOTE, type AgentEvent, type Attachment, type FinishLine, type Message, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -82,16 +83,6 @@ const ICONS: Record<string, string> = {
   "arrow-down": '<path d="M10 4v12M5 11l5 5 5-5"/>',
 };
 
-const MODELS: Record<string, [string, string][]> = {
-  claude: [
-    ["", "Default model"],
-    ["fable", "Fable"],
-    ["opus", "Opus"],
-    ["sonnet", "Sonnet"],
-    ["haiku", "Haiku"],
-  ],
-  codex: [["", "Default model"]],
-};
 const VENDOR_APPS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
 const OTHER_MODEL = "__other__";
 const USAGE_WARNING = 0.75;
@@ -500,7 +491,7 @@ function accountOptions(select: HTMLSelectElement, selected: string | null): voi
 function renderSelects(): void {
   accountOptions(accountSelect, current?.accountId ?? null);
   accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
-  const models = [...(MODELS[current?.vendor ?? ""] ?? [["", "Default model"]])] as [string, string][];
+  const models: [string, string][] = [["", "Default model"], ...(MODEL_CHOICES[current?.vendor as Vendor] ?? [])];
   if (current?.model && !models.some(([value]) => value === current?.model)) models.push([current.model, current.model]);
   fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
@@ -912,7 +903,7 @@ function renderRetry(): void {
 
 /** Who a note that did not come from the user is from, by how the engine opens it. */
 function noteSource(text: string): string {
-  if (text.startsWith("[From KerfL:")) return "From KerfL";
+  if (text.startsWith("[From KerfL:") || text.startsWith(FINISH_LINE_NOTE)) return "From KerfL";
   return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
 }
 
@@ -1796,6 +1787,32 @@ function todoCard(): HTMLElement | null {
   return card;
 }
 
+const FINISH_STATES: Record<FinishLine["state"], (line: FinishLine) => string> = {
+  open: (line) => `Not met yet, ${line.rounds} of ${line.maxRounds} rounds used`,
+  met: (line) => `Met after ${line.rounds} ${line.rounds === 1 ? "round" : "rounds"}`,
+  gave_up: (line) => `Gave up after ${line.rounds} ${line.rounds === 1 ? "round" : "rounds"}`,
+  unchecked: () => "Could not be checked",
+};
+
+/** What its lead said a sub-session must reach before it is done, and where that stands. */
+function finishLineCard(): HTMLElement | null {
+  const line = current?.finishLine;
+  if (!line) return null;
+  const card = el("details", `todo-card finish-line ${line.state}`);
+  card.open = line.state !== "met";
+  const summary = el("summary");
+  summary.append(el("span", "grow", "Finish line"), el("span", "count", FINISH_STATES[line.state](line)));
+  card.append(summary);
+  if (line.condition) card.append(el("p", undefined, line.condition));
+  if (line.command) {
+    const command = el("p", undefined, "This command passes: ");
+    command.append(el("code", undefined, line.command));
+    card.append(command);
+  }
+  if (line.missing) card.append(el("p", "missing", `Still missing: ${line.missing}`));
+  return card;
+}
+
 /** The box under the last reply of a finished turn: the agent's recap, and its question with buttons that answer it. */
 function nextStepBox(): HTMLElement | null {
   if (running || !current) return null;
@@ -1829,9 +1846,9 @@ async function answerNextStep(label: string, choices: HTMLElement): Promise<void
   }
 }
 
-/** Redraws what sits under the conversation (the to-do list and the end-of-turn box) and the chapters button. */
+/** Redraws what sits under the conversation (the finish line, the to-do list and the end-of-turn box) and the chapters button. */
 function renderFooter(): void {
-  turnFooter.replaceChildren(...[todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  turnFooter.replaceChildren(...[finishLineCard(), todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
   chaptersButton.hidden = !items.some((item) => item.kind === "chapter");
   followIfPinned();
 }
