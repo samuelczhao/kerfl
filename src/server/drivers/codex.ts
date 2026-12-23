@@ -1,21 +1,138 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { childEnv, runLines, truncate } from "../spawn.ts";
-import type { Access, AgentEvent, CommandRun, Driver, Effort, TerminalCommand, TerminalRequest, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+import { EFFORTS, type Access, type Account, type AgentEvent, type CommandRun, type Driver, type Effort, type TerminalCommand, type TerminalRequest, type TurnOutcome, type TurnRequest, type TurnResult } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
 
-/** `codex exec` cannot ask the user mid-turn, so `ask` runs read-only and `auto` stays in Codex's write sandbox. */
+/**
+ * `codex exec` cannot ask the user mid-turn, so `ask` runs read-only. In `auto` Codex works in its write sandbox and has
+ * its own reviewer decide on each step that needs to leave it. These go before `resume`, where they also replace the
+ * access an earlier turn of the conversation ran with.
+ */
 const SANDBOX_ARGS: Record<Access, string[]> = {
   read: ["-s", "read-only"],
   plan: ["-s", "read-only"],
   ask: ["-s", "read-only"],
-  auto: ["-s", "workspace-write"],
+  auto: ["--approve-for-me"],
   edit: ["-s", "workspace-write"],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };
 
-/** Codex has no level above `high`. */
-const CODEX_EFFORT: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
+/** The levels every Codex model takes, for a model whose own list is not known. */
+const COMMON_EFFORTS: readonly string[] = ["low", "medium", "high"];
+
+function codexHome(account: Account): string {
+  return account.configDir ?? join(homedir(), ".codex");
+}
+
+/**
+ * The effort to run a model at: the one asked for, or the highest below it that the model takes, since Codex fails the
+ * turn on any other. Codex keeps the list of models and their levels in its folder. With no model named, the level has
+ * to suit all of them.
+ */
+function codexEffort(account: Account, model: string | null, effort: Effort): string {
+  if (COMMON_EFFORTS.includes(effort)) return effort;
+  let listed: { slug?: string; supported_reasoning_levels?: { effort?: string }[] }[] = [];
+  try {
+    listed = JSON.parse(readFileSync(join(codexHome(account), "models_cache.json"), "utf8")).models ?? [];
+  } catch {
+    // Codex has not fetched its list for this account yet.
+  }
+  const models = listed.filter((entry) => !model || entry.slug === model);
+  const takes = (level: string) =>
+    models.length > 0 ? models.every((entry) => entry.supported_reasoning_levels?.some((supported) => supported.effort === level)) : COMMON_EFFORTS.includes(level);
+  return EFFORTS.slice(0, EFFORTS.indexOf(effort) + 1).findLast(takes) ?? "high";
+}
+
+/** The settings a chat turn and the terminal app are both started with. */
+function sharedArgs(request: TurnRequest | TerminalRequest): string[] {
+  const args: string[] = [];
+  if (request.model) args.push("-m", request.model);
+  if (request.effort) args.push("-c", `model_reasoning_effort="${codexEffort(request.account, request.model, request.effort)}"`);
+  // KerfL's own tools ask the user themselves where they need to. Codex would otherwise review each call, or refuse it.
+  if (request.toolServerUrl) args.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`, "-c", 'mcp_servers.kerfl.default_tools_approval_mode="approve"');
+  if (request.guidance) args.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
+  return args;
+}
+
+/**
+ * Codex compacts a conversation at 90% of the model's context window, and reports 95% of it as the window. This takes
+ * the one to the other.
+ */
+const COMPACTS_AT = 0.9 / 0.95;
+/** How much of the end of a conversation's file is read for its last count. */
+const ROLLOUT_TAIL_BYTES = 1_000_000;
+
+interface CodexWindow {
+  used_percent: number;
+  window_minutes: number;
+  /** In seconds. */
+  resets_at: number;
+}
+
+/** What Codex last wrote down about the conversation's size and the account's usage. */
+export interface CodexCount {
+  context: { used: number; window: number } | null;
+  /** The account's usage windows, the fullest first. */
+  windows: CodexWindow[];
+}
+
+/**
+ * Reads the last count Codex wrote in a conversation's file at or after `sinceMs`: `codex exec` does not print it. Null
+ * when there is none, such as after a turn that never reached the API. Codex documents neither the file nor its format.
+ */
+export async function lastCount(account: Account, threadId: string, sinceMs: number): Promise<CodexCount | null> {
+  const sessions = join(codexHome(account), "sessions");
+  if (!/^[\w-]+$/.test(threadId) || !existsSync(sessions)) return null;
+  for await (const path of new Bun.Glob(`*/*/*/rollout-*-${threadId}.jsonl`).scan({ cwd: sessions, absolute: true })) {
+    const file = Bun.file(path);
+    const lines = (await file.slice(Math.max(0, file.size - ROLLOUT_TAIL_BYTES)).text()).split("\n");
+    for (const line of lines.reverse()) {
+      if (!line.includes('"token_count"')) continue;
+      let entry: Record<string, any>;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry.payload?.type !== "token_count") continue;
+      if (!(Date.parse(entry.timestamp) >= sinceMs)) return null;
+      const used = entry.payload.info?.last_token_usage?.total_tokens;
+      const window = entry.payload.info?.model_context_window;
+      const { primary, secondary } = entry.payload.rate_limits ?? {};
+      return {
+        context: typeof used === "number" && typeof window === "number" ? { used, window: Math.round(window * COMPACTS_AT) } : null,
+        windows: [primary, secondary]
+          .filter((limit) => typeof limit?.used_percent === "number" && typeof limit.window_minutes === "number" && typeof limit.resets_at === "number")
+          .sort((a, b) => b.used_percent - a.used_percent),
+      };
+    }
+  }
+  return null;
+}
+
+/** The name of a usage window by its length, the same as Claude's where they match. */
+function windowName(minutes: number): string {
+  if (minutes === 5 * 60) return "five_hour";
+  if (minutes === 7 * 24 * 60) return "seven_day";
+  return minutes % (24 * 60) === 0 ? `${minutes / (24 * 60)}_day` : `${Math.round(minutes / 60)}_hour`;
+}
+
+/** Reports what a count says, and gives a turn that ran out of usage the time its account has some again. */
+export function reportCount(count: CodexCount, outcome: TurnOutcome, onEvent: (event: AgentEvent) => void): TurnOutcome {
+  if (count.context) onEvent({ type: "context", ...count.context });
+  const [fullest] = count.windows;
+  if (fullest) {
+    const status = fullest.used_percent >= 100 ? "rejected" : "allowed";
+    onEvent({ type: "usage", window: windowName(fullest.window_minutes), utilization: fullest.used_percent / 100, resetsAt: fullest.resets_at, status });
+  }
+  if (outcome.status !== "limit") return outcome;
+  const resets = count.windows.filter((limit) => limit.used_percent >= 100 && limit.resets_at * 1000 > Date.now()).map((limit) => limit.resets_at);
+  return resets.length > 0 ? { ...outcome, resetsAt: Math.max(...resets) } : outcome;
+}
 
 /** Splits a command line into words the way a shell does, taking quotes and backslashes off. */
 function shellWords(line: string): string[] {
@@ -114,13 +231,16 @@ function toolSummary(item: Record<string, any>): string {
   return "";
 }
 
+/** A conversation keeps the reviewer of its last turn, so one that ran in `auto` has to be told that the user decides again. */
+const USER_REVIEWS = ["-c", 'approvals_reviewer="user"'];
+
 /** In the interactive app Codex can ask, so `ask` leaves its own approval settings in charge. */
 const TERMINAL_SANDBOX_ARGS: Record<Access, string[]> = {
-  read: ["-s", "read-only"],
-  plan: ["-s", "read-only"],
-  ask: [],
-  auto: ["-s", "workspace-write", "-a", "on-request"],
-  edit: ["-s", "workspace-write"],
+  read: ["-s", "read-only", ...USER_REVIEWS],
+  plan: ["-s", "read-only", ...USER_REVIEWS],
+  ask: USER_REVIEWS,
+  auto: ["--approve-for-me"],
+  edit: ["-s", "workspace-write", ...USER_REVIEWS],
   full: ["--dangerously-bypass-approvals-and-sandbox"],
 };
 
@@ -128,11 +248,7 @@ const TERMINAL_SANDBOX_ARGS: Record<Access, string[]> = {
 export function codexTerminalCommand(request: TerminalRequest): TerminalCommand {
   const cmd = ["codex"];
   if (request.nativeSessionId) cmd.push("resume");
-  cmd.push(...TERMINAL_SANDBOX_ARGS[request.access]);
-  if (request.model) cmd.push("-m", request.model);
-  if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
-  if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
-  if (request.guidance) cmd.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
+  cmd.push(...TERMINAL_SANDBOX_ARGS[request.access], ...sharedArgs(request));
   if (request.nativeSessionId) cmd.push(request.nativeSessionId);
   if (request.catchUp) cmd.push(request.catchUp);
   const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
@@ -144,11 +260,7 @@ export const codexDriver: Driver = {
   vendor: "codex",
   terminalCommand: codexTerminalCommand,
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.planOnly ? "read" : request.access]];
-    if (request.model) cmd.push("-m", request.model);
-    if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
-    if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
-    if (request.guidance) cmd.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
+    const cmd = ["codex", "exec", "--json", "--skip-git-repo-check", ...SANDBOX_ARGS[request.planOnly ? "read" : request.access], ...sharedArgs(request)];
     const images = (request.attachments ?? []).filter((file) => file.mediaType.startsWith("image/")).map((file) => file.path);
     if (images.length > 0) cmd.push(`--image=${images.join(",")}`);
     if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
@@ -156,6 +268,7 @@ export const codexDriver: Driver = {
 
     const extra = request.account.configDir ? { CODEX_HOME: request.account.configDir } : undefined;
     const stream = new CodexStream(request.onEvent, request.onCommand);
+    const startedAt = Date.now();
     const exit = await runLines({
       cmd,
       cwd: request.cwd,
@@ -167,9 +280,12 @@ export const codexDriver: Driver = {
         stream.push(line);
       },
     });
+    const nativeSessionId = stream.nativeSessionId ?? request.nativeSessionId;
+    const count = nativeSessionId ? await lastCount(request.account, nativeSessionId, startedAt).catch(() => null) : null;
+    const outcome = stream.outcome(exit);
     return {
-      outcome: stream.outcome(exit),
-      nativeSessionId: stream.nativeSessionId ?? request.nativeSessionId,
+      outcome: count ? reportCount(count, outcome, request.onEvent) : outcome,
+      nativeSessionId,
       text: stream.text,
     };
   },
