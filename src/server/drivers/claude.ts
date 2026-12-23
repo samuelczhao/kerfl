@@ -201,6 +201,8 @@ export class ClaudeStream {
   private inputEnded = false;
   private synthetic = "";
   private said = false;
+  /** Tool calls whose own result has not come yet. */
+  private readonly openCalls = new Set<string>();
   private context: { used: number; model: string } | null = null;
 
   constructor(
@@ -240,7 +242,8 @@ export class ClaudeStream {
       if (event.subtype === "task_notification" && this.idle) {
         this.awaitingWake = true;
         this.startWakeTimer();
-      } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status))) {
+      // A slow command in the foreground announces its end too, just before its own result. It starts no further answer.
+      } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status)) && !this.openCalls.has(event.tool_use_id)) {
         this.finishedMidAnswer = true;
       }
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
@@ -279,6 +282,7 @@ export class ClaudeStream {
           }
           this.onEvent({ type: "text", text: block.text, ...parent });
         } else if (block.type === "tool_use") {
+          this.openCalls.add(block.id);
           this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...toolDetail(block.name, block.input), ...parent });
         }
       }
@@ -292,6 +296,7 @@ export class ClaudeStream {
       const content = event.message?.content;
       for (const block of Array.isArray(content) ? content : []) {
         if (block.type === "tool_result") {
+          this.openCalls.delete(block.tool_use_id);
           this.onEvent({
             type: "tool_result",
             id: block.tool_use_id,

@@ -614,3 +614,16 @@ test("Claude: the stream says when the agent only waits on its tasks, and when i
   stream.noteSent();
   expect(waits).toEqual([false, true, false, true, false]);
 });
+
+test("Claude: a slow command in the foreground announces its end too, which is no reason to wait for another answer", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 9" } }] } }));
+  stream.push(JSON.stringify({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "t1", task_type: "local_bash" }));
+  stream.push(JSON.stringify({ type: "system", subtype: "task_notification", task_id: "b1", tool_use_id: "t1", status: "completed", summary: "Sleep" }));
+  stream.push(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "" }] } }));
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "ok" }] } }));
+  stream.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" }));
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
+});
