@@ -1,3 +1,4 @@
+import { startOrTake, type Command } from "./early.ts";
 import type { Account } from "./types.ts";
 
 const PASSTHROUGH_ENV = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "SSH_AUTH_SOCK"] as const;
@@ -37,10 +38,7 @@ const STOP_GRACE_MS = 10_000;
  * later), so a slow shutdown does not hold up the caller. Once `cutOff` returns true the process is stopped
  * instead, and the run is over when it has exited, so nothing it leaves behind is still being written.
  */
-export async function runLines(options: {
-  cmd: string[];
-  cwd: string;
-  env: Record<string, string>;
+export async function runLines(options: Command & {
   stdin: string;
   signal: AbortSignal;
   onLine(line: string): void;
@@ -48,13 +46,7 @@ export async function runLines(options: {
   finished?(): boolean;
   cutOff?(): boolean;
 }): Promise<LineProcess> {
-  const proc = Bun.spawn(options.cmd, {
-    cwd: options.cwd,
-    env: options.env,
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const proc = startOrTake(options);
   let aborted = false;
   const onAbort = () => {
     aborted = true;
