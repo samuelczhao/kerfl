@@ -1,0 +1,517 @@
+/**
+ * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
+ * data, so nothing real is read or used.
+ *
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early]
+ *
+ * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
+ * an engine, data and a page of its own. It ends with 1 when a check fails.
+ */
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Store } from "../src/server/store.ts";
+import { buildEngine, launch, option, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
+
+const root = resolve(option("root", join(import.meta.dir, "..")));
+const folder = join(tmpdir(), `kerfl-flows-${process.pid}`);
+
+interface Kit {
+  page: any;
+  base: string;
+  store: Store;
+  idOf(title: string): string;
+  check(name: string, ok: unknown, detail?: unknown): void;
+  /** Whether an element with this text comes on screen within a few seconds. */
+  has(selector: string, text?: string): Promise<boolean>;
+  gone(selector: string): Promise<boolean>;
+  /** Runs a function in the page. */
+  run<T>(script: (argument: any) => T, argument?: unknown): Promise<Awaited<T>>;
+  open(title: string): Promise<void>;
+  say(text: string): Promise<void>;
+  atEnd(): Promise<boolean>;
+  restart(): Promise<void>;
+}
+
+const patch = (kit: Kit, title: string, change: object) =>
+  fetch(`${kit.base}/api/sessions/${kit.idOf(title)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
+
+/** Opening, typing, sending, streaming, the queue, stopping, approvals and many steps at once. */
+async function talk({ page, check, has, gone, run, open, say, atEnd }: Kit): Promise<void> {
+  const buttons = (send: boolean) => run((send) => (document.querySelector("#send") as HTMLElement).hidden !== send && (document.querySelector("#stop") as HTMLElement).hidden === send, send);
+
+  check("opens the newest conversation at its end", (await has("#transcript", "end-of-Medium")) && (await atEnd()));
+  check("folder state arrives", await has(".env-line .changes", "6 files"));
+  await open("Small");
+  check("switch to another session", (await has("#session-title", "Small")) && (await atEnd()));
+  check("folder state again after a switch", await has(".env-line .changes", "6 files"));
+
+  await page.click("#prompt");
+  check("an idle session shows send, not stop", await buttons(true));
+  await page.keyboard.type("draft kept");
+  await open("Medium");
+  await open("Small");
+  check("an unsent draft is kept per session", (await page.inputValue("#prompt")) === "draft kept");
+  await page.fill("#prompt", "");
+
+  await say("stream it");
+  check("own message shows", await has(".msg.user", "stream it"));
+  check("text streams in", await has(".draft", "at1"));
+  check("stop shows while running, send does not", await buttons(false));
+  check("follows the end while streaming", await atEnd());
+  await page.mouse.move(700, 400);
+  for (let i = 0; i < 5 && (await atEnd()); i++) {
+    await page.mouse.wheel(0, -1500);
+    await page.waitForTimeout(150);
+  }
+  const scrollTop = () => run(() => document.querySelector("#scroll")!.scrollTop);
+  const top = await scrollTop();
+  await page.waitForTimeout(500);
+  check("scrolled up, it stays put while text arrives", Math.abs((await scrollTop()) - top) < 2 && !(await atEnd()));
+  await page.click("#jump");
+  await page.waitForTimeout(150);
+  check("jump goes back to following", await atEnd());
+  await page.click("#prompt");
+  await page.keyboard.type("short one");
+  check("typing during a turn shows send", await buttons(true));
+  await page.keyboard.press("Enter");
+  check("a message sent during a turn goes into it", await has(".msg.user", "short one"));
+  await page.waitForFunction(() => document.querySelector("#transcript")!.textContent!.includes("A short answer."), undefined, { timeout: 30_000 });
+  await gone(".working");
+  const replies = () => run(() => [...document.querySelectorAll("#transcript .msg.assistant")].slice(-2).map((node) => node.textContent!.replace(/\d+:\d\d\s?[AP]M/g, "").replace(/\s+/g, " ").trim()));
+  const live = await replies();
+  await page.reload();
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  await has("#transcript", "A short answer.");
+  await page.waitForTimeout(150);
+  const kept = await replies();
+  check("a reload shows the same text as was streamed", live[0] === kept[0] && live[0]!.length > 5000, [live[0]!.length, kept[0]!.length]);
+
+  await page.locator(".session-item", { hasText: "Codex one" }).first().click();
+  await has("#session-title", "Codex one");
+  await say("first");
+  await has(".working");
+  await say("short wait");
+  check("a message that must wait is queued", await has("#queue .queued-text", "short wait"));
+  await say("short drop");
+  await has("#queue .queued-text", "short drop");
+  await page.locator("#queue .queued", { hasText: "short drop" }).locator(".icon-button").click();
+  check(
+    "the queued message is sent and answered, the removed one is not",
+    (await gone("#queue .queued")) && (await has(".msg.user", "short wait")) && !(await run(() => document.querySelector("#transcript")!.textContent!.includes("short drop"))),
+  );
+  await gone(".working");
+  await open("Small");
+
+  await say("stream it again");
+  await has(".draft", "at1");
+  await page.click("#stop");
+  check("stop ends the turn", (await gone(".working")) && (await buttons(true)));
+
+  for (const [button, word] of [["Allow", "allowed"], ["Deny", "denied"]] as const) {
+    await say("ask me");
+    const shown = await has(".approval", "touch approved.txt");
+    await page.locator(".approval button", { hasText: new RegExp(`^${button}$`) }).click();
+    check(`approval card: ${button}`, shown && (await has(".msg.assistant", `the answer was ${word}`)) && (await gone(".approval")));
+    await gone(".working");
+  }
+
+  await say("burst");
+  await page.waitForFunction(() => !document.querySelector(".working") && document.querySelector("#transcript")!.textContent!.includes("done 1499"), undefined, { timeout: 20_000 });
+  const steps = await run(() => {
+    const group = [...document.querySelectorAll(".tool-group")].at(-1)!;
+    return { rows: group.querySelectorAll(".tool").length, summary: group.querySelector("summary")!.textContent! };
+  });
+  check("1,500 steps: all rows there, the summary counts them, still at the end", steps.rows === 1500 && /1,?500/.test(steps.summary) && (await atEnd()), steps);
+}
+
+/** What the marks of find look like now, against every match in the conversation. */
+const findState = async () => {
+  await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+  const { highlights } = CSS as unknown as { highlights: Map<string, Set<Range>> };
+  const place = (range: Range) => {
+    const box = range.getBoundingClientRect();
+    return `${Math.round(box.x)},${Math.round(box.y)}`;
+  };
+  const marked = [...(highlights.get("find") ?? [])];
+  const places = new Set(marked.map(place));
+  const transcript = document.querySelector("#transcript")!;
+  const view = document.querySelector("#scroll")!.getBoundingClientRect();
+  let onScreen = 0;
+  let missing = 0;
+  const walker = document.createTreeWalker(transcript, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (node.parentElement!.closest("details:not([open]) > :not(summary)")) continue;
+    const text = node.data.toLowerCase();
+    for (let at = text.indexOf("session"); at !== -1; at = text.indexOf("session", at + 7)) {
+      const range = new Range();
+      range.setStart(node, at);
+      range.setEnd(node, at + 7);
+      const box = range.getBoundingClientRect();
+      if (!box.height || box.bottom <= view.top || box.top >= view.bottom) continue;
+      onScreen++;
+      if (!places.has(place(range))) missing++;
+    }
+  }
+  const current = [...(highlights.get("find-current") ?? [])][0]?.getBoundingClientRect();
+  return {
+    all: (transcript.textContent!.toLowerCase().match(/session/g) ?? []).length,
+    onScreen,
+    missing,
+    count: document.querySelector("#find-count")!.textContent!,
+    currentInView: Boolean(current && current.height && current.top >= view.top && current.bottom <= view.bottom),
+  };
+};
+
+/** The sidebar, the diff and files tabs, find, and selecting text. */
+async function look(kit: Kit): Promise<void> {
+  const { page, check, has, run, open } = kit;
+  await has("#transcript", "end-of-Medium");
+  await patch(kit, "Session 81", { title: "Renamed elsewhere" });
+  check("the sidebar follows a change made elsewhere", await has(".session-item", "Renamed elsewhere"));
+  await page.click("#search-toggle");
+  await page.fill("#search", "big");
+  check("searching the sidebar", (await has(".session-item", "Big")) && (await run(() => document.querySelectorAll(".session-item").length)) === 1);
+  await page.keyboard.press("Escape");
+  const step = async (key: string, title: string) => {
+    await page.keyboard.press(key);
+    return has("#transcript", `end-of-${title}`);
+  };
+  check("the keys for the next and previous session", (await step("Meta+Shift+]", "Big")) && (await step("Meta+Shift+[", "Medium")));
+
+  const files = () => run(() => document.querySelectorAll(".diff-file").length);
+  await open("Big");
+  await has(".env-line .changes", "6 files");
+  await page.click(".env-line .changes");
+  check("diff tab: uncommitted", (await has(".diff-views button.active", "Uncommitted")) && (await files()) === 6);
+  await page.locator(".diff-views button", { hasText: "Branch" }).click();
+  await has(".diff-views button.active", "Branch");
+  const cut = await run(() => document.querySelector(".diff-summary")!.textContent!.includes("46 files") && /cut off in file 21 of 46/.test(document.querySelector("#panel")!.textContent!));
+  check("diff tab: branch", (await files()) >= 20 && cut, await files());
+  await page.locator(".diff-views button", { hasText: "Commits" }).click();
+  check("diff tab: commits", await has(".commit-row", "work"));
+  await page.click(".commit-row");
+  check("diff tab: one commit", (await has(".diff-summary", "40 files")) && (await files()) >= 20, await files());
+  await page.locator(".diff-open").first().click();
+  check("a file opens in the panel from the diff", await has(".file-body .codeblock", "export const id"));
+  await run(() => document.querySelectorAll("details").forEach((details) => (details.open = true)));
+  const clicked = await page.locator(".open-file").last().click({ force: true }).then(() => true, () => false);
+  check("a file opens in the panel from a step", clicked && (await has(".file-body")));
+  await open("Medium");
+  await open("Big");
+  await page.waitForTimeout(500);
+
+  const find = () => run(findState);
+  await page.keyboard.press("Meta+f");
+  await page.fill("#find-input", "session");
+  await page.waitForTimeout(200);
+  let state = await find();
+  check("find counts every match", state.all > 400 && state.count === `1 of ${state.all}`, state);
+  check("find marks every match on screen, and the current one is in view", state.onScreen > 0 && state.missing === 0 && state.currentInView, state);
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  state = await find();
+  check("Enter steps on", state.count.startsWith("3 of") && state.missing === 0 && state.currentInView, state);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+Enter");
+  await page.waitForTimeout(200);
+  state = await find();
+  check("Shift+Enter wraps to the last match, opening what hides it", state.count === `${state.all} of ${state.all}` && state.missing === 0 && state.currentInView, state);
+  await page.mouse.move(700, 400);
+  let missing = 0;
+  for (let i = 0; i < 8; i++) {
+    await page.mouse.wheel(0, -2600);
+    await page.waitForTimeout(60);
+    missing = Math.max(missing, (await find()).missing);
+  }
+  check("marks follow while scrolling", missing === 0, missing);
+  await run(() => {
+    const view = document.querySelector("#scroll")!.getBoundingClientRect();
+    const group = [...document.querySelectorAll<HTMLDetailsElement>("#transcript details")].find((details) => {
+      const { top } = details.getBoundingClientRect();
+      return top > view.top && top < view.top + 500;
+    });
+    if (group) group.open = !group.open;
+  });
+  await page.waitForTimeout(200);
+  state = await find();
+  check("marks follow when a group is opened or closed", state.missing === 0 && state.onScreen > 0, state);
+  await page.fill("#find-input", "zzzz");
+  await page.waitForTimeout(150);
+  const marks = () => run(() => (CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get("find")?.size ?? -1);
+  check("no matches says so", (await has("#find-count", "No matches")) && (await marks()) === 0);
+  await page.keyboard.press("Escape");
+  check("Escape closes find", (await run(() => (document.querySelector("#find-bar") as HTMLElement).hidden)) && (await marks()) === -1);
+
+  const selected = await run(() => {
+    const range = new Range();
+    range.selectNodeContents([...document.querySelectorAll("#transcript .msg.assistant")].at(-1)!);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(range);
+    return getSelection()!.toString().length;
+  });
+  check("selecting text works", selected > 20, selected);
+}
+
+/** The terminal and the shell, a lost connection, and making, copying, archiving and deleting sessions. */
+async function manage(kit: Kit): Promise<void> {
+  const { page, base, check, has, gone, run, open, atEnd } = kit;
+  const count = async () => ((await (await fetch(`${base}/api/state`)).json()) as { sessions: unknown[] }).sessions.length;
+  await has("#transcript", "end-of-Medium");
+  await open("Small");
+  await has(".env-line .changes", "6 files");
+  await page.click("#terminal-toggle");
+  const ready = await page
+    .waitForFunction(() => document.querySelector("#terminal-host .xterm-rows")?.textContent?.includes("fake terminal ready") || document.querySelector("#terminal-host canvas"))
+    .then(() => true, () => false);
+  check("the terminal view opens Claude Code", ready);
+  await page.keyboard.type("hello");
+  await page.keyboard.press("Enter");
+  check("what is typed goes into the terminal", await has("#terminal-host .xterm-rows", "typed:hello"));
+  await page.click("#terminal-end");
+  check("ending the terminal brings the chat back", (await gone("#terminal-view")) && (await has("#transcript")));
+  await page.waitForFunction(() => !(document.querySelector("#prompt") as HTMLTextAreaElement).disabled);
+  await page.click("#shell-toggle");
+  check("the shell tab opens", await page.waitForSelector("#panel .xterm").then(() => true, () => false));
+
+  await open("Big");
+  await page.waitForTimeout(700);
+  await page.mouse.move(700, 400);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForTimeout(1200);
+  const place = () => run(() => document.querySelector("#scroll")!.scrollTop);
+  const nodes = () => run(() => document.querySelector("#transcript")!.children.length);
+  const before = { top: await place(), nodes: await nodes() };
+  await run(() => document.querySelector("#transcript")!.firstElementChild!.setAttribute("data-old", ""));
+  await kit.restart();
+  await page.waitForFunction(() => !document.querySelector("#transcript [data-old]"), undefined, { timeout: 15_000 });
+  await page.waitForTimeout(700);
+  const after = { top: await place(), nodes: await nodes() };
+  check("after the engine came back the conversation is whole and stays where it was", Math.abs(after.top - before.top) < 2 && after.nodes === before.nodes, { before, after });
+  await page.click("#jump");
+  await page.waitForTimeout(150);
+  await kit.say("short after restart");
+  check("a message sent after the engine came back is answered", (await has(".msg.assistant", "A short answer.")) && (await atEnd()));
+  await gone(".working");
+
+  await open("Small");
+  const sessions = await count();
+  await page.click("#fork");
+  await page.waitForFunction(() => document.querySelector("#session-title")!.textContent !== "Small");
+  check("fork makes a copy and opens it", (await count()) === sessions + 1 && (await has("#transcript", "end-of-Small")));
+  check("the new session gets its folder state", await has(".env-line .changes", "6 files"));
+  const archived = (wanted: boolean) => page.waitForFunction((wanted: boolean) => document.querySelector("#archive")!.classList.contains("active") === wanted, wanted).then(() => true, () => false);
+  await page.click("#archive");
+  check("archive", await archived(true));
+  await page.click("#archive");
+  check("unarchive", await archived(false));
+  await page.locator(".session-item[aria-current=true]").first().click({ button: "right" });
+  await page.getByText("Delete…").last().click();
+  await page.waitForSelector("#delete-dialog[open]");
+  await page.click("#delete-confirm");
+  const closed = await page.waitForFunction(() => !(document.querySelector("#delete-dialog") as HTMLDialogElement).open).then(() => true, () => false);
+  check("delete", closed && (await count()) === sessions);
+  await page.click("#new-session");
+  check("a new session opens and says what its folder is", await has(".env-line", "Not a git repo").then((none) => none || has(".env-line", "No changes")));
+}
+
+/** What the user does in the first moment after opening a session, before the page has had time to settle. */
+async function early({ page, check, has, run, open }: Kit): Promise<void> {
+  await has("#transcript", "end-of-Medium");
+  /** Opens a session and calls `then` in the very task in which its last message is there. */
+  const openAnd = <T>(title: string, then: string): Promise<T> =>
+    run(
+      async ({ title, then }: { title: string; then: string }) => {
+        const transcript = document.querySelector("#transcript")!;
+        const drawn = new Promise<void>((done) => {
+          const observer = new MutationObserver(() => {
+            if (!transcript.textContent!.includes(`end-of-${title}`)) return;
+            observer.disconnect();
+            done();
+          });
+          observer.observe(transcript, { childList: true, subtree: true });
+        });
+        [...document.querySelectorAll<HTMLElement>(".session-item")].find((item) => item.querySelector(".title")?.textContent === title)!.click();
+        await drawn;
+        return new Function(`return (${then})()`)();
+      },
+      { title, then: then.toString() },
+    ) as Promise<T>;
+  const messages = () => run(() => document.querySelectorAll("#transcript .msg[data-seq]").length);
+
+  await openAnd("Big", "() => {}");
+  await page.waitForTimeout(1500);
+  const whole = await run(() => ({ messages: document.querySelectorAll("#transcript .msg[data-seq]").length, steps: document.querySelectorAll("#transcript .tool:not(.tool-group)").length, order: [...document.querySelectorAll<HTMLElement>("#transcript .msg[data-seq]")].every((node, at, all) => at === 0 || Number(all[at - 1]!.dataset.seq) < Number(node.dataset.seq)) }));
+  check("a moment after opening, every message and step is there, in order", whole.messages === 394 && whole.steps === 3483 && whole.order, whole);
+  const words = await run(() => (document.querySelector("#transcript")!.textContent!.toLowerCase().match(/session/g) ?? []).length);
+
+  await open("Small");
+  const found = await openAnd<string>(
+    "Big",
+    `() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }));
+      const input = document.querySelector("#find-input");
+      input.value = "session";
+      input.dispatchEvent(new Event("input"));
+      return document.querySelector("#find-count").textContent;
+    }`,
+  );
+  check("find at once counts every match", found === `1 of ${words}`, [found, words]);
+  await page.keyboard.press("Escape");
+
+  await open("Small");
+  const recalled = await openAnd<string[]>(
+    "Big",
+    `() => {
+      const prompt = document.querySelector("#prompt");
+      const sent = [];
+      for (let i = 0; i < 200; i++) {
+        prompt.setSelectionRange(0, 0);
+        prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+        if (prompt.value !== sent.at(-1)) sent.push(prompt.value);
+      }
+      return sent;
+    }`,
+  );
+  const sent = await run(() => [...document.querySelectorAll("#transcript .msg.user .bubble")].map((node) => node.textContent).reverse());
+  check("Up at once goes back through every message sent", recalled.length > 100 && JSON.stringify(recalled) === JSON.stringify(sent), [recalled.length, sent.length]);
+  await page.fill("#prompt", "");
+
+  await open("Medium");
+  await openAnd("Big", `() => document.querySelector("#chapters").click()`);
+  await page.getByText("First of Big").last().click();
+  await page.waitForTimeout(1500);
+  const chapter = await run(() => document.querySelector("#transcript .chapter-divider")!.getBoundingClientRect().top - document.querySelector("#scroll")!.getBoundingClientRect().top);
+  check("a chapter picked at once is jumped to", Math.abs(chapter) < 60, chapter);
+
+  await open("Small");
+  /** Scrolls up at once by the wheel and follows one message on the screen from frame to frame. */
+  await page.mouse.move(700, 400);
+  await openAnd(
+    "Big",
+    `() => {
+      const scroller = document.querySelector("#scroll");
+      window.jumps = [];
+      const watch = { node: null, top: 0, scroll: 0 };
+      const frame = () => {
+        const view = scroller.getBoundingClientRect();
+        if (watch.node?.isConnected) {
+          const top = watch.node.getBoundingClientRect().top;
+          window.jumps.push({ moved: top - watch.top });
+        }
+        const node = [...document.querySelectorAll("#transcript > .msg")].find((node) => node.getBoundingClientRect().bottom > view.top + 200);
+        Object.assign(watch, { node, top: node.getBoundingClientRect().top });
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    }`,
+  );
+  await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(1500);
+  const jumps = await run(() => (window as unknown as { jumps: { moved: number }[] }).jumps.map((jump) => jump.moved));
+  const total = jumps.reduce((sum, moved) => sum + moved, 0);
+  check("scrolling up at once moves by what was scrolled, and nothing else moves", Math.abs(total - 600) < 3 && jumps.every((moved) => moved > -2), { total, steps: jumps.filter((moved) => Math.abs(moved) > 1) });
+  check("and then the whole conversation is there", (await messages()) === 394, await messages());
+
+  await open("Small");
+  await openAnd("Big", `() => { document.querySelector("#scroll").focus?.(); }`);
+  await page.click("#transcript .msg.assistant:last-of-type p");
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(1500);
+  check("going to the start at once ends at the first message", (await run(() => document.querySelector("#scroll")!.scrollTop)) < 3);
+
+  for (const title of ["Medium", "Big", "Small", "Big", "Medium"]) await run((title) => [...document.querySelectorAll<HTMLElement>(".session-item")].find((item) => item.querySelector(".title")?.textContent === title)!.click(), title);
+  await has("#transcript", "end-of-Medium");
+  await page.waitForTimeout(800);
+  check("switching fast ends in the last one chosen, whole and alone", (await messages()) === 110 && (await run(() => !document.querySelector("#transcript")!.textContent!.includes("end-of-Big"))), await messages());
+}
+
+const PARTS = { talk, look, manage, early };
+
+async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
+  const home = join(folder, `${browserName}-${name}`);
+  let engine = await startEngine(binary, home);
+  const { base } = engine;
+  const tally = { passed: 0, failed: 0 };
+  const check: Kit["check"] = (what, ok, detail = "") => {
+    tally[ok ? "passed" : "failed"]++;
+    if (!ok) console.log(`FAIL ${browserName} ${name}: ${what}`, detail);
+  };
+  const store = new Store(join(home, "kerfl.sqlite"));
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  try {
+    const sessions = store.listSessions();
+    const idOf = (title: string) => sessions.find((session) => session.title.startsWith(title))!.id;
+    store.createSession({ title: "Codex one", cwd: join(seedDir, "repo"), vendor: "codex", accountId: "x", model: null, effort: null, access: "auto", parentId: null, createdAt: 1 });
+    for (const title of ["Small", "Big"]) {
+      const chapter = store.addItem(idOf(title), { kind: "chapter", title: `First of ${title}`, summary: null });
+      store["db"].run("UPDATE session_items SET after_seq = 0 WHERE id = ?", [chapter.id]);
+    }
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors: string[] = [];
+    page.on("pageerror", (error: Error) => errors.push(error.message));
+    await page.goto(base);
+    const waited = (script: unknown, argument: unknown) => page.waitForFunction(script, argument).then(() => true, () => false);
+    const kit: Kit = {
+      page,
+      base,
+      store,
+      idOf,
+      check,
+      has: (selector, text = "") =>
+        waited(([selector, text]: [string, string]) => [...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.textContent!.includes(text) && node.offsetParent !== null), [selector, text]),
+      gone: (selector) => waited((selector: string) => ![...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.offsetParent !== null), selector),
+      run: (script, argument) => page.evaluate(script, argument),
+      open: async (title) => {
+        await page.locator(".session-item", { hasText: title }).first().click();
+        await kit.has("#transcript", `end-of-${title}`);
+      },
+      say: async (text) => {
+        await page.fill("#prompt", text);
+        await page.keyboard.press("Enter");
+      },
+      atEnd: () =>
+        page.evaluate(async () => {
+          await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
+          const scroller = document.querySelector("#scroll")!;
+          return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 3;
+        }),
+      restart: async () => {
+        engine = await engine.restart();
+      },
+    };
+    await PARTS[name](kit);
+    check("no errors on the page", errors.length === 0, errors);
+  } catch (error) {
+    check("runs to its end", false, error);
+  } finally {
+    await context.close();
+    await engine.stop();
+  }
+  return tally;
+}
+
+const browsers = option("browser", "webkit,chromium").split(",") as BrowserName[];
+const parts = option("part", Object.keys(PARTS).join(",")).split(",") as (keyof typeof PARTS)[];
+let failed = 0;
+try {
+  seed();
+  const binary = await buildEngine(root, folder);
+  await Promise.all(
+    browsers.map(async (name) => {
+      const browser = await launch(name);
+      try {
+        const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
+        const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
+        failed += sum("failed");
+        console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
+      } finally {
+        await browser.close();
+      }
+    }),
+  );
+} finally {
+  rmSync(folder, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

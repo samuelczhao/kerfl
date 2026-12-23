@@ -6,6 +6,7 @@
     "dev": "bun --hot src/server/index.ts",
     "start": "bun src/server/index.ts",
     "test": "bun test",
+    "flows": "bun scripts/flows.ts",
     "app": "bash scripts/build-app.sh"
   },
   "dependencies": {
