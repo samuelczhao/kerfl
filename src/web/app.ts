@@ -38,7 +38,6 @@ interface SessionDetail {
   eventCount: number;
   queued: string[];
   terminal: boolean;
-  folder: FolderStatus | null;
   todos: TodoItem[];
   items: SessionItem[];
 }
@@ -146,7 +145,10 @@ const deleteError = $("delete-error");
 
 let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "" };
 let current: Session | null = null;
-let folder: FolderStatus | null = null;
+/** What git says about the open session's folder: null when it is not a repository, undefined until that is read. */
+let folder: FolderStatus | null | undefined;
+/** The last answer per session, shown at once when the session is opened again, while git is asked anew. */
+const folders = new Map<string, FolderStatus | null>();
 let running = false;
 let terminalOpen = false;
 let terminalPane: TerminalView | null = null;
@@ -1893,7 +1895,7 @@ function environmentLine(session: Session): HTMLElement {
     changes.addEventListener("click", () => void showChanges());
     work.append(changes);
   } else {
-    work.append(el("span", "clean", !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
+    work.append(el("span", "clean", folder === undefined ? "Reading the folder…" : !folder ? "Not a git repo" : base?.commits ? "All committed" : "No changes"));
   }
   if (base && base.commits > 0) {
     const ahead = el("button", "changes", base.ahead > 0 ? `${commitCount(base.ahead)} ahead of ${base.name}` : `${commitCount(base.commits)}, merged into ${base.name}`);
@@ -2127,6 +2129,7 @@ function overviewSections(): HTMLElement[] {
     if (children.length > 0) {
       sections.push(
         panelSection(
+    folders.set(sessionId, data.folder);
           "Sub-sessions",
           ...children.map((child) => {
             const row = el("button", "panel-row");
@@ -2397,7 +2400,8 @@ async function switchAccount(target: Pick<AccountStatus, "id" | "vendor">, pickU
 async function refreshFolder(): Promise<void> {
   if (!current) return;
   const id = current.id;
-  const data = await api<SessionDetail>(`/api/sessions/${id}`);
+  const data = await api<{ folder: FolderStatus | null; terminal: boolean }>(`/api/sessions/${id}/folder`);
+  folders.set(id, data.folder);
   if (current?.id !== id) return;
   folder = data.folder;
   if (terminalOpen !== data.terminal && !terminalPane) {
@@ -2516,7 +2520,7 @@ function resetLiveView(): void {
 /** Drops what the page keeps for a session that was deleted, and leaves the session when it is the open one. */
 function forgetSession(session: SessionRow): void {
   for (const tab of panelTabs.get(session.id) ?? []) tab.onClose?.();
-  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts]) kept.delete(session.id);
+  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, folders]) kept.delete(session.id);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
   delete seen[session.id];
   localStorage.setItem(seenKey, JSON.stringify(seen));
@@ -2528,7 +2532,7 @@ function forgetSession(session: SessionRow): void {
   terminalPane = null;
   terminalHost.replaceChildren();
   current = null;
-  folder = null;
+  folder = undefined;
   running = false;
   terminalOpen = false;
   approvals = [];
@@ -2597,7 +2601,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     growPrompt();
     renderAttached();
   }
-  folder = data.folder;
+  folder = folders.get(id);
   running = data.running;
   terminalOpen = data.terminal;
   workingSince = data.since ?? 0;
@@ -2703,6 +2707,7 @@ function sideThread(sessionId: string): HTMLElement {
   const form = el("form", "side-ask");
   const input = el("input");
   input.placeholder = "Ask another side question";
+  void refreshFolder().catch(() => {});
   input.setAttribute("aria-label", "Side question");
   form.append(input);
   form.addEventListener("submit", (event) => {
