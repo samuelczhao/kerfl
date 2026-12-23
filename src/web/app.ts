@@ -1295,11 +1295,15 @@ let followFrame = 0;
 
 /** Keeps the newest output in view, unless the user has scrolled up to read. Measured once per frame, however much was added. */
 function followIfPinned(): void {
-  followFrame ||= requestAnimationFrame(() => {
-    followFrame = 0;
-    summarizeGroups();
-    if (pinned) scroller.scrollTop = scroller.scrollHeight;
-  });
+  followFrame ||= requestAnimationFrame(followNow);
+}
+
+/** For what is drawn in a frame of its own, which must be followed in that same frame. */
+function followNow(): void {
+  cancelAnimationFrame(followFrame);
+  followFrame = 0;
+  summarizeGroups();
+  if (pinned) scroller.scrollTop = scroller.scrollHeight;
 }
 
 function toBottom(): void {
@@ -2344,7 +2348,7 @@ function onAgentEvent(event: AgentEvent): void {
       if (!draft) return;
       draft.frame = 0;
       drawDraft(draft);
-      followIfPinned();
+      followNow();
     });
   } else if (event.type === "text" && event.parent) {
     const words = el("div", "agent-text");
