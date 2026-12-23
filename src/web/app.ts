@@ -199,6 +199,19 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
+/**
+ * Shows `rows` in `parent`, leaving a row that is there already as it is: it needs no new layout, and a click on it is
+ * not lost. A row's attributes must tell apart all that its listeners act on.
+ */
+function showRows(parent: HTMLElement, rows: HTMLElement[]): void {
+  while (parent.childNodes.length > rows.length) parent.lastChild!.remove();
+  rows.forEach((row, index) => {
+    const shown = parent.childNodes[index];
+    if (!shown) parent.append(row);
+    else if (!shown.isEqualNode(row)) shown.replaceWith(row);
+  });
+}
+
 function icon(name: string): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 20 20");
@@ -279,6 +292,7 @@ function currentRow(): SessionRow | undefined {
 function sessionItem(session: SessionRow, depth: number, children: SessionRow[]): HTMLElement {
   const item = el("button", "session-item");
   item.type = "button";
+  item.dataset.session = session.id;
   item.style.paddingLeft = `${10 + depth * 18}px`;
   item.setAttribute("aria-current", String(session.id === current?.id));
   item.append(el("span", "title", session.title));
@@ -322,7 +336,7 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
       { label: "Rename", run: () => void openSession(session.id).then(startRename) },
       { label: "Fork", run: () => void openSession(session.id).then(forkCurrent) },
       { label: session.archivedAt ? "Unarchive" : "Archive", run: () => void setArchived(session.id, !session.archivedAt) },
-      { label: "Delete…", run: () => askToDelete(session) },
+      { label: "Delete…", run: () => askToDelete(app.sessions.find(({ id }) => id === session.id) ?? session) },
     ]);
   });
   return item;
@@ -435,12 +449,12 @@ function sessionRows(session: SessionRow, depth: number, listed: Set<string>): H
 function renderSessions(): void {
   const query = searchInput.hidden ? "" : searchInput.value.trim().toLowerCase();
   if (app.sessions.length === 0) {
-    sessionList.replaceChildren(el("p", "empty", "No sessions yet."));
+    showRows(sessionList, [el("p", "empty", "No sessions yet.")]);
     return;
   }
   if (query) {
     const matches = app.sessions.filter((session) => session.title.toLowerCase().includes(query));
-    sessionList.replaceChildren(...(matches.length > 0 ? matches.map((session) => sessionItem(session, 0, [])) : [el("p", "empty", "No matches.")]));
+    showRows(sessionList, matches.length > 0 ? matches.map((session) => sessionItem(session, 0, [])) : [el("p", "empty", "No matches.")]);
     return;
   }
   const listed = app.sessions.filter((session) => showArchived || !session.archivedAt);
@@ -452,7 +466,7 @@ function renderSessions(): void {
     showArchived = !showArchived;
     renderSessions();
   });
-  sessionList.replaceChildren(...roots.flatMap((root) => sessionRows(root, 0, ids)), ...(archived > 0 ? [toggle] : []));
+  showRows(sessionList, [...roots.flatMap((root) => sessionRows(root, 0, ids)), ...(archived > 0 ? [toggle] : [])]);
 }
 
 /** Every account at a glance: one usage bar each. Which account the open session uses is picked under the message box. */
@@ -1827,6 +1841,7 @@ function attentionSection(): HTMLElement {
     ...items.map((item) => {
       const row = el("button", "attention-row");
       row.type = "button";
+      row.dataset.session = item.open;
       const words = el("span", "grow");
       words.append(el("span", "title", item.session.title), el("span", "reason", item.reason));
       row.append(el("span", `dot ${item.tone}`), words);
@@ -2129,6 +2144,7 @@ function panelTabBar(tabs: PanelTab[], active: string): HTMLElement {
   for (const tab of tabs) {
     const button = el("button", `panel-tab${active === tab.id ? " active" : ""}`);
     button.type = "button";
+    button.dataset.tab = tab.id;
     button.title = tab.title;
     const close = el("span", "close", "×");
     close.title = "Close";
@@ -2385,6 +2401,7 @@ function overviewSections(): HTMLElement[] {
     if (parent) {
       const link = el("button", "panel-row");
       link.type = "button";
+      link.dataset.session = parent.id;
       link.append(icon("task"), el("span", "grow", `${session.reviewOf ? "Reviews the work of" : "Sub-session of"} ${parent.title}`));
       link.addEventListener("click", () => void openSession(parent.id));
       top.append(link);
@@ -2404,6 +2421,7 @@ function overviewSections(): HTMLElement[] {
           ...children.map((child) => {
             const row = el("button", "panel-row");
             row.type = "button";
+            row.dataset.session = child.id;
             row.append(icon("task"), el("span", "grow", child.title));
             if (child.activity !== "idle") row.append(el("span", `dot ${child.activity}`));
             row.addEventListener("click", () => void openSession(child.id));
@@ -2433,12 +2451,11 @@ function renderPanel(): void {
   const wanted = current ? activePanelTab.get(current.id) : undefined;
   const tab = tabs.find((candidate) => candidate.id === wanted);
   const bar = tabs.length > 0 ? panelTabBar(tabs, tab?.id ?? "overview") : null;
-  if (tab && tab.body.parentElement === panel) {
+  if (!tab) showRows(panel, [...(bar ? [bar] : []), ...overviewSections()]);
+  else if (tab.body.parentElement === panel) {
     for (const child of [...panel.children]) if (child !== tab.body) child.remove();
     if (bar) panel.insertBefore(bar, tab.body);
-  } else {
-    panel.replaceChildren(...(bar ? [bar] : []), ...(tab ? [tab.body] : overviewSections()));
-  }
+  } else panel.replaceChildren(...(bar ? [bar] : []), tab.body);
   renderAccounts();
 }
 
