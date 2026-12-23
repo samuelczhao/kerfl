@@ -7,10 +7,11 @@ import { MAX_WAKE_MINUTES, MAX_WAKE_UPS, type Engine } from "./engine.ts";
 import { DEFAULT_ROUNDS, MAX_ROUNDS, parseFinishLine } from "./finish-line.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
+import { parseReview } from "./review.ts";
 import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { EFFORTS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
+import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -72,6 +73,18 @@ const TOOLS = [
           minimum: 1,
           maximum: MAX_ROUNDS,
           description: `How many rounds of work the sub-session gets to reach the finish line before KerfL stops it and reports. Defaults to ${DEFAULT_ROUNDS}.`,
+        },
+        review: {
+          type: "boolean",
+          description:
+            "Have a separate reviewer check the work before its report reaches you. The reviewer is a fresh agent on the strong model that sees only your brief, the report and the change, and can edit nothing. " +
+            `Findings that matter go back to the sub-session to fix or answer, for at most ${REVIEW_ROUNDS} looks, and the report starts with the outcome. ` +
+            "Set it for work that changes code, or anything else that is costly to get wrong. Leave it out for mechanical or read-only work, where it only costs time. It does not replace your own check.",
+        },
+        reviewer_vendor: {
+          type: "string",
+          enum: ["claude", "codex"],
+          description: "Whose agent reviews, when review is true. Defaults to the vendor that did the work. Choose the other one for a second opinion.",
         },
       },
       required: ["title", "prompt"],
@@ -359,6 +372,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
       effort: choice(args.effort),
       vendor: choice(args.vendor),
       finishLine: parseFinishLine({ doneWhen: args.done_when, checkCommand: args.check_command, maxRounds: args.max_rounds }),
+      review: parseReview({ review: args.review, reviewerVendor: args.reviewer_vendor }),
       title: args.title,
       prompt: args.prompt,
       worktree: args.worktree === true,
@@ -374,6 +388,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
         model: child.model,
         effort: child.effort,
         ...(child.finishLine ? { finish_line: `KerfL keeps it working until this is met, for at most ${child.finishLine.maxRounds} rounds.` } : {}),
+        ...(child.review ? { review: "A separate reviewer checks the work before the report reaches you, so it takes longer to arrive." } : {}),
         note: "Started. Its report will arrive as a message when its turn ends; do not poll for it.",
       }),
     );

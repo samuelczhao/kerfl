@@ -6,6 +6,7 @@ import type {
   FinishLine,
   Message,
   MessageRole,
+  Review,
   Session,
   SessionItem,
   SessionItemBody,
@@ -80,6 +81,8 @@ export class Store {
     if (!columns.includes("imported_until")) this.db.exec("ALTER TABLE sessions ADD COLUMN imported_until INTEGER");
     if (!columns.includes("archived_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN archived_at INTEGER");
     if (!columns.includes("finish_line")) this.db.exec("ALTER TABLE sessions ADD COLUMN finish_line TEXT");
+    if (!columns.includes("review")) this.db.exec("ALTER TABLE sessions ADD COLUMN review TEXT");
+    if (!columns.includes("review_of")) this.db.exec("ALTER TABLE sessions ADD COLUMN review_of TEXT");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
@@ -105,6 +108,8 @@ export class Store {
     parentId?: string | null;
     branch?: string | null;
     finishLine?: FinishLine | null;
+    review?: Review | null;
+    reviewOf?: string | null;
     createdAt?: number;
   }): Session {
     const now = input.createdAt ?? Date.now();
@@ -114,6 +119,8 @@ export class Store {
       branch: null,
       effort: null,
       finishLine: null,
+      review: null,
+      reviewOf: null,
       ...input,
       archivedAt: null,
       contextUsed: null,
@@ -124,8 +131,8 @@ export class Store {
     };
     this.db
       .query(
-        `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch, effort, finish_line)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (id, title, cwd, vendor, account_id, model, access, created_at, updated_at, parent_id, branch, effort, finish_line, review, review_of)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -141,6 +148,8 @@ export class Store {
         session.branch,
         session.effort,
         session.finishLine ? JSON.stringify(session.finishLine) : null,
+        session.review ? JSON.stringify(session.review) : null,
+        session.reviewOf,
       );
     return session;
   }
@@ -207,6 +216,10 @@ export class Store {
 
   setFinishLine(id: string, line: FinishLine): void {
     this.db.query("UPDATE sessions SET finish_line = ? WHERE id = ?").run(JSON.stringify(line), id);
+  }
+
+  setReview(id: string, review: Review): void {
+    this.db.query("UPDATE sessions SET review = ? WHERE id = ?").run(JSON.stringify(review), id);
   }
 
   setTodos(id: string, items: TodoItem[]): void {
@@ -648,6 +661,8 @@ function toSession(row: Record<string, any>): Session {
     contextWindow: row.context_window ?? null,
     suggestion: row.suggestion ?? null,
     finishLine: row.finish_line ? (JSON.parse(row.finish_line) as FinishLine) : null,
+    review: row.review ? (JSON.parse(row.review) as Review) : null,
+    reviewOf: row.review_of ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

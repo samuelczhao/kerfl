@@ -113,6 +113,8 @@ export interface TurnRequest {
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
+  /** Set for a reviewer's turn: the folders that hold the work under review, which nothing the agent does may change. */
+  reviewedFolders?: string[];
   /** Called for each shell command the agent runs itself, those of its subagents left out. */
   onCommand?(run: CommandRun): void;
   /**
@@ -191,6 +193,8 @@ export interface Driver {
   vendor: Vendor;
   /** True when `forkNative` is honoured; otherwise a fork starts from the transcript. */
   forksNativeSessions?: boolean;
+  /** True when a turn with `reviewedFolders` can run commands that write elsewhere; otherwise a reviewer's access is `read`. */
+  reviewsWithCommands?: boolean;
   runTurn(request: TurnRequest): Promise<TurnResult>;
   /** The command that opens the vendor's own interactive app on this conversation. */
   terminalCommand?(request: TerminalRequest): TerminalCommand;
@@ -280,6 +284,53 @@ export interface FinishLine {
 /** How a note in the transcript starts when it is KerfL's own word on a finish line rather than another session's message. */
 export const FINISH_LINE_NOTE = "[Finish line checked by KerfL";
 
+/** How much a reviewer's finding matters. Only `minor` ones do not keep the work from passing. */
+export const SEVERITIES = ["critical", "important", "minor"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+export interface ReviewFinding {
+  severity: Severity;
+  /** The file, with the line when there is one, as "src/a.ts:12"; null for something that is in no file. */
+  where: string | null;
+  problem: string;
+}
+
+/** Whether a finding keeps the work from passing. */
+export function matters(finding: ReviewFinding): boolean {
+  return finding.severity !== "minor";
+}
+
+/** How often a reviewer looks at one piece of work: once, and again after the sub-session answered its findings. */
+export const REVIEW_ROUNDS = 2;
+
+/** How a separate reviewer checks a sub-session's work before its report goes to its lead, and where that stands. */
+export interface Review {
+  /** Whose agent reviews, or null for the sub-session's own vendor. */
+  vendor: Vendor | null;
+  /**
+   * `waiting` until the work is done, `reviewing` while the reviewer looks, `fixing` while the sub-session answers its
+   * findings; then `passed`, `findings` when some that matter are still open, or `failed` when no verdict could be had.
+   */
+  state: "waiting" | "reviewing" | "fixing" | "passed" | "findings" | "failed";
+  /** Looks that ended with a verdict. */
+  rounds: number;
+  /** What the last look found, the most serious first. */
+  findings: ReviewFinding[];
+  /** The session that reviews, or null before the first look. */
+  reviewerId: string | null;
+  /** Why no verdict could be had, when `failed`. */
+  failure: string | null;
+  /** The commit that was checked out when the work began, or null outside a git repository. */
+  base: string | null;
+  /** What the work looked like at the last look, to tell whether it changed since; null before the first. */
+  seen: string | null;
+  /** The message that began the turn under review; the replies after it are its report. */
+  fromSeq: number;
+}
+
+/** How a note in the transcript starts when it carries a reviewer's findings. */
+export const REVIEW_NOTE = "[Reviewed by KerfL";
+
 export interface Session {
   id: string;
   title: string;
@@ -302,6 +353,10 @@ export interface Session {
   suggestion: string | null;
   /** What its lead said this sub-session must reach, or null when it set nothing. */
   finishLine: FinishLine | null;
+  /** How this sub-session's work is reviewed before its lead hears of it, or null when its lead asked for no review. */
+  review: Review | null;
+  /** The session whose work this one reviews, or null for any other session. A reviewer can change nothing there. */
+  reviewOf: string | null;
   createdAt: number;
   updatedAt: number;
 }
