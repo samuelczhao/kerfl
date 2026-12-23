@@ -11,7 +11,8 @@ import { Store } from "../src/server/store.ts";
  * Runs the real engine and Claude driver against a stand-in `claude` program. On account A it answers, leaves a
  * background task running, and has its next request rejected for usage, with the lines Claude Code 2.1.353 printed
  * for a real rejection. It then stays up as Claude Code does, until it is told to stop. On account B it answers all
- * the messages that wait together at once, and echoes each only when it has an id, as Claude Code does.
+ * the messages that wait together at once, and echoes each only when it has an id, as Claude Code does. The run on B
+ * must carry `--allow-account-switch`, without which Claude Code 2.1.341 and later refuses another account's conversation.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
@@ -29,7 +30,7 @@ const onA = process.env.FAKE_ACCOUNT === "a";
 const waiting = [];
 const answer = () => {
   const read = waiting.splice(0);
-  log({ read: read.map((message) => message.message.content) });
+  log({ read: read.map((message) => message.message.content), switchAllowed: process.argv.includes("--allow-account-switch") });
   const echoed = read.every((message) => message.uuid) ? read : read.slice(-1);
   for (const { uuid, message } of echoed) out({ type: "user", isReplay: true, uuid, message });
   if (onA) {
@@ -88,8 +89,10 @@ test("a turn whose account runs out while a background task is alive moves to th
 
   expect(settled).toBe(true);
   expect(store.requireSession(session.id).accountId).toBe("b");
-  const steps = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { account: string; read?: string[]; ended?: string });
+  const steps = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { account: string; read?: string[]; ended?: string; switchAllowed?: boolean });
   expect(steps.map((step) => `${step.account}: ${step.ended ?? "read"}`)).toEqual(["a: read", "a: SIGTERM", "b: read"]);
+  expect(steps[0]!.switchAllowed).toBe(false);
+  expect(steps[2]!.switchAllowed).toBe(true);
   const [resumed, report] = steps[2]!.read!;
   expect(resumed).toContain("cut off before it finished");
   expect(resumed).toContain("1 background task running, which stopped with it");

@@ -777,7 +777,9 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
     if (request.model) cmd.push("--model", request.model);
     if (request.effort) cmd.push("--effort", request.effort);
-    if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId);
+    // Since 2.1.341 Claude Code stops a print-mode run that resumes a conversation started on another account,
+    // unless it is told the move is meant. Moving a conversation to the next account is what KerfL does.
+    if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId, "--allow-account-switch");
     if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
     if (request.toolServerUrl) {
       const servers = { mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } };
