@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -113,24 +113,108 @@ export interface FolderStatus {
   base: BranchBase | null;
 }
 
+/** What is checked out in a working folder. */
+interface Checkout {
+  cwd: string;
+  head: string;
+  /** Null when no branch is checked out. */
+  branch: string | null;
+  /** The repository's own folder, which worktrees share. */
+  gitFolder: string;
+  /** Two readings with the same mark have the same tracked changes against any commit. Null when git cannot tell that cheaply. */
+  mark: string | null;
+}
+
+/** What tells one state of a file from another, without reading it. */
+function fileStamp(path: string): string {
+  try {
+    const { ino, mode, size, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true });
+    return [ino, mode, size, mtimeNs, ctimeNs].join(" ");
+  } catch {
+    return "none";
+  }
+}
+
+/**
+ * Reads what is checked out in a folder, or null when it is not a git repository with a commit. It asks git only what
+ * git answers without opening a stored commit or file, which in a large repository takes most of the time.
+ *
+ * The mark is made of all that a diff between a commit and the folder depends on: the commit, the index, the files that
+ * no longer match the index, and git's settings and attributes. It has to be read before the diff it is kept with, so
+ * that a change in between makes the next mark differ.
+ */
+async function readCheckout(cwd: string): Promise<Checkout | null> {
+  const [where, edited, settings] = await Promise.all([
+    git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "index", "HEAD", "--abbrev-ref", "HEAD", "--show-toplevel"]),
+    git(cwd, ["diff-files", "-z"]),
+    git(cwd, ["config", "--list", "-z"]),
+  ]);
+  const [gitFolder = "", index = "", head = "", branch = "", top = ""] = where.out.split("\n");
+  if (!/^[0-9a-f]{40,64}$/.test(head)) return null;
+
+  // Each edited file is an entry such as ":100644 100644 <hash> <hash> M" and then its path.
+  const entries = edited.out.split("\0");
+  const files = entries.filter((_, at) => at % 2 === 1);
+  const hasSubmodule = entries.some((entry, at) => at % 2 === 0 && /^:(160000|\d+ 160000)/.test(entry));
+  const folders = new Set([""]);
+  for (const file of files) for (let at = file.indexOf("/"); at !== -1; at = file.indexOf("/", at + 1)) folders.add(file.slice(0, at));
+  const attributes = [
+    join(gitFolder, "info/attributes"),
+    join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "git/attributes"),
+    ...[...folders].map((folder) => join(top, folder, ".gitattributes")),
+  ];
+  const stamps = [index, ...files.map((file) => join(top, file)), ...attributes].map(fileStamp);
+  const facts = [head, edited.out, settings.out, ...stamps].join("\n");
+  const mark = top && edited.ok && !hasSubmodule ? new Bun.CryptoHasher("sha256").update(facts).digest("hex") : null;
+  return { cwd, head, branch: branch === "HEAD" ? null : branch, gitFolder, mark };
+}
+
+const FOLDERS_REMEMBERED = 30;
+/** The answers read for the newest mark of each folder, the folder asked about last at the end. */
+const remembered = new Map<string, { mark: string; answers: Map<string, unknown> }>();
+
+/** Gives the answer `ask` gave before when the folder's mark is still the same, else asks. A null answer is not kept. */
+async function unlessKnown<T>({ cwd, mark }: Checkout, question: string, ask: () => Promise<T | null>): Promise<T | null> {
+  if (mark === null) return ask();
+  const last = remembered.get(cwd);
+  const { answers } = last?.mark === mark ? last : { answers: new Map<string, unknown>() };
+  remembered.delete(cwd);
+  remembered.set(cwd, { mark, answers });
+  if (remembered.size > FOLDERS_REMEMBERED) remembered.delete(remembered.keys().next().value!);
+  if (answers.has(question)) return answers.get(question) as T;
+  const answer = await ask();
+  if (answer !== null) answers.set(question, answer);
+  return answer;
+}
+
+/** One reading of a folder for the page. Each part is a promise of its own, so nothing waits for a part it does not need. */
+function readFolder(cwd: string) {
+  const checkout = readCheckout(cwd);
+  const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard"]).then(({ out }) => (out ? out.split("\n") : []));
+  const base = checkout.then((at) => (at?.branch ? branchBase(at, at.branch) : null));
+  const rows = checkout.then((at) =>
+    at &&
+    unlessKnown(at, "numstat", async () => {
+      const numstat = await git(cwd, ["diff", "--numstat", at.head, "--"]);
+      return numstat.ok ? numstat.out.split("\n").filter(Boolean).map((line) => line.split("\t")) : null;
+    }),
+  );
+  const status = Promise.all([checkout, untracked, base, rows]).then(([at, files, from, changed]): FolderStatus | null => {
+    if (!at) return null;
+    return {
+      branch: at.branch,
+      filesChanged: (changed?.length ?? 0) + files.length,
+      linesAdded: (changed ?? []).reduce((sum, row) => sum + (Number(row[0]) || 0), 0),
+      linesRemoved: (changed ?? []).reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
+      base: from,
+    };
+  });
+  return { checkout, untracked, base, status };
+}
+
 /** The branch, its base and the uncommitted changes of a working folder, or null when it is not a git repository. */
 export async function folderStatus(cwd: string): Promise<FolderStatus | null> {
-  const checkedOut = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (!checkedOut.ok) return null;
-  const branch = checkedOut.out === "HEAD" ? null : checkedOut.out;
-  const [numstat, untracked, base] = await Promise.all([
-    git(cwd, ["diff", "--numstat", "HEAD"]),
-    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
-    branch ? branchBase(cwd, branch) : null,
-  ]);
-  const rows = numstat.out ? numstat.out.split("\n").map((line) => line.split("\t")) : [];
-  return {
-    branch,
-    filesChanged: rows.length + (untracked.out ? untracked.out.split("\n").length : 0),
-    linesAdded: rows.reduce((sum, row) => sum + (Number(row[0]) || 0), 0),
-    linesRemoved: rows.reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
-    base,
-  };
+  return readFolder(cwd).status;
 }
 
 interface RefMove {
@@ -229,15 +313,13 @@ async function workStart(cwd: string, gitFolder: string, head: string, moves: Re
 const knownBases = new Map<string, { key: string; base: BranchBase | null }>();
 
 /**
- * What the branch checked out in `cwd` is measured against. A branch KerfL made for a worktree is measured against the
+ * What the branch checked out in a folder is measured against. A branch KerfL made for a worktree is measured against the
  * branch it was cut from, else the one the repository's main working folder is on; any other against the default
  * branch. Null on the default branch itself and when none of those exists.
  */
-async function branchBase(cwd: string, branch: string): Promise<BranchBase | null> {
-  const [where, standard] = await Promise.all([git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir", "HEAD"]), defaultBranch(cwd)]);
+async function branchBase({ cwd, head, gitFolder }: Checkout, branch: string): Promise<BranchBase | null> {
+  const [standard, moves] = await Promise.all([defaultBranch(cwd), reflog(gitFolder, `refs/heads/${branch}`)]);
   if (branch === standard) return null;
-  const [gitFolder = "", head = ""] = where.out.split("\n");
-  const moves = await reflog(gitFolder, `refs/heads/${branch}`);
   const made = branch.startsWith("kerfl/");
   const cut = made ? moves.findLast((move) => move.action.startsWith("branch: Created from ")) : undefined;
   const names = made ? [cut?.action.split(" refs/heads/")[1], await mainFolderBranch(gitFolder), standard] : [standard];
@@ -311,13 +393,14 @@ export interface FolderDiff {
   linesRemoved: number;
 }
 
+type TrackedDiff = Omit<FolderDiff, "untracked">;
+
 /** Splits what git prints for `DIFF_OPTIONS` into its totals and the diff, cut at the size cap. */
-function readDiff(out: string, untracked: string[]): FolderDiff {
+function readDiff(out: string): TrackedDiff {
   const totals = /^ ?(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$/m.exec(out);
   const diff = (totals ? out.slice(totals.index + totals[0].length).trimStart() : out).replace(FULL_INDEX_LINE, "$1$2");
   return {
     diff: diff.slice(0, DIFF_CHARS),
-    untracked,
     truncated: diff.length > DIFF_CHARS,
     filesChanged: Number(totals?.[1] ?? 0),
     linesAdded: Number(totals?.[2] ?? 0),
@@ -325,13 +408,12 @@ function readDiff(out: string, untracked: string[]): FolderDiff {
   };
 }
 
-/** The changes of a working folder against the commit `since`, uncommitted ones included, or null when it is not a git repository with that commit. */
-export async function folderDiff(cwd: string, since = "HEAD"): Promise<FolderDiff | null> {
-  const [diff, untracked] = await Promise.all([
-    git(cwd, ["diff", ...DIFF_OPTIONS, since, "--"]),
-    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
-  ]);
-  return diff.ok ? readDiff(diff.out, untracked.out ? untracked.out.split("\n") : []) : null;
+/** The changes to a folder's tracked files since a commit, uncommitted ones included, or null when git does not have that commit. */
+function trackedDiff(at: Checkout, since: string): Promise<TrackedDiff | null> {
+  return unlessKnown(at, `diff ${since}`, async () => {
+    const diff = await git(at.cwd, ["diff", ...DIFF_OPTIONS, since, "--"]);
+    return diff.ok ? readDiff(diff.out) : null;
+  });
 }
 
 export interface BranchCommit {
@@ -367,19 +449,32 @@ export type FolderChanges = { folder: FolderStatus } & (
  * the branch when it has commits and nothing is uncommitted. Null when there is no such commit or no git repository.
  */
 export async function folderChanges(cwd: string, asked: string | null = null): Promise<FolderChanges | null> {
-  const [folder, uncommitted] = await Promise.all([folderStatus(cwd), !asked || asked === "uncommitted" ? folderDiff(cwd) : null]);
-  if (!folder) return null;
-  const { base } = folder;
+  const { checkout, untracked, base, status } = readFolder(cwd);
   if (asked && /^[0-9a-f]{7,64}$/.test(asked)) {
-    const [[commit], shown] = await Promise.all([readCommits(cwd, ["-n", "1", asked]), git(cwd, ["show", "--format=", "-m", "--first-parent", ...DIFF_OPTIONS, asked, "--"])]);
-    return commit && shown.ok ? { folder, view: "commit", commit, diff: readDiff(shown.out, []) } : null;
+    const [folder, [commit], shown] = await Promise.all([
+      status,
+      readCommits(cwd, ["-n", "1", asked]),
+      git(cwd, ["show", "--format=", "-m", "--first-parent", ...DIFF_OPTIONS, asked, "--"]),
+    ]);
+    return folder && commit && shown.ok ? { folder, view: "commit", commit, diff: { ...readDiff(shown.out), untracked: [] } } : null;
   }
-  if (base && asked === "commits") {
-    return { folder, view: "commits", commits: await readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${base.commit}..HEAD`]) };
+  if (asked === "commits") {
+    const [folder, commits] = await Promise.all([status, base.then((from) => from && readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${from.commit}..HEAD`]))]);
+    if (folder && commits) return { folder, view: "commits", commits };
   }
-  const branch = base && (asked === "branch" || (asked !== "uncommitted" && folder.filesChanged === 0 && base.commits > 0));
-  const diff = branch ? await folderDiff(cwd, base.commit) : (uncommitted ?? (await folderDiff(cwd)));
-  return diff && { folder, view: branch ? "branch" : "uncommitted", diff };
+  const read = async (view: "uncommitted" | "branch") => {
+    const [at, from] = await Promise.all([checkout, view === "branch" ? base : null]);
+    const since = view === "branch" ? from?.commit : at?.head;
+    return at && since ? trackedDiff(at, since) : null;
+  };
+  // The view asked for is read along with the status, which only then tells whether the folder has that view.
+  const expected = asked === "branch" ? "branch" : "uncommitted";
+  const [folder, files, first] = await Promise.all([status, untracked, read(expected)]);
+  if (!folder) return null;
+  const branch = folder.base !== null && (asked === "branch" || (asked !== "uncommitted" && folder.filesChanged === 0 && folder.base.commits > 0));
+  const view = branch ? "branch" : "uncommitted";
+  const diff = view === expected ? first : await read(view);
+  return diff && { folder, view, diff: { ...diff, untracked: files } };
 }
 
 const MENTION_LIMIT = 20_000;
