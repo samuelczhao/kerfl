@@ -25,13 +25,14 @@ export async function checkpointWorkingFolder(cwd: string, name: string): Promis
 }
 
 /**
- * Creates a git worktree at `path` on a new branch cut from the current commit of the repository at `cwd`.
+ * Creates a git worktree at `path` on a new branch cut from the current commit of the repository at `cwd`. It is cut
+ * by the name of the branch `cwd` is on, which git then keeps in the new branch's reflog, where `branchBase` reads it.
  * @throws {Error} when `cwd` is not a git repository with a commit, or git refuses the worktree.
  */
 export async function addWorktree(cwd: string, path: string, branch: string): Promise<void> {
-  const proc = Bun.spawn(["git", "-C", cwd, "worktree", "add", "-b", branch, path, "HEAD"], { stdout: "ignore", stderr: "pipe" });
-  const stderr = await new Response(proc.stderr).text();
-  if ((await proc.exited) !== 0) throw new Error(`Could not create a worktree: ${stderr.trim().split("\n").at(-1) ?? "git failed"}`);
+  const from = await git(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+  const added = await git(cwd, ["worktree", "add", "--no-track", "-b", branch, path, from.ok ? from.out : "HEAD"]);
+  if (!added.ok) throw new Error(`Could not create a worktree: ${added.err.split("\n").at(-1) || "git failed"}`);
 }
 
 /**
@@ -77,51 +78,245 @@ export async function removeWorktree(path: string, branch: string): Promise<stri
   return null;
 }
 
+/** What a branch is measured against, and where its own work starts. */
+export interface BranchBase {
+  /** The branch it left, such as main. */
+  name: string;
+  /** The commit its own work starts from. */
+  commit: string;
+  /** How many commits it has since `commit`. */
+  commits: number;
+  /** How many of those the branch it left does not have; zero once all are merged. */
+  ahead: number;
+}
+
 export interface FolderStatus {
   branch: string | null;
   filesChanged: number;
   linesAdded: number;
   linesRemoved: number;
+  /** Null on the default branch, with no branch checked out, and when there is nothing to measure the branch against. */
+  base: BranchBase | null;
 }
 
-/** The branch and uncommitted changes of a working folder, or null when it is not a git repository. */
+/** The branch, its base and the uncommitted changes of a working folder, or null when it is not a git repository. */
 export async function folderStatus(cwd: string): Promise<FolderStatus | null> {
-  const branch = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (!branch.ok) return null;
-  const [numstat, untracked] = await Promise.all([
+  const checkedOut = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (!checkedOut.ok) return null;
+  const branch = checkedOut.out === "HEAD" ? null : checkedOut.out;
+  const [numstat, untracked, base] = await Promise.all([
     git(cwd, ["diff", "--numstat", "HEAD"]),
     git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+    branch ? branchBase(cwd, branch) : null,
   ]);
   const rows = numstat.out ? numstat.out.split("\n").map((line) => line.split("\t")) : [];
   return {
-    branch: branch.out === "HEAD" ? null : branch.out,
+    branch,
     filesChanged: rows.length + (untracked.out ? untracked.out.split("\n").length : 0),
     linesAdded: rows.reduce((sum, row) => sum + (Number(row[0]) || 0), 0),
     linesRemoved: rows.reduce((sum, row) => sum + (Number(row[1]) || 0), 0),
+    base,
   };
 }
 
+interface RefMove {
+  /** What the ref pointed at after the move. */
+  commit: string;
+  /** What moved it, in git's words, such as "commit: Fix it" or "merge main: Fast-forward". */
+  action: string;
+}
+
+/** The moves of `ref` git still remembers, newest first. */
+async function reflog(cwd: string, ref: string): Promise<RefMove[]> {
+  const log = await git(cwd, ["log", "--walk-reflogs", "--format=%H %gs", ref, "--"]);
+  if (!log.ok || !log.out) return [];
+  return log.out.split("\n").map((line) => {
+    const [commit = "", ...action] = line.split(" ");
+    return { commit, action: action.join(" ") };
+  });
+}
+
+/** Where branch `name` is, here and on origin: either copy can be behind the other. */
+async function branchTips(cwd: string, name: string): Promise<{ ref: string; commit: string }[]> {
+  const refs = [`refs/heads/${name}`, `refs/remotes/origin/${name}`];
+  const found = await git(cwd, ["for-each-ref", "--format=%(refname) %(objectname)", ...refs]);
+  return found.out.split("\n").flatMap((line) => {
+    const [ref = "", commit = ""] = line.split(" ");
+    return refs.includes(ref) ? [{ ref, commit }] : [];
+  });
+}
+
+/** The repository's default branch: the one origin names, else main or master, whichever there is. */
+async function defaultBranch(cwd: string): Promise<string | null> {
+  const origin = await git(cwd, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+  if (origin.ok) return origin.out.slice("origin/".length);
+  for (const name of ["main", "master"]) if ((await branchTips(cwd, name)).length > 0) return name;
+  return null;
+}
+
+/** The branch the repository's main working folder is on. */
+async function mainFolderBranch(cwd: string): Promise<string | null> {
+  const common = await git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const branch = await git(common.out, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  return branch.ok ? branch.out : null;
+}
+
+async function isAncestor(cwd: string, commit: string, of: string): Promise<boolean> {
+  return (await git(cwd, ["merge-base", "--is-ancestor", commit, of])).ok;
+}
+
+/** What `ref` pointed at before it had `commit`, or null when git no longer remembers. */
+async function tipBefore(cwd: string, ref: string, commit: string): Promise<string | null> {
+  const [moves, since] = await Promise.all([reflog(cwd, ref), git(cwd, ["rev-list", "--ancestry-path", `${commit}..${ref}`])]);
+  const having = new Set([commit, ...since.out.split("\n")]);
+  return moves.find((move) => !having.has(move.commit))?.commit ?? null;
+}
+
+const PLAIN_COMMIT = /^(commit(?! \(merge\))|cherry-pick|revert|am)\b/;
+const MERGE_COMMIT = /^commit \(merge\)|: Merge made by /;
+
+/**
+ * The commit where the work of the branch at `head` starts, given its reflog and the `tips` of the branch it left.
+ *
+ * That is their merge-base, with two corrections. Once the work is merged the merge-base is `head` itself, so the
+ * other branch is taken as it was before it had `head`. And when only the first part was merged, the start is where
+ * the branch last landed on a commit from elsewhere (cut, moved forward, rebased), if that is earlier.
+ */
+async function workStart(cwd: string, head: string, moves: RefMove[], tips: { ref: string; commit: string }[]): Promise<string | null> {
+  const landing = moves.find((move) => !PLAIN_COMMIT.test(move.action));
+  const landedOn = landing && (/ onto ([0-9a-f]{40,64})$/.exec(landing.action)?.[1] ?? landing.commit);
+  let start = (await git(cwd, ["merge-base", head, ...tips.map((tip) => tip.commit)])).out;
+  if (!start) return null;
+  if (start === head) {
+    const ownWork = moves.length > 0 && (landedOn !== head || MERGE_COMMIT.test(landing!.action));
+    if (!ownWork) return head;
+    const before = (await Promise.all(tips.map((tip) => tipBefore(cwd, tip.ref, head)))).filter((tip) => tip !== null);
+    if (before.length > 0) start = (await git(cwd, ["merge-base", head, ...before])).out || head;
+  }
+  return landedOn && (await isAncestor(cwd, landedOn, start)) ? landedOn : start;
+}
+
+/** The last answer per folder, so git walks the commits between a branch and its base only after one of them moved. */
+const knownBases = new Map<string, { key: string; base: BranchBase | null }>();
+
+/**
+ * What the branch checked out in `cwd` is measured against. A branch KerfL made for a worktree is measured against the
+ * branch it was cut from, else the one the repository's main working folder is on; any other against the default
+ * branch. Null on the default branch itself and when none of those exists.
+ */
+async function branchBase(cwd: string, branch: string): Promise<BranchBase | null> {
+  const [head, standard, moves] = await Promise.all([git(cwd, ["rev-parse", "HEAD"]), defaultBranch(cwd), reflog(cwd, `refs/heads/${branch}`)]);
+  if (branch === standard) return null;
+  const made = branch.startsWith("kerfl/");
+  const cut = made ? moves.findLast((move) => move.action.startsWith("branch: Created from ")) : undefined;
+  const names = made ? [cut?.action.split(" refs/heads/")[1], await mainFolderBranch(cwd), standard] : [standard];
+  for (const name of names) {
+    if (!name || name === branch) continue;
+    const tips = await branchTips(cwd, name);
+    if (tips.length === 0) continue;
+
+    const key = [branch, head.out, name, ...tips.map((tip) => tip.commit)].join(" ");
+    const known = knownBases.get(cwd);
+    if (known?.key === key) return known.base;
+    let commit = await workStart(cwd, head.out, moves, tips);
+    // The branch it was cut from may have been rewritten or replaced since; nothing before the cut is this branch's work.
+    if (commit && cut && (await isAncestor(cwd, commit, cut.commit)) && (await isAncestor(cwd, cut.commit, head.out))) commit = cut.commit;
+    let base: BranchBase | null = null;
+    if (commit) {
+      const [commits, ahead] = await Promise.all([
+        git(cwd, ["rev-list", "--count", `${commit}..${head.out}`]),
+        git(cwd, ["rev-list", "--count", head.out, "--not", commit, ...tips.map((tip) => tip.commit)]),
+      ]);
+      base = { name, commit, commits: Number(commits.out), ahead: Number(ahead.out) };
+    }
+    knownBases.set(cwd, { key, base });
+    return base;
+  }
+  return null;
+}
+
 const DIFF_CHARS = 400_000;
+const DIFF_OPTIONS = ["--no-color", "--no-ext-diff", "--find-renames", "--shortstat", "--patch"];
 
 export interface FolderDiff {
   diff: string;
   untracked: string[];
   truncated: boolean;
+  /** Counts of the whole diff, also when `diff` is cut short. Untracked files are not in them. */
+  filesChanged: number;
+  linesAdded: number;
+  linesRemoved: number;
 }
 
-/** The uncommitted changes of a working folder against its last commit, or null when it is not a git repository with a commit. */
-export async function folderDiff(cwd: string): Promise<FolderDiff | null> {
-  const head = await git(cwd, ["rev-parse", "--verify", "HEAD"]);
-  if (!head.ok) return null;
+/** Splits what git prints for `DIFF_OPTIONS` into its totals and the diff, cut at the size cap. */
+function readDiff(out: string, untracked: string[]): FolderDiff {
+  const totals = /^ ?(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$/m.exec(out);
+  const diff = totals ? out.slice(totals.index + totals[0].length).trimStart() : out;
+  return {
+    diff: diff.slice(0, DIFF_CHARS),
+    untracked,
+    truncated: diff.length > DIFF_CHARS,
+    filesChanged: Number(totals?.[1] ?? 0),
+    linesAdded: Number(totals?.[2] ?? 0),
+    linesRemoved: Number(totals?.[3] ?? 0),
+  };
+}
+
+/** The changes of a working folder against the commit `since`, uncommitted ones included, or null when it is not a git repository with that commit. */
+export async function folderDiff(cwd: string, since = "HEAD"): Promise<FolderDiff | null> {
   const [diff, untracked] = await Promise.all([
-    git(cwd, ["diff", "--no-color", "--no-ext-diff", "HEAD"]),
+    git(cwd, ["diff", ...DIFF_OPTIONS, since, "--"]),
     git(cwd, ["ls-files", "--others", "--exclude-standard"]),
   ]);
-  return {
-    diff: diff.out.slice(0, DIFF_CHARS),
-    untracked: untracked.out ? untracked.out.split("\n") : [],
-    truncated: diff.out.length > DIFF_CHARS,
-  };
+  return diff.ok ? readDiff(diff.out, untracked.out ? untracked.out.split("\n") : []) : null;
+}
+
+export interface BranchCommit {
+  hash: string;
+  subject: string;
+  body: string;
+  committedAt: number;
+}
+
+/** The commits `git log` finds for `range`, newest first. */
+async function readCommits(cwd: string, range: string[]): Promise<BranchCommit[]> {
+  const log = await git(cwd, ["log", "--format=%H%x1f%ct%x1f%s%x1f%b%x1e", ...range, "--"]);
+  if (!log.ok) return [];
+  return log.out.split("\x1e").flatMap((entry) => {
+    const [hash = "", seconds, subject = "", body = ""] = entry.trim().split("\x1f");
+    return hash ? [{ hash, subject, body: body.trim(), committedAt: Number(seconds) * 1000 }] : [];
+  });
+}
+
+const COMMITS_SHOWN = 200;
+
+/** One view of the diff tab, with the folder's status as it was read for it. */
+export type FolderChanges = { folder: FolderStatus } & (
+  | { view: "uncommitted" | "branch"; diff: FolderDiff }
+  | { view: "commits"; commits: BranchCommit[] }
+  | { view: "commit"; commit: BranchCommit; diff: FolderDiff }
+);
+
+/**
+ * What the diff tab shows for a working folder. `asked` is "uncommitted", "branch" (everything since the branch's base,
+ * uncommitted changes included), "commits" (the newest 200 since the base) or the hash of a commit, whose changes are
+ * then against its first parent. Without it, and for a view the folder does not have, it is the uncommitted changes, or
+ * the branch when it has commits and nothing is uncommitted. Null when there is no such commit or no git repository.
+ */
+export async function folderChanges(cwd: string, asked: string | null = null): Promise<FolderChanges | null> {
+  const folder = await folderStatus(cwd);
+  if (!folder) return null;
+  const { base } = folder;
+  if (asked && /^[0-9a-f]{7,64}$/.test(asked)) {
+    const [[commit], shown] = await Promise.all([readCommits(cwd, ["-n", "1", asked]), git(cwd, ["show", "--format=", "-m", "--first-parent", ...DIFF_OPTIONS, asked, "--"])]);
+    return commit && shown.ok ? { folder, view: "commit", commit, diff: readDiff(shown.out, []) } : null;
+  }
+  if (base && asked === "commits") {
+    return { folder, view: "commits", commits: await readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${base.commit}..HEAD`]) };
+  }
+  const branch = base && (asked === "branch" || (asked !== "uncommitted" && folder.filesChanged === 0 && base.commits > 0));
+  const diff = await folderDiff(cwd, branch ? base.commit : "HEAD");
+  return diff && { folder, view: branch ? "branch" : "uncommitted", diff };
 }
 
 const MENTION_LIMIT = 20_000;
