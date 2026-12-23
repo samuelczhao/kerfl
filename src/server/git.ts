@@ -3,8 +3,22 @@ import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+/**
+ * Finds the git to start. On a Mac `/usr/bin/git` only looks up the developer tools' own git and starts that, which
+ * takes longer than most reads do.
+ */
+async function findGit(): Promise<string> {
+  if (Bun.which("git") !== "/usr/bin/git" || !existsSync("/usr/bin/xcrun")) return "git";
+  const lookup = Bun.spawn(["/usr/bin/xcrun", "--find", "git"], { stdout: "pipe", stderr: "ignore" });
+  const path = (await new Response(lookup.stdout).text()).trim();
+  return (await lookup.exited) === 0 && path ? path : "git";
+}
+
+let foundGit: Promise<string> | undefined;
+
 async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
-  const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  const found = await (foundGit ??= findGit().catch(() => "git"));
+  const proc = Bun.spawn([existsSync(found) ? found : "git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
   return { ok: (await proc.exited) === 0, out: out.trim(), err: err.trim() };
 }
