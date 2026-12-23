@@ -469,6 +469,7 @@ const server = Bun.serve({
           family.map((member) => member.id),
           archive ? Date.now() : null,
         );
+        if (archive) stopEarly();
         engine.notifyChanged();
         return json(store.requireSession(request.params.id));
       }),

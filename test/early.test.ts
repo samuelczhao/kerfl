@@ -147,6 +147,17 @@ test("typing prepares exactly the turn that sending the message starts, in a new
   expect(lines("start")).toHaveLength(started);
 });
 
+test("deleting a session ends the process that waits in its folder", async () => {
+  const store = new Store(":memory:");
+  const engine = new Engine(store, { port: 0, accounts: [account] }, { claude: claudeDriver });
+  const session = store.createSession({ title: "New session", cwd: dir, vendor: "claude", accountId: "a", model: "opus", effort: "high", access: "auto" });
+  await engine.prepareTurn(session.id);
+  await until(() => lines("start").length === 1);
+  const waiting = lines("start")[0]!.split(" ")[1]!;
+  await engine.deleteSession(session.id);
+  await until(() => !alive(waiting));
+});
+
 test("a waiting process that was not used ends by itself once its input is closed", async () => {
   const pid = await prepared();
   stopEarly();

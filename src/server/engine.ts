@@ -1472,6 +1472,7 @@ export class Engine {
     const family = this.idleFamily(sessionId);
     const deleted = family.map((member) => member.id);
     this.store.deleteSessions(deleted);
+    stopEarly();
     for (const id of deleted) this.forget(id);
     this.changed();
 
