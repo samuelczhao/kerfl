@@ -114,10 +114,27 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
 ## Sub-sessions
 
 An agent can start sub-sessions, each a full session of its own, through four tools KerfL offers it:
-`start_session`, `list_sessions`, `send_message` and `read_session`. A sub-session starts on its parent's
-account, can be given its own git worktree and branch (under `~/.kerfl/worktrees`), and its reply is
-sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
+`start_session`, `list_sessions`, `send_message` and `read_session`. `list_sessions` says what each one is doing, or
+why it failed, how long ago it last showed activity, its model, effort and account, and how full its context is.
+A sub-session starts on its parent's account, can be given its own git worktree and branch (under
+`~/.kerfl/worktrees`), and its reply is sent to the parent when its turn ends. A parent that is answering gets it after that answer; one that only waits on
 background tasks gets it at once. The sidebar shows the family as a tree.
+
+KerfL also sends a session a note, marked as from KerfL, when one of its sub-sessions
+
+- failed a turn that is not reported to it, such as one you started there or one a restart cut off;
+- has waited 10 minutes for you to approve something or answer a question;
+- has shown nothing for 30 minutes while it works, or for an hour while a command or background task runs.
+
+Each is told once. Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
+except the "still running" line Claude Code prints every 30 seconds during a command. Time the Mac sleeps does not count
+as quiet. The times are `APPROVAL_NOTICE_MS`, `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
+
+**Wake-ups.** With `wake_me`, any session can have KerfL send it a note up to a day later, for example to check a CI run.
+It arrives as a message marked as the session's own wake-up and starts a turn if the session is idle. Claude Code's own
+wake-ups need a process that keeps running, which KerfL does not have between turns. A session can have five set at
+once. They show above the message box, where you can cancel each one; `/stop` clears them all, and so does Stop during
+a turn. They survive a restart of the engine.
 
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
@@ -181,7 +198,7 @@ two parts:
   the engine running; **Quit KerfL and Stop Engine** (⌥⌘Q) stops it too. **Restart Engine** picks up a new
   build; it ends open terminals, and what was said in them is copied into the chat first.
 
-While a turn is running or waits for usage, or a terminal is open, the engine holds `caffeinate -i`,
+While a turn is running or waits for usage, a wake-up is set, or a terminal is open, the engine holds `caffeinate -i`,
 so the Mac does not fall asleep on its own. Closing a laptop's lid still sleeps it.
 
 In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's

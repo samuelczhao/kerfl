@@ -184,7 +184,12 @@ const awake = new KeepAwake();
 
 setInterval(() => {
   for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
-  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns());
+  try {
+    engine.lookAfterSessions();
+  } catch (error) {
+    console.error("Could not look after the sessions:", error);
+  }
+  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns() || engine.hasWakeUps());
 }, TERMINAL_WATCH_MS);
 
 const ACCOUNT_QUESTION = "belongstoanotheraccount";
@@ -304,6 +309,7 @@ const server = Bun.serve({
         void engine.refreshIdentities(60_000);
         const replies = store.lastReplyTimes();
         const imported = store.importedUntilTimes();
+        const wakeUps = store.listWakeUps();
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
@@ -318,6 +324,7 @@ const server = Bun.serve({
               importedUntil: imported.get(session.id) ?? null,
               failedAt: engine.failedAt(session.id),
               usageWait: engine.usageWait(session.id),
+              wakeUps: wakeUps.filter((wakeUp) => wakeUp.sessionId === session.id),
             };
           }),
           home: homedir(),
@@ -419,6 +426,14 @@ const server = Bun.serve({
       DELETE: handle(async (request) => {
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));
+        return json({ ok: true });
+      }),
+    },
+
+    "/api/sessions/:id/wake-ups/:wakeUp": {
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        engine.cancelWakeUp(request.params.id, Number(request.params.wakeUp));
         return json({ ok: true });
       }),
     },

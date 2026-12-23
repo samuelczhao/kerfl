@@ -16,6 +16,8 @@ interface SessionRow extends Session {
   failedAt: number | null;
   /** When it carries on by itself after running out of usage, in ms, and on which account. */
   usageWait: { until: number; account: string } | null;
+  /** The notes the session asked to be sent later, the soonest first. */
+  wakeUps: { id: number; at: number; note: string }[];
 }
 
 interface AppState {
@@ -908,10 +910,16 @@ function renderRetry(): void {
   });
 }
 
+/** Who a note that did not come from the user is from, by how the engine opens it. */
+function noteSource(text: string): string {
+  if (text.startsWith("[From KerfL:")) return "From KerfL";
+  return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
+}
+
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
-  else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
+  else if (message.role === "note") node.append(el("div", "who", noteSource(message.text)), renderRichText(message.text));
   else if (message.error) {
     node.classList.add("error");
     const retry = el("button", "retry link");
@@ -2283,10 +2291,22 @@ function onUiEvent(event: UiEvent): void {
   }
 }
 
+/** A row above the message box for a note the session asked to be sent later. */
+function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HTMLElement {
+  const row = el("div", "queued");
+  const cancel = iconButton("close", "Cancel this wake-up", "icon-button small");
+  cancel.addEventListener("click", () => void api(`/api/sessions/${sessionId}/wake-ups/${wakeUp.id}`, "DELETE").catch((error) => note(errorText(error))));
+  row.title = wakeUp.note;
+  row.append(el("span", "queued-label", `Wakes itself at ${clock(wakeUp.at)}`), el("span", "queued-text", wakeUp.note), cancel);
+  return row;
+}
+
 function renderQueue(): void {
   const open = currentRow();
-  queueEl.hidden = queued.length === 0;
+  const wakeUps = open?.wakeUps ?? [];
+  queueEl.hidden = queued.length + wakeUps.length === 0;
   queueEl.replaceChildren(
+    ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
     ...queued.map((text, index) => {
       const row = el("div", "queued");
       row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
@@ -2719,7 +2739,7 @@ function runCommand(text: string): boolean {
 }
 
 function stopTurn(): void {
-  if (current && running) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
+  if (current && (running || currentRow()?.wakeUps.length)) void api(`/api/sessions/${current.id}/stop`, "POST").catch((error) => note(errorText(error)));
 }
 
 /* The / menu */

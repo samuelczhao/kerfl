@@ -10,7 +10,7 @@ import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
 import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
-import type { Store, WaitingLists, WaitingTurn } from "./store.ts";
+import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import type {
   Access,
   Account,
@@ -37,7 +37,7 @@ const CONTINUE_PROMPT =
 const PICK_UP_PROMPT =
   "Pick up this conversation: carry on with the most recent request above from where the previous agent stopped.";
 const NOT_FROM_USER =
-  "[The text above is from another KerfL session, not from the user. Act on it within what the user asked for; if it needs nothing from you, reply in one line.]";
+  "[The text above is from another KerfL session or from KerfL itself, not from the user. Act on it within what the user asked for; if it needs nothing from you, reply in one line.]";
 const SIDE_QUESTION =
   "[Side question from the user. Answer it briefly from what you already know in this conversation. Do not use tools, do not change anything, and do not carry on with the task.]";
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -49,6 +49,19 @@ const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
+const REASON_CHARS = 600;
+/** How long a sub-session waits on the user before its lead is told. */
+export const APPROVAL_NOTICE_MS = 10 * 60 * 1000;
+/** How long a working sub-session's agent shows nothing at all before its lead is told. */
+export const QUIET_NOTICE_MS = 30 * 60 * 1000;
+/** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
+export const QUIET_IN_STEP_NOTICE_MS = 60 * 60 * 1000;
+/** The most quiet time one look adds. A longer gap between looks means the Mac slept, when no agent could show anything. */
+const LONGEST_LOOK_MS = 60 * 1000;
+/** How many wake-ups a session can have set at once, and how far ahead. */
+export const MAX_WAKE_UPS = 5;
+export const MAX_WAKE_MINUTES = 24 * 60;
+const WAKE_NOTE_CHARS = 2000;
 const APPROVAL_DETAIL_CHARS = 4000;
 
 /** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
@@ -117,7 +130,8 @@ function aborted(signal: AbortSignal): Promise<void> {
 }
 
 function duration(ms: number): string {
-  const [count, unit] = ms >= 60 * 60 * 1000 ? [Math.round(ms / (60 * 60 * 1000)), "hour"] : [Math.max(1, Math.round(ms / 60_000)), "minute"];
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const [count, unit] = minutes >= 60 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
@@ -214,6 +228,19 @@ function tokenCount(tokens: number): string {
 export function compactedNote(byUser: boolean, before: number | null, after: number | null): string {
   const sizes = before && after ? ` (${tokenCount(before)} → ${tokenCount(after)} tokens)` : "";
   return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
+}
+
+/** What a card asks of the user, as in "waits for the user to …". */
+function wantedOfUser(request: ApprovalRequest): string {
+  if (request.questions) return `answer its question: ${request.summary}`;
+  if (request.plan !== undefined) return `approve its plan: ${request.summary}`;
+  return `approve ${request.tool}${request.summary ? `: ${request.summary}` : ""}`;
+}
+
+function contextInWords(session: Session): string | null {
+  const { contextUsed: used, contextWindow: window } = session;
+  if (!used) return null;
+  return window ? `${Math.round((used / window) * 100)}% full (${tokenCount(used)} of ${tokenCount(window)} tokens)` : `${tokenCount(used)} tokens`;
 }
 
 /** Tools that run any command at all, too broad to allow once and for all. */
@@ -347,7 +374,16 @@ export interface FamilyMember {
   title: string;
   relation: "parent" | "child";
   activity: SessionActivity;
+  /** What it is doing, in words, with the reason when its last turn failed. */
+  state: string;
+  /** How long ago its agent last showed anything, or a message reached it. */
+  lastActivity: string;
+  vendor: Vendor;
+  model: string;
+  effort: string;
   account: string;
+  /** How full its context window is after its last answer, or null before that is known. */
+  context: string | null;
   cwd: string;
   branch: string | null;
   lastReply: string | null;
@@ -357,6 +393,20 @@ interface AccountState {
   limitedUntil: number | null;
   loggedOut: boolean;
   usage: AccountStatus["usage"];
+}
+
+/** What a running turn's agent is seen to do, for telling one that works quietly from one that is stuck. */
+interface TurnWatch {
+  /** When it last showed anything, in ms, and how long it has been quiet while the Mac was awake. */
+  activeAt: number;
+  quietMs: number;
+  /** Whether its lead was told of this quiet stretch. */
+  told: boolean;
+  /** Its steps still running, oldest first. */
+  steps: Map<string, { name: string; summary: string; createdAt: number }>;
+  backgroundTasks: number;
+  /** Waiting for the network to come back, which it does by itself. */
+  offline: boolean;
 }
 
 type TurnOrigin = "user" | "session";
@@ -413,10 +463,13 @@ export class Engine {
   private readonly usageWaits = new Map<string, UsageWait>();
   /** Usage checks under way, by account. */
   private readonly usageReadings = new Map<string, Promise<TurnOutcome | null>>();
+  private readonly watches = new Map<string, TurnWatch>();
+  private lookedAt = Date.now();
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void }>();
+  /** `told` is set once the lead of the session was told that it waits on the user. */
+  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void; told?: boolean }>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
@@ -677,6 +730,7 @@ export class Engine {
    * on. Then what waited to go to a session goes out as it would have when its turn ended.
    */
   recoverAfterRestart(): void {
+    const leftForUser: { session: Session; why: string }[] = [];
     for (const turn of this.store.listOpenTurns()) {
       const session = this.store.getSession(turn.sessionId);
       if (!session) this.store.closeTurn(turn.sessionId);
@@ -702,7 +756,10 @@ export class Engine {
       this.store.markTurnInterrupted(session.id, at);
       this.failed.set(session.id, at);
       this.system(session.id, `KerfL restarted ${why}, so the turn stopped. Retry or send a message to carry on.`, true);
+      leftForUser.push({ session, why: why.replace("your answer", "the user's answer") });
     }
+    // Only now, when every turn that carries on is running: a notice to an idle lead starts a turn of its own.
+    for (const { session, why } of leftForUser) this.tellLead(session, `stopped before it finished: KerfL restarted ${why}. A message to it carries it on.`);
     for (const sessionId of new Set([...this.queued.keys(), ...this.inbox.keys()])) {
       if (!this.store.getSession(sessionId) || this.isRunning(sessionId)) continue;
       this.sendQueued(sessionId, "ok");
@@ -758,9 +815,116 @@ export class Engine {
     await this.runTurn(sessionId, PICK_UP_PROMPT, null, this.store.requireSession(sessionId).parentId ? "session" : "user");
   }
 
-  /** Stops the running turn, or the wait for usage it is in. */
+  /** Stops the running turn, or the wait for usage it is in, and clears the wake-ups the session has set. */
   stop(sessionId: string): void {
+    this.interrupt(sessionId);
+    const wakeUps = this.wakeUps(sessionId);
+    for (const wakeUp of wakeUps) this.store.deleteWakeUp(wakeUp.id);
+    if (wakeUps.length > 0) this.changed();
+  }
+
+  private interrupt(sessionId: string): void {
     this.running.get(sessionId)?.abort();
+  }
+
+  /**
+   * Has `note` sent to the session as its own wake-up `minutes` from now, also when KerfL restarts meanwhile.
+   * @throws {Error} when the time or the note is out of bounds, or the session has too many wake-ups set.
+   */
+  wakeMe(sessionId: string, minutes: number, note: string): WakeUp {
+    this.store.requireSession(sessionId);
+    if (!(minutes >= 1 && minutes <= MAX_WAKE_MINUTES)) throw new Error(`minutes is from 1 to ${MAX_WAKE_MINUTES}.`);
+    if (!note.trim() || note.length > WAKE_NOTE_CHARS) throw new Error(`note is required, at most ${WAKE_NOTE_CHARS} characters.`);
+    const set = this.wakeUps(sessionId);
+    if (set.length >= MAX_WAKE_UPS) {
+      throw new Error(`You already have ${MAX_WAKE_UPS} wake-ups set, the most a session can have. The next one comes at ${clock(set[0]!.at)}.`);
+    }
+    const wakeUp = this.store.addWakeUp(sessionId, Date.now() + minutes * 60_000, note.trim());
+    this.changed();
+    return wakeUp;
+  }
+
+  /** The wake-ups the session has set that have not come yet, the soonest first. */
+  wakeUps(sessionId: string): WakeUp[] {
+    return this.store.listWakeUps().filter((wakeUp) => wakeUp.sessionId === sessionId);
+  }
+
+  hasWakeUps(): boolean {
+    return this.store.listWakeUps().length > 0;
+  }
+
+  cancelWakeUp(sessionId: string, id: number): void {
+    if (!this.wakeUps(sessionId).some((wakeUp) => wakeUp.id === id)) return;
+    this.store.deleteWakeUp(id);
+    this.changed();
+  }
+
+  /**
+   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has waited on the user or
+   * been quiet for too long. The app calls this every few seconds; `now` is in ms.
+   */
+  lookAfterSessions(now = Date.now()): void {
+    const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
+    this.lookedAt = now;
+    for (const wakeUp of this.store.listWakeUps()) if (wakeUp.at <= now) this.sendWakeUp(wakeUp, now);
+    for (const [sessionId, watch] of [...this.watches]) {
+      const session = this.store.getSession(sessionId);
+      if (session?.parentId) this.lookAfterTurn(session, watch, passed, now);
+    }
+  }
+
+  private sendWakeUp(wakeUp: WakeUp, now: number): void {
+    this.store.deleteWakeUp(wakeUp.id);
+    this.changed();
+    if (this.store.getSession(wakeUp.sessionId)?.archivedAt) return;
+    this.deliver(wakeUp.sessionId, `[Your own wake-up, which you set ${duration(now - wakeUp.createdAt)} ago with wake_me. Your note:]\n${wakeUp.note}`);
+  }
+
+  private lookAfterTurn(session: Session, watch: TurnWatch, passed: number, now: number): void {
+    const pending = [...this.approvals.values()].filter((entry) => entry.request.sessionId === session.id);
+    for (const entry of pending) {
+      if (entry.told || now - entry.request.createdAt < APPROVAL_NOTICE_MS) continue;
+      entry.told = true;
+      const waited = duration(now - entry.request.createdAt);
+      this.tellLead(session, `has waited ${waited} for the user to ${wantedOfUser(entry.request)}. Only the user can answer that, in KerfL; its turn goes on once they do.`);
+    }
+    if (pending.length > 0 || watch.offline || this.usageWaits.has(session.id)) {
+      watch.quietMs = 0;
+      return;
+    }
+    watch.quietMs += passed;
+    const doing = this.inTheMiddleOf(watch, now);
+    if (watch.told || watch.quietMs < (doing ? QUIET_IN_STEP_NOTICE_MS : QUIET_NOTICE_MS)) return;
+    watch.told = true;
+    this.tellLead(
+      session,
+      `is working but has shown nothing for ${duration(watch.quietMs)}${doing ? `, while ${doing}` : ""}. It may be stuck. read_session shows what it last said; after stop_session, a message to it starts a new turn.`,
+    );
+  }
+
+  /** What a turn's agent was last seen to wait on: its oldest step still running, or its background tasks. */
+  private inTheMiddleOf(watch: TurnWatch, now: number): string | null {
+    const [step] = watch.steps.values();
+    if (step) return `running ${step.name}${step.summary ? `: ${truncate(step.summary, 120)}` : ""} (for ${duration(now - step.createdAt)})`;
+    if (watch.backgroundTasks > 0) return `waiting on ${watch.backgroundTasks} background task${watch.backgroundTasks === 1 ? "" : "s"}`;
+    return null;
+  }
+
+  /** Notes that the session's running agent showed it is at work. */
+  private noteActivity(sessionId: string): void {
+    const watch = this.watches.get(sessionId);
+    if (watch) Object.assign(watch, { activeAt: Date.now(), quietMs: 0, told: false });
+  }
+
+  /** Sends a sub-session's lead a notice about it from KerfL, the way reports arrive. */
+  private tellLead(session: Session, text: string): void {
+    if (session.parentId) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
+  }
+
+  /** Why the session's last turn failed, as its conversation says. */
+  private failureReason(sessionId: string): string {
+    const said = this.store.listMessages(sessionId).findLast((message) => message.error);
+    return said ? truncate(said.text, REASON_CHARS) : "no reason was recorded";
   }
 
   queuedTexts(sessionId: string): string[] {
@@ -792,7 +956,7 @@ export class Engine {
     }
     this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
     this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
-    if (this.isRunning(sessionId)) this.stop(sessionId);
+    if (this.isRunning(sessionId)) this.interrupt(sessionId);
     else this.sendQueued(sessionId, "ok");
     return "interrupted";
   }
@@ -1260,6 +1424,32 @@ export class Engine {
     return answered;
   }
 
+  /** What a session is doing, as its lead or sub-session is told it. */
+  private stateInWords(session: Session): string {
+    const now = Date.now();
+    const activity = this.activity(session.id);
+    const watch = this.watches.get(session.id);
+    if (activity === "waiting_for_approval") {
+      const { request } = [...this.approvals.values()].find((entry) => entry.request.sessionId === session.id)!;
+      return `waiting for the user to ${wantedOfUser(request)}, for ${duration(now - request.createdAt)}`;
+    }
+    if (activity === "waiting_for_usage") {
+      const wait = this.usageWait(session.id)!;
+      return `out of usage; continues by itself at ${clock(wait.until)} on ${wait.account}`;
+    }
+    if (activity === "waiting_for_model_choice") return "out of usage; waiting for the user to pick another model";
+    if (activity === "failed") return `its last turn failed ${duration(now - this.failed.get(session.id)!)} ago: ${this.failureReason(session.id)}`;
+    if (activity === "working") {
+      if (watch?.offline) return "working; waiting for the network to come back";
+      const doing = watch && this.inTheMiddleOf(watch, now);
+      return doing ? `working; ${doing}` : "working";
+    }
+    if (this.terminals.has(session.id)) return "open in the terminal";
+    if (session.archivedAt) return "idle, archived";
+    const [wakeUp] = this.wakeUps(session.id);
+    return wakeUp ? `idle; wakes itself at ${clock(wakeUp.at)}` : "idle";
+  }
+
   /** The sessions a session may talk to: its parent and its direct sub-sessions. */
   family(sessionId: string): FamilyMember[] {
     const session = this.store.requireSession(sessionId);
@@ -1269,7 +1459,13 @@ export class Engine {
       title: member.title,
       relation,
       activity: this.activity(member.id),
+      state: this.stateInWords(member),
+      lastActivity: `${duration(Date.now() - (this.watches.get(member.id)?.activeAt ?? this.store.lastActivityAt(member.id)))} ago`,
+      vendor: member.vendor,
+      model: member.model ?? "default",
+      effort: member.effort ?? "default",
       account: this.label(member.accountId),
+      context: contextInWords(member),
       cwd: member.cwd,
       branch: member.branch,
       lastReply: this.lastReply(member.id),
@@ -1353,6 +1549,7 @@ export class Engine {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
+        this.noteActivity(sessionId);
         this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
@@ -1448,6 +1645,7 @@ export class Engine {
   ): Promise<void> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
+    this.watches.set(sessionId, { activeAt: Date.now(), quietMs: 0, told: false, steps: new Map(), backgroundTasks: 0, offline: false });
     this.store.openTurn(sessionId, origin, restarts);
     this.startedAt.set(sessionId, Date.now());
     this.live.set(sessionId, []);
@@ -1490,7 +1688,10 @@ export class Engine {
         };
         if (result.offline !== undefined && !controller.signal.aborted) {
           attempts -= 1;
+          const watch = this.watches.get(sessionId)!;
+          watch.offline = true;
           const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
+          watch.offline = false;
           if (gaveUp) {
             this.keepUnseen(sessionId, result.retry.unread);
             this.system(sessionId, gaveUp, true);
@@ -1534,6 +1735,7 @@ export class Engine {
     } finally {
       this.store.closeTurn(sessionId);
       this.running.delete(sessionId);
+      this.watches.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
       this.steering.delete(sessionId);
@@ -1550,6 +1752,8 @@ export class Engine {
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
       if (origin === "session" && session.parentId) this.report(session, end, replies);
+      else if (end === "failed") this.tellLead(session, `failed a turn the user started in it: ${this.failureReason(sessionId)}`);
+      else if (end === "waiting_for_model_choice") this.tellLead(session, "is out of usage and is waiting for the user to pick another model.");
       if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
       // Sending what waits would start a turn that waits for usage all over again, right after the user stopped this one.
       if (!stoppedWaiting) {
@@ -1563,7 +1767,7 @@ export class Engine {
     const outcome: Record<AttemptEnd, string> = {
       ok: "finished a turn",
       stopped: "was stopped by the user",
-      failed: "failed its turn",
+      failed: `failed its turn (${this.failureReason(session.id)})`,
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",
     };
     const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
@@ -1601,6 +1805,9 @@ export class Engine {
     this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
+    const watch = this.watches.get(sessionId);
+    if (watch) Object.assign(watch, { steps: openTools, backgroundTasks: 0 });
+    this.noteActivity(sessionId);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
@@ -1616,6 +1823,7 @@ export class Engine {
       guidance: sessionGuidance(session),
       signal,
       attachments,
+      onActivity: () => this.noteActivity(sessionId),
       onSteerable: (send) => {
         if (!send) {
           this.steering.delete(sessionId);
@@ -1659,9 +1867,11 @@ export class Engine {
           openTools.delete(event.id);
           if (open) this.store.appendToolCall(sessionId, { ...open, result: event.summary, ok: event.ok });
         }
+        this.noteActivity(sessionId);
         this.noteLive(sessionId, event);
         this.emit(sessionId, { kind: "agent", event });
         if (event.type !== "background") return;
+        if (watch) watch.backgroundTasks = event.tasks;
         this.onlyWaiting.delete(sessionId);
         if (!event.idle || event.tasks === 0) return;
         this.onlyWaiting.add(sessionId);
@@ -1669,6 +1879,7 @@ export class Engine {
       },
     });
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
+    openTools.clear();
 
     let seenSeq = cursor.seenSeq;
     const lastWords = result.text.trim().length > 0;

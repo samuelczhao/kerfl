@@ -62,6 +62,10 @@ export class Store {
         waiting_on_user INTEGER NOT NULL, restarts INTEGER NOT NULL, interrupted_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS deleted_imports (source TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS wake_ups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at INTEGER NOT NULL,
+        note TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -481,6 +485,36 @@ export class Store {
     }));
   }
 
+  addWakeUp(sessionId: string, at: number, note: string): WakeUp {
+    const createdAt = Date.now();
+    const result = this.db.query("INSERT INTO wake_ups (session_id, at, note, created_at) VALUES (?, ?, ?, ?)").run(sessionId, at, note, createdAt);
+    return { id: Number(result.lastInsertRowid), sessionId, at, note, createdAt };
+  }
+
+  /** Every wake-up not sent yet, the soonest first. */
+  listWakeUps(): WakeUp[] {
+    const rows = this.db.query("SELECT * FROM wake_ups ORDER BY at, id").all() as Record<string, any>[];
+    return rows.map((row) => ({ id: row.id, sessionId: row.session_id, at: row.at, note: row.note, createdAt: row.created_at }));
+  }
+
+  deleteWakeUp(id: number): void {
+    this.db.query("DELETE FROM wake_ups WHERE id = ?").run(id);
+  }
+
+  /** When the session's conversation last grew by a message or a finished step, in ms; its creation when it never did. */
+  lastActivityAt(sessionId: string): number {
+    const row = this.db
+      .query(
+        `SELECT MAX(
+           (SELECT created_at FROM sessions WHERE id = $id),
+           COALESCE((SELECT MAX(created_at) FROM messages WHERE session_id = $id), 0),
+           COALESCE((SELECT MAX(created_at) FROM tool_calls WHERE session_id = $id), 0)
+         ) AS at`,
+      )
+      .get({ $id: sessionId }) as { at: number | null };
+    return row.at ?? 0;
+  }
+
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {
     this.db
       .query(
@@ -537,6 +571,15 @@ export interface WaitingTurn {
   producedOutput: boolean;
   lostTasks: number;
   unread: Message[];
+}
+
+/** A note a session asked to be sent at `at`, in ms. */
+export interface WakeUp {
+  id: number;
+  sessionId: string;
+  at: number;
+  note: string;
+  createdAt: number;
 }
 
 /** A list per session that saves each change as it is made, so what it holds is back after a restart. */
