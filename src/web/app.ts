@@ -243,10 +243,6 @@ function accountLabel(accountId: string | null): string {
   return account(accountId)?.label ?? accountId ?? "";
 }
 
-function shortPath(path: string): string {
-  return app.home && path.startsWith(app.home) ? `~${path.slice(app.home.length)}` : path;
-}
-
 function baseName(path: string): string {
   return path.replace(/\/+$/, "").split("/").pop() || path;
 }
