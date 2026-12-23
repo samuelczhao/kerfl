@@ -3849,7 +3849,12 @@ document.addEventListener("keydown", (event) => {
 const findBar = $("find-bar");
 const findInput = $<HTMLInputElement>("find-input");
 const findCount = $("find-count");
-let findMatches: Range[] = [];
+/**
+ * Where each match starts. Only those that are marked become a Range: the browser brings every Range up to date at every
+ * change to the page, so thousands of them slow down all else.
+ */
+let findMatches: { node: Text; at: number }[] = [];
+let findLength = 0;
 let findIndex = 0;
 /** Which of the matches each message or step group holds, so those near the screen are found without measuring them all. */
 let findBlocks: { block: Element; from: number; to: number }[] = [];
@@ -3859,6 +3864,13 @@ type HighlightRegistry = { set(name: string, value: unknown): void; delete(name:
 const highlights = (CSS as unknown as { highlights?: HighlightRegistry }).highlights;
 const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
 
+function matchRange({ node, at }: { node: Text; at: number }): Range {
+  const range = new Range();
+  range.setStart(node, Math.min(at, node.length));
+  range.setEnd(node, Math.min(at + findLength, node.length));
+  return range;
+}
+
 /** Every case-insensitive match of the find box's text in the open conversation, marked and counted. */
 function runFind(): void {
   drawEarlier();
@@ -3866,6 +3878,7 @@ function runFind(): void {
   const needle = findInput.value.toLowerCase();
   findMatches = [];
   findBlocks = [];
+  findLength = needle.length;
   if (needle) {
     for (const block of transcript.children) {
       const from = findMatches.length;
@@ -3874,10 +3887,7 @@ function runFind(): void {
         const node = walker.currentNode as Text;
         const haystack = node.data.toLowerCase();
         for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) {
-          const range = new Range();
-          range.setStart(node, at);
-          range.setEnd(node, at + needle.length);
-          findMatches.push(range);
+          findMatches.push({ node, at });
         }
       }
       if (findMatches.length > from) findBlocks.push({ block, from, to: findMatches.length });
@@ -3899,7 +3909,7 @@ function markMatches(): void {
   const near = (rect: DOMRect) => rect.height > 0 && rect.bottom > view.top - view.height && rect.top < view.bottom + view.height;
   const marked = findBlocks
     .filter(({ block }) => near(block.getBoundingClientRect()))
-    .flatMap(({ from, to }) => findMatches.slice(from, to))
+    .flatMap(({ from, to }) => findMatches.slice(from, to).map(matchRange))
     .filter((match) => near(match.getBoundingClientRect()));
   highlights.set("find", new HighlightClass(...marked));
 }
@@ -3917,8 +3927,8 @@ function showFindMatch(): void {
     highlights.delete("find-current");
     return;
   }
-  highlights.set("find-current", new HighlightClass(match));
-  for (let node = match.startContainer.parentElement; node && node !== transcript; node = node.parentElement) {
+  highlights.set("find-current", new HighlightClass(matchRange(match)));
+  for (let node = match.node.parentElement; node && node !== transcript; node = node.parentElement) {
     if (node instanceof HTMLDetailsElement) node.open = true;
     if (node.classList.contains("folded")) {
       node.classList.remove("folded");
@@ -3926,7 +3936,7 @@ function showFindMatch(): void {
       if (toggle) toggle.textContent = "Show less";
     }
   }
-  match.startContainer.parentElement?.scrollIntoView({ block: "center" });
+  match.node.parentElement?.scrollIntoView({ block: "center" });
 }
 
 function stepFind(by: number): void {
