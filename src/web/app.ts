@@ -1,4 +1,4 @@
-import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, SessionActivity, UiEvent } from "../server/engine.ts";
+import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall } from "../server/types.ts";
@@ -20,6 +20,8 @@ interface AppState {
   vendors: string[];
   sessions: SessionRow[];
   home: string;
+  /** Where KerfL makes the worktrees of sub-sessions. */
+  worktreeRoot: string;
 }
 
 interface SessionDetail {
@@ -137,8 +139,12 @@ const newDialog = $<HTMLDialogElement>("new-dialog");
 const newCwd = $<HTMLInputElement>("new-cwd");
 const newAccount = $<HTMLSelectElement>("new-account");
 const newError = $("new-error");
+const deleteDialog = $<HTMLDialogElement>("delete-dialog");
+const deleteCancel = $<HTMLButtonElement>("delete-cancel");
+const deleteConfirm = $<HTMLButtonElement>("delete-confirm");
+const deleteError = $("delete-error");
 
-let app: AppState = { accounts: [], vendors: [], sessions: [], home: "" };
+let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "" };
 let current: Session | null = null;
 let folder: FolderStatus | null = null;
 let running = false;
@@ -305,6 +311,7 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
       { label: "Rename", run: () => void openSession(session.id).then(startRename) },
       { label: "Fork", run: () => void openSession(session.id).then(forkCurrent) },
       { label: session.archivedAt ? "Unarchive" : "Archive", run: () => void setArchived(session.id, !session.archivedAt) },
+      { label: "Delete…", run: () => askToDelete(session) },
     ]);
   });
   return item;
@@ -357,6 +364,53 @@ async function setArchived(sessionId: string, archived: boolean): Promise<void> 
     await refresh();
   } catch (error) {
     note(errorText(error));
+  }
+}
+
+/** The session with every sub-session under it, however deep. */
+function familyOf(session: SessionRow): SessionRow[] {
+  return [session, ...app.sessions.filter((candidate) => candidate.parentId === session.id).flatMap(familyOf)];
+}
+
+/** The session the delete dialog asks about. */
+let toDelete: SessionRow | null = null;
+
+function askToDelete(session: SessionRow): void {
+  const family = familyOf(session);
+  const subs = family.length - 1;
+  toDelete = session;
+  $("delete-title").textContent = `Delete “${session.title}”?`;
+  $("delete-what").textContent = `${subs > 0 ? `Its ${subs === 1 ? "sub-session goes" : `${subs} sub-sessions go`} with it. ` : ""}This cannot be undone.`;
+  $("delete-folders").hidden = !family.some((member) => member.cwd.startsWith(`${app.worktreeRoot}/`));
+  $("delete-imported").hidden = !family.some((member) => member.importedUntil !== null);
+  showDeleting(false);
+  deleteError.hidden = true;
+  deleteDialog.showModal();
+}
+
+function showDeleting(busy: boolean): void {
+  deleteCancel.disabled = busy;
+  deleteConfirm.disabled = busy;
+  deleteConfirm.textContent = busy ? "Deleting…" : "Delete";
+}
+
+/** Deletes the session the dialog asks about, then says which worktree folders stayed and why. */
+async function confirmDelete(): Promise<void> {
+  const session = toDelete;
+  if (!session) return;
+  const asking = () => deleteDialog.open && toDelete === session;
+  deleteError.hidden = true;
+  showDeleting(true);
+  try {
+    const { kept } = await api<DeletedSessions>(`/api/sessions/${session.id}`, "DELETE");
+    if (asking()) deleteDialog.close();
+    await refresh();
+    for (const folder of kept) note(`Kept the folder ${shortPath(folder.path)}: ${folder.reason}.`);
+  } catch (error) {
+    if (!asking()) return note(errorText(error));
+    showDeleting(false);
+    deleteError.textContent = errorText(error);
+    deleteError.hidden = false;
   }
 }
 
@@ -2373,6 +2427,52 @@ function saveDraft(): void {
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
 }
 
+/** Clears what was drawn live for the session shown until now. */
+function resetLiveView(): void {
+  dropDraft();
+  thinking = false;
+  backgroundWait = 0;
+  liveText = null;
+  toolRows.clear();
+  itemNodes.clear();
+  banner.hidden = true;
+}
+
+/** Drops what the page keeps for a session that was deleted, and leaves the session when it is the open one. */
+function forgetSession(session: SessionRow): void {
+  for (const tab of panelTabs.get(session.id) ?? []) tab.onClose?.();
+  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts]) kept.delete(session.id);
+  localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
+  delete seen[session.id];
+  localStorage.setItem(seenKey, JSON.stringify(seen));
+  if (collapsedSessions.has(session.id)) toggleStored(collapsedSessions, "kerfl.collapsedSessions", session.id);
+  if (current?.id !== session.id) return;
+
+  if (source?.url.endsWith(`/api/sessions/${session.id}/events`)) source.close();
+  terminalPane?.dispose();
+  terminalPane = null;
+  terminalHost.replaceChildren();
+  current = null;
+  folder = null;
+  running = false;
+  terminalOpen = false;
+  approvals = [];
+  queued = [];
+  todos = [];
+  items = [];
+  madeFiles = [];
+  resetLiveView();
+  promptEl.value = "";
+  growPrompt();
+  void finishRename(false);
+  transcript.replaceChildren();
+  renderAttached();
+  renderApprovals();
+  renderQueue();
+  renderFooter();
+  note(`“${session.title}” was deleted.`);
+}
+
 let openCount = 0;
 
 /**
@@ -2403,7 +2503,9 @@ async function openSession(id: string, resync = false): Promise<void> {
   try {
     data = await api<SessionDetail>(`/api/sessions/${id}`);
   } catch (error) {
-    if (opening === openCount) note(errorText(error));
+    if (opening !== openCount) return;
+    if (current && current.id !== id) await openSession(current.id, true);
+    note(errorText(error));
     return;
   }
   if (opening !== openCount) return;
@@ -2424,13 +2526,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   running = data.running;
   terminalOpen = data.terminal;
   workingSince = data.since ?? 0;
-  dropDraft();
-  thinking = false;
-  backgroundWait = 0;
-  liveText = null;
-  toolRows.clear();
-  itemNodes.clear();
-  banner.hidden = true;
+  resetLiveView();
   approvals = data.approvals;
   queued = data.queued ?? [];
   todos = data.todos ?? [];
@@ -2489,9 +2585,19 @@ async function openSession(id: string, resync = false): Promise<void> {
   else promptEl.focus();
 }
 
+let refreshesAsked = 0;
+let newestRefresh = 0;
+
+/** Reads the sessions and accounts again. An answer that arrives after a newer one is left out. */
 async function refresh(): Promise<void> {
+  const asked = ++refreshesAsked;
+  const latest = await api<AppState>("/api/state");
+  if (asked < newestRefresh) return;
+  newestRefresh = asked;
   const before = app.sessions;
-  app = await api<AppState>("/api/state");
+  app = latest;
+  const ids = new Set(app.sessions.map((session) => session.id));
+  before.filter((session) => !ids.has(session.id)).forEach(forgetSession);
   notifyChanges(before, app.sessions);
   if (firstVisit && Object.keys(seen).length === 0) app.sessions.forEach((session) => markSeen(session.id));
   if (current && document.visibilityState === "visible") markSeen(current.id);
@@ -3441,6 +3547,9 @@ function showFolderDialog(): void {
   newError.hidden = true;
   newDialog.showModal();
 }
+
+deleteCancel.addEventListener("click", () => deleteDialog.close());
+deleteConfirm.addEventListener("click", () => void confirmDelete());
 
 archiveButton.addEventListener("click", () => {
   if (current) void setArchived(current.id, !current.archivedAt);
