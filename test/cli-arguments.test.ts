@@ -105,3 +105,16 @@ test("the standing guidance reaches each agent whole and once: on its command li
   expect(reply.result.instructions.length).toBeLessThan(300);
   expect(reply.result.instructions).not.toContain("lead session");
 });
+
+test("a turn waits out an overloaded API, but a usage limit or a lost network still ends it as before", async () => {
+  const { env } = await claudeRun();
+  expect(env.CLAUDE_CODE_RETRY_WATCHDOG).toBe("1");
+  expect(Number(env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS)).toBe(6 * 60 * 60 * 1000);
+  expect(env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS).toBe("1");
+  expect(env.CLAUDE_CODE_MAX_RETRIES).toBe("10");
+  expect(env.CLAUDE_CONFIG_DIR).toBe(join(dir, "a"));
+
+  const sideQuestion = await claudeRun({ planOnly: true });
+  expect(sideQuestion.env.CLAUDE_CODE_RETRY_WATCHDOG).toBeUndefined();
+  expect(sideQuestion.env.CLAUDE_CONFIG_DIR).toBe(join(dir, "a"));
+});

@@ -175,8 +175,26 @@ function permissionArgs(access: Access, toolServerUrl: string | null, memoryFold
  */
 const WAKE_GRACE_MS = 60_000;
 
-/** Marks the line Claude Code prints every 30 seconds while a command runs, whether or not the command does anything. */
-const HEARTBEAT = '"type":"tool_progress"';
+/**
+ * Marks the lines Claude Code prints by the clock, whether or not anything moves: every 30 seconds while a command
+ * runs, and while it waits to send a request again.
+ */
+const CLOCK_LINE = /"type":"tool_progress"|"subtype":"api_retry"/;
+
+const OVERLOAD_WAIT_HOURS = 6;
+/**
+ * Has Claude Code wait out an overloaded API for some hours instead of failing the turn after about 3 minutes. The
+ * rest stays as it is without the watchdog: a usage limit ends the run at once, because KerfL then moves the session to
+ * another account or waits itself, and 10 failed tries to connect do too, because KerfL then waits for the network.
+ */
+const WAIT_OUT_OVERLOAD = {
+  CLAUDE_CODE_RETRY_WATCHDOG: "1",
+  CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS: String(OVERLOAD_WAIT_HOURS * 60 * 60 * 1000),
+  CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS: "1",
+  CLAUDE_CODE_MAX_RETRIES: "10",
+};
+/** The try at which an overload has lasted about 10 seconds and is worth telling the user about. */
+const OVERLOAD_NOTICE_ATTEMPT = 5;
 
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
@@ -214,6 +232,7 @@ export class ClaudeStream {
   private synthetic = "";
   private said = false;
   private context: { used: number; model: string } | null = null;
+  private toldOverloaded = false;
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
@@ -240,7 +259,10 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
-    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.backToWork();
+    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) {
+      this.toldOverloaded = false;
+      this.backToWork();
+    }
     if (event.type === "system" && !parent.parent) {
       if (event.subtype === "init") this.clearWakeTimer();
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
@@ -254,6 +276,10 @@ export class ClaudeStream {
         this.startWakeTimer();
       } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status))) {
         this.finishedMidAnswer = true;
+      }
+      if (event.subtype === "api_retry" && event.error === "overloaded" && event.attempt >= OVERLOAD_NOTICE_ATTEMPT && !this.toldOverloaded) {
+        this.toldOverloaded = true;
+        this.onEvent({ type: "notice", text: `The API is overloaded. This turn keeps trying for up to ${OVERLOAD_WAIT_HOURS} hours.` });
       }
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
       if (event.subtype === "compact_boundary") {
@@ -794,7 +820,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
     if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-    const extra = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : undefined;
+    const extra: Record<string, string> = request.planOnly ? {} : { ...WAIT_OUT_OVERLOAD };
+    if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
     let pipe: StdinPipe | null = null;
     const closeInput = () => {
       pipe?.end();
@@ -809,7 +836,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
       onLine: (line) => {
-        if (!line.includes(HEARTBEAT)) request.onActivity?.();
+        if (!CLOCK_LINE.test(line)) request.onActivity?.();
         stream.push(line);
       },
       finished: () => stream.done,
