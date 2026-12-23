@@ -50,9 +50,10 @@ test("Auto runs Claude Code in auto mode with rules that stop before production 
 
 test("the Codex terminal resumes only a conversation it already knows", () => {
   const codex: Account = { id: "codex-a", vendor: "codex", configDir: "/tmp/codex-a" };
-  expect(codexTerminalCommand({ ...base, account: codex }).cmd).toEqual(["codex"]);
+  const userReviews = ["-c", 'approvals_reviewer="user"'];
+  expect(codexTerminalCommand({ ...base, account: codex }).cmd).toEqual(["codex", ...userReviews]);
   const resumed = codexTerminalCommand({ ...base, account: codex, nativeSessionId: "rollout-1", access: "read" });
-  expect(resumed.cmd).toEqual(["codex", "resume", "-s", "read-only", "rollout-1"]);
+  expect(resumed.cmd).toEqual(["codex", "resume", "-s", "read-only", ...userReviews, "rollout-1"]);
   expect(resumed.env.CODEX_HOME).toBe("/tmp/codex-a");
 });
 

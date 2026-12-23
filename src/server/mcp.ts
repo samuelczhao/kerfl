@@ -8,7 +8,7 @@ import { DEFAULT_ROUNDS, MAX_ROUNDS, parseFinishLine } from "./finish-line.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { parseReview } from "./review.ts";
-import { sessionGuidance } from "./roles.ts";
+import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
@@ -515,7 +515,7 @@ export async function handleMcp(
       protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "kerfl", version: "0.1.0" },
-      instructions: sessionGuidance(store.getSession(sessionId) ?? { parentId: null }),
+      instructions: TOOL_SERVER_INSTRUCTIONS,
     });
   }
   if (request.method === "ping") return reply({});

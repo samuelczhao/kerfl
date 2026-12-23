@@ -294,11 +294,12 @@ test("a lead and a sub-session are told to set a wake-up, and a lead that KerfL 
   expect(LEAD_GUIDANCE).toContain("so do not poll them");
 });
 
-test("the clock lines Claude Code prints while a command runs are not taken for activity", async () => {
+test("the lines Claude Code prints by the clock, while a command runs or the API is overloaded, are not taken for activity", async () => {
   const lines = [
     { type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 75" } }] } },
     { type: "tool_progress", tool_use_id: "t1-heartbeat-0", tool_name: "Bash", elapsed_time_seconds: 30, heartbeat: true },
     { type: "tool_progress", tool_use_id: "t1-heartbeat-1", tool_name: "Bash", elapsed_time_seconds: 60, heartbeat: true },
+    { type: "system", subtype: "api_retry", attempt: 7, max_retries: 10, retry_delay_ms: 30000, error_status: 529, error: "overloaded" },
     { type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "hm" } } },
     { type: "result", subtype: "success", is_error: false, result: "ok" },
   ];

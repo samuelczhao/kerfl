@@ -45,7 +45,7 @@ export type AgentEvent =
   | { type: "tool"; id: string; name: string; summary: string; title?: string; change?: string; parent?: string }
   | { type: "tool_result"; id: string; ok: boolean; summary: string; parent?: string }
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
-  /** How much of the model's context window the conversation now fills, in tokens; a null window means unchanged. */
+  /** How many tokens the conversation now fills, and at how many the agent compacts it, or the model's whole window when it never does; a null window means unchanged. */
   | { type: "context"; used: number; window: number | null }
   | { type: "compacting" }
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
@@ -346,7 +346,7 @@ export interface Session {
   branch: string | null;
   /** When the user archived it; archived sessions are left out of the sidebar list. */
   archivedAt: number | null;
-  /** Tokens the conversation filled in its model's context window after its last turn, and that window's size. */
+  /** Tokens the conversation filled after its last turn, and at how many its agent compacts it (its model's whole window when the agent never does). */
   contextUsed: number | null;
   contextWindow: number | null;
   /** The agent's guess at the user's next message after its last turn, shown in the empty message box. */

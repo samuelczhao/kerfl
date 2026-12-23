@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
+import { ASK_FIRST } from "../roles.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
@@ -50,8 +51,7 @@ const AUTO_MODE = {
     ],
     soft_deny: [
       "$defaults",
-      "Anything that changes a production system or its data: deploying or promoting to production, migrations or writes against production databases, and changes to production cloud resources, settings, secrets or DNS. Stop and ask the user first.",
-      "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
+      ...ASK_FIRST,
     ],
   },
 };
@@ -68,6 +68,15 @@ export function turnSettings(toolServerUrl: string | null, memoryFolder: string 
   if (!toolServerUrl) return JSON.stringify(settings);
   const hook = { type: "http", url: new URL("/hooks/bash", toolServerUrl).href, timeout: HOOK_TIMEOUT_SECONDS };
   return JSON.stringify({ ...settings, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
+}
+
+/**
+ * Offers the agent KerfL's own tools and lets it use them without asking. Claude Code hides a server's tools behind a
+ * tool search unless `alwaysLoad` is set, and an agent that has to search for `start_session` may never find it.
+ */
+function toolServerArgs(url: string): string[] {
+  const servers = { mcpServers: { kerfl: { type: "http", url, alwaysLoad: true } } };
+  return ["--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl"];
 }
 
 /** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
@@ -200,11 +209,36 @@ function permissionArgs(access: Access, toolServerUrl: string | null, memoryFold
  */
 const WAKE_GRACE_MS = 60_000;
 
-/** Marks the line Claude Code prints every 30 seconds while a command runs, whether or not the command does anything. */
-const HEARTBEAT = '"type":"tool_progress"';
+/**
+ * Marks the lines Claude Code prints by the clock, whether or not anything moves: every 30 seconds while a command
+ * runs, and while it waits to send a request again.
+ */
+const CLOCK_LINE = /"type":"tool_progress"|"subtype":"api_retry"/;
+
+const OVERLOAD_WAIT_HOURS = 6;
+/**
+ * Has Claude Code wait out an overloaded API for some hours instead of failing the turn after about 3 minutes. The
+ * rest stays as it is without the watchdog: a usage limit ends the run at once, because KerfL then moves the session to
+ * another account or waits itself, and 10 failed tries to connect do too, because KerfL then waits for the network.
+ */
+const WAIT_OUT_OVERLOAD = {
+  CLAUDE_CODE_RETRY_WATCHDOG: "1",
+  CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS: String(OVERLOAD_WAIT_HOURS * 60 * 60 * 1000),
+  CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS: "1",
+  CLAUDE_CODE_MAX_RETRIES: "10",
+};
+/** The try at which an overload has lasted about 10 seconds and is worth telling the user about. */
+const OVERLOAD_NOTICE_ATTEMPT = 5;
 
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
+
+const CONTEXT_REQUEST_ID = "kerfl-context";
+/**
+ * Asks a running Claude Code how full its context is, which also says where it compacts the conversation. It answers
+ * at once from what it knows: `summary` keeps it from sending requests to count tokens.
+ */
+const CONTEXT_REQUEST = `${JSON.stringify({ type: "control_request", request_id: CONTEXT_REQUEST_ID, request: { subtype: "get_context_usage", detail: "summary" } })}\n`;
 
 /**
  * Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. Claude Code answers a
@@ -241,6 +275,9 @@ export class ClaudeStream {
   /** Tool calls whose own result has not come yet. */
   private readonly openCalls = new Set<string>();
   private context: { used: number; model: string } | null = null;
+  private toldOverloaded = false;
+  /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
+  private compaction: "unknown" | "due" | "asked" | { at: number | null } = "unknown";
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
@@ -268,7 +305,10 @@ export class ClaudeStream {
     if (typeof event.session_id === "string") this.nativeSessionId = event.session_id;
     const parent = typeof event.parent_tool_use_id === "string" ? { parent: event.parent_tool_use_id } : {};
 
-    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) this.backToWork();
+    if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) {
+      this.toldOverloaded = false;
+      this.backToWork();
+    }
     if (event.type === "system" && !parent.parent) {
       if (event.subtype === "init") this.clearWakeTimer();
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
@@ -287,8 +327,13 @@ export class ClaudeStream {
       } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status)) && !this.openCalls.has(event.tool_use_id)) {
         this.finishedMidAnswer = true;
       }
+      if (event.subtype === "api_retry" && event.error === "overloaded" && event.attempt >= OVERLOAD_NOTICE_ATTEMPT && !this.toldOverloaded) {
+        this.toldOverloaded = true;
+        this.onEvent({ type: "notice", text: `The API is overloaded. This turn keeps trying for up to ${OVERLOAD_WAIT_HOURS} hours.` });
+      }
       if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
       if (event.subtype === "compact_boundary") {
+        this.compaction = "unknown";
         const meta = event.compact_metadata ?? {};
         const after = Number(meta.post_tokens) || null;
         this.onEvent({ type: "compacted", byUser: meta.trigger === "manual", before: Number(meta.pre_tokens) || null, after });
@@ -300,6 +345,7 @@ export class ClaudeStream {
     } else if (event.type === "stream_event") {
       const streamed = event.event ?? {};
       if (parent.parent) return;
+      if (streamed.type === "message_start" && this.compaction === "unknown") this.compaction = "due";
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
         this.onEvent({ type: "text_delta", text: String(streamed.delta.text) });
       } else if (streamed.type === "content_block_start" && streamed.content_block?.type === "thinking") {
@@ -351,6 +397,9 @@ export class ClaudeStream {
           });
         }
       }
+    } else if (event.type === "control_response" && event.response?.request_id === CONTEXT_REQUEST_ID) {
+      const usage = event.response.response ?? {};
+      this.compaction = { at: (usage.isAutoCompactEnabled && Number(usage.autoCompactThreshold)) || null };
     } else if (event.type === "rate_limit_event") {
       const info = event.rate_limit_info ?? {};
       this.onEvent({
@@ -379,7 +428,8 @@ export class ClaudeStream {
       if (!this.result.isError) this.handOver();
       if (this.context) {
         const models = (event.modelUsage ?? {}) as Record<string, { contextWindow?: unknown }>;
-        const window = Number(models[this.context.model]?.contextWindow) || null;
+        const whole = Number(models[this.context.model]?.contextWindow) || null;
+        const window = this.compaction === "asked" ? null : typeof this.compaction === "object" ? (this.compaction.at ?? whole) : whole;
         this.onEvent({ type: "context", used: this.context.used, window });
       }
       this.refused = this.result.isError ? this.refusal(this.result.text) : null;
@@ -408,6 +458,16 @@ export class ClaudeStream {
   noteSent(): void {
     this.sent++;
     this.backToWork();
+  }
+
+  /**
+   * The line to send Claude Code to learn where it compacts the conversation, once per run and again after it did, or
+   * null when there is nothing to ask. It is due as a reply starts, so that a resumed conversation is loaded by then.
+   */
+  takeContextRequest(): string | null {
+    if (this.compaction !== "due") return null;
+    this.compaction = "asked";
+    return CONTEXT_REQUEST;
   }
 
   /** Notes that the agent does more than wait on its background tasks again, and says so if it was only waiting. */
@@ -550,13 +610,12 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   }
   if (request.model) cmd.push("--model", request.model);
   if (request.effort) cmd.push("--effort", request.effort);
-  if (request.toolServerUrl) {
-    cmd.push("--mcp-config", JSON.stringify({ mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } }), "--allowedTools", "mcp__kerfl");
-  }
+  if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
   cmd.push("--chrome");
   if (request.catchUp) cmd.push("--", request.catchUp);
-  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
+  // KerfL moves conversations between accounts itself, so Claude Code need not stop to ask whose this one is.
+  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   return { cmd, env: childEnv(request.account, extra), nativeSessionId };
 }
@@ -842,13 +901,11 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     // unless it is told the move is meant. Moving a conversation to the next account is what KerfL does.
     if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId, "--allow-account-switch");
     if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
-    if (request.toolServerUrl) {
-      const servers = { mcpServers: { kerfl: { type: "http", url: request.toolServerUrl } } };
-      cmd.push("--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl");
-    }
+    if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
     if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-    const extra: Record<string, string> = request.account.configDir ? { CLAUDE_CONFIG_DIR: request.account.configDir } : {};
+    const extra: Record<string, string> = request.planOnly ? {} : { ...WAIT_OUT_OVERLOAD };
+    if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
     // A reviewer is not to know what the agent it reviews has noted for later sessions.
     if (request.reviewedFolders) extra.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     let pipe: StdinPipe | null = null;
@@ -865,8 +922,10 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
       onLine: (line) => {
-        if (!line.includes(HEARTBEAT)) request.onActivity?.();
+        if (!CLOCK_LINE.test(line)) request.onActivity?.();
         stream.push(line);
+        const ask = stream.takeContextRequest();
+        if (ask) pipe?.write(ask);
       },
       finished: () => stream.done,
       cutOff: () => stream.refused !== null,

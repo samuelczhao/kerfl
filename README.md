@@ -33,9 +33,12 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
   next account with usage left.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
-  the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex.
+  the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex, which gets
+  the highest level below the picked one when its model does not take that one.
   A new Claude session starts on Fable at extra high, and a sub-session on Opus at extra high; both names
   follow that family's newest model. Codex sessions keep Codex's own defaults.
+- **Context**: the ring under the message box shows how full the conversation is, measured against the point where
+  Claude Code or Codex compacts it by itself.
 - **Stop**: the button in the message box, Esc, or `/stop`.
 - **Side question**: `/btw your question`, also while a turn is running. The answer opens in the side panel's
   Side questions tab, where you can ask the next one, and is not added to the session. Claude answers from a fork of its own conversation, in plan mode.
@@ -71,7 +74,7 @@ not ship a copy. Without the Claude app the page uses the system font.
   step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
 - **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
-  Claude Code has no to-do tool in the print mode KerfL runs it in.
+  Claude Code gives its newer models no to-do tool of their own.
 
 ## Usage
 
@@ -80,7 +83,11 @@ reading: how much of the plan limit is used, when it resets and when the reading
 first re-reads which email each account folder is logged into, so a new `/login` shows up, then takes a fresh
 reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
 KerfL does it on its own only for a session that waits for a reset, and then on one account. Claude Code reports the limit that is closest to running out
-(weekly in practice), not every limit. Codex has no reading yet.
+(weekly in practice), not every limit. For Codex, KerfL reads what Codex wrote down in its conversation file, after
+each turn only, and shows the fuller of its limits.
+
+**When the API is overloaded.** A Claude turn keeps trying for up to six hours instead of failing after three minutes,
+and says so in the chat. A usage limit still ends the turn at once, so the session can move to another account.
 
 **When every account is out.** A session whose vendor has no account with usage left waits and carries on by itself a
 minute after the soonest reset, on that account, the way it does when it moves to another account. It shows "Out of
@@ -113,14 +120,13 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
   conversation, telling it to carry on. This takes a few seconds and the panel stays open. KerfL notices by
   reading the entry Claude Code writes to its conversation file when a limit rejects a request; Codex has no
   such check yet. With no other account left, the terminal closes and you are asked to pick another model.
-- The first time a conversation moves from one Claude login to another in the terminal, Claude Code stops to
-  ask which account it belongs to. KerfL says so in the chat; choose “Continue, and don't ask again”. Claude
-  asks once for each pair of accounts. Chat turns do not ask.
+- A conversation that moved from one Claude login to another opens without Claude Code's question about which
+  account it belongs to: KerfL turns that question off, in chat turns too.
 - The socket is refused to any page or host name other than KerfL's own, because it runs commands.
 
 ## Sub-sessions
 
-An agent can start sub-sessions, each a full session of its own, through four tools KerfL offers it:
+An agent can start sub-sessions, each a full session of its own, and follow them through tools KerfL offers it, such as
 `start_session`, `list_sessions`, `send_message` and `read_session`. `list_sessions` says what each one is doing, or
 why it failed, how long ago it last showed activity, its model, effort and account, and how full its context is.
 A sub-session starts on its parent's account, can be given its own git worktree and branch (under
@@ -208,7 +214,10 @@ Auto is Claude Code's auto mode (`--permission-mode auto`): a classifier judges 
 in `AUTO_MODE_SETTINGS` in `src/server/drivers/claude.ts`, passed with `--settings`, on top of Claude Code's
 built-in rules. When it blocks something, the agent says what was blocked and waits for you to say go ahead. The
 third block in a row, or the twentieth in a session, comes to you as a card instead.
-Codex has no such classifier, so Auto runs Codex in its write sandbox (`-s workspace-write`).
+On Codex, Auto is Codex's own automatic review (`--approve-for-me`): it works in its write sandbox, and a reviewer
+model decides on each step that needs to leave it, such as one that uses the network. That reviewer goes
+by Codex's own policy. The rules on production and spending are only instructions to the agent there, so they hold less
+firmly than on Claude.
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session
@@ -323,9 +332,9 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 
 - Showing in the chat what is said in the terminal before it ends.
 - Gemini CLI and OpenCode drivers.
-- Approvals for Codex. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
+- Approvals for Codex by you. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
 - A stricter level that asks even for tools your Claude settings always allow.
 - Comments on the lines of a diff.
-- Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
+- Sending a message into a running Codex turn; only Claude takes one.
 - Removing a sub-session's worktree when it is archived; only deleting the session does that.
 - Waiting for a usage reset in the terminal; only chat turns wait.
