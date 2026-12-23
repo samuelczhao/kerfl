@@ -243,7 +243,8 @@ bun start
 
 Then open http://127.0.0.1:4455. If the app's engine is already running, this one stops and says so; use
 another port and home (`PORT=4466 KERFL_HOME=/tmp/kerfl bun start`) for a second copy. `bun test` runs the
-unit tests.
+unit tests. `bun scripts/perf.ts` measures how quick the page and the engine are, against a stand-in `claude` and
+made-up data; its first lines say how to run it.
 
 ## Accounts
 
