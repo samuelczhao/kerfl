@@ -2340,18 +2340,6 @@ export class Engine {
     return this.identities.get(account.id)?.email ?? account.label ?? accountFolder(account) ?? account.id;
   }
 
-  /**
-   * Tells the session that Claude Code stopped to ask whether the conversation may carry on under the account
-   * it is now on, and which answer keeps it going.
-   */
-  noteAccountQuestion(sessionId: string): void {
-    const label = this.plainLabel(this.account(this.store.requireSession(sessionId).accountId));
-    this.system(
-      sessionId,
-      `Claude Code is asking whether this conversation may continue on ${label}. In the terminal, choose “Continue, and don't ask again”. It asks this once for each pair of accounts.`,
-    );
-  }
-
   private system(sessionId: string, text: string, error = false): void {
     const message = this.store.appendMessage(sessionId, { role: "system", vendor: null, accountId: null, text, error });
     this.emit(sessionId, { kind: "message", message });

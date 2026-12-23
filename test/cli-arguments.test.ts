@@ -243,3 +243,7 @@ test("after a Codex turn its usage, reset time and context are read from the con
   // A turn that writes no count of its own does not repeat an earlier turn's.
   expect(await run(null, usedUp)).toEqual({ outcome: { status: "limit", resetsAt: null, detail: usedUp }, events: [] });
 });
+
+test("a conversation that moved between accounts opens in the terminal without Claude Code asking whose it is", () => {
+  expect(claudeTerminalCommand({ ...terminalRequest, nativeSessionId: "native-1" }).env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG).toBe("1");
+});

@@ -613,7 +613,8 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
   cmd.push("--chrome");
   if (request.catchUp) cmd.push("--", request.catchUp);
-  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
+  // KerfL moves conversations between accounts itself, so Claude Code need not stop to ask whose this one is.
+  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   return { cmd, env: childEnv(request.account, extra), nativeSessionId };
 }

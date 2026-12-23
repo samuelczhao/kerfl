@@ -113,9 +113,8 @@ WebSocket at `/api/sessions/:id/terminal`. The page shows it with xterm.js.
   conversation, telling it to carry on. This takes a few seconds and the panel stays open. KerfL notices by
   reading the entry Claude Code writes to its conversation file when a limit rejects a request; Codex has no
   such check yet. With no other account left, the terminal closes and you are asked to pick another model.
-- The first time a conversation moves from one Claude login to another in the terminal, Claude Code stops to
-  ask which account it belongs to. KerfL says so in the chat; choose “Continue, and don't ask again”. Claude
-  asks once for each pair of accounts. Chat turns do not ask.
+- A conversation that moved from one Claude login to another opens without Claude Code's question about which
+  account it belongs to: KerfL turns that question off, in chat turns too.
 - The socket is refused to any page or host name other than KerfL's own, because it runs commands.
 
 ## Sub-sessions
