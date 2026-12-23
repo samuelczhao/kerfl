@@ -4,6 +4,7 @@ import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
+import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -876,6 +877,7 @@ function recallKey(event: KeyboardEvent): boolean {
   if (recallAt === -1 && (!up || promptEl.value !== "")) return false;
   const caret = promptEl.selectionStart ?? 0;
   if (up ? promptEl.value.slice(0, caret).includes("\n") : promptEl.value.slice(caret).includes("\n")) return false;
+  drawEarlier();
   const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentText.get(node)).filter((text): text is string => Boolean(text)).reverse();
   const next = recallAt + (up ? 1 : -1);
   if (next >= sent.length) return up;
@@ -963,8 +965,6 @@ function messageNode(message: Message): HTMLElement {
   } else node.title = at.toLocaleString();
   return node;
 }
-
-const SUBAGENT_TOOLS = new Set(["Task", "Agent"]);
 
 /** A path as the user would say it: relative to the session's folder when inside it, else from the home folder. */
 function shortPath(path: string): string {
@@ -1073,6 +1073,11 @@ function noteMadeFiles(name: string, summary: string): void {
   for (const path of previewablePaths(name, summary)) {
     madeFiles = [path, ...madeFiles.filter((known) => known !== path)];
   }
+}
+
+function noteSentFiles(item: SessionItem): void {
+  if (item.kind !== "files") return;
+  for (const { path } of item.files) madeFiles = [path, ...madeFiles.filter((known) => known !== path)];
 }
 
 function fileUrl(sessionId: string, path: string): string {
@@ -1300,6 +1305,7 @@ function followNow(): void {
   cancelAnimationFrame(followFrame);
   followFrame = 0;
   summarizeGroups();
+  growReserve();
   if (pinned) scroller.scrollTop = scroller.scrollHeight;
 }
 
@@ -1307,6 +1313,134 @@ function toBottom(): void {
   pinned = true;
   scroller.scrollTop = scroller.scrollHeight;
   jumpButton.hidden = true;
+}
+
+/** The part of the open conversation that is older than what the transcript shows, not drawn yet; null when all of it is drawn. */
+let earlier: Conversation | null = null;
+/** How long one slice may build older messages for, in ms. Laying them out takes about as long again. */
+const SLICE_MS = 4;
+
+/** A run of stored steps as one row: the step itself, or a group when there are more. */
+function stepsNode(steps: ToolCall[], inside: Conversation["inside"]): HTMLElement {
+  const rows = steps.map((call) => {
+    const row = toolNode(call.name, call.summary, call.title, call.change);
+    const taken = call.callId ? inside.get(call.callId) : undefined;
+    if (taken) row.querySelector(":scope > .steps")?.append(...stepRuns(taken).map((run) => stepsNode(run, inside)));
+    setToolResult(row, call.ok, call.result);
+    return row;
+  });
+  if (rows.length === 1) return rows[0]!;
+  const group = toolGroup();
+  group.querySelector(":scope > .steps")!.append(...rows);
+  summarizeGroup(group);
+  return group;
+}
+
+function blockNode(block: Block, inside: Conversation["inside"]): HTMLElement | null {
+  if ("message" in block) return messageNode(block.message);
+  return "item" in block ? itemNode(block.item) : stepsNode(block.steps, inside);
+}
+
+/** Builds what is older than the transcript's first message, the newest of it first, for as long as `milliseconds` allows. */
+function earlierNodes(milliseconds: number): HTMLElement[] {
+  if (!earlier) return [];
+  const { blocks, inside } = earlier;
+  const until = performance.now() + milliseconds;
+  const nodes: HTMLElement[] = [];
+  while (blocks.length > 0 && (nodes.length === 0 || performance.now() < until)) {
+    const node = blockNode(blocks.pop()!, inside);
+    if (node) nodes.push(node);
+  }
+  if (blocks.length === 0) earlier = null;
+  return nodes.reverse();
+}
+
+/**
+ * While not everything is drawn, the transcript is kept `height` tall, more than the `content` in it needs. The content
+ * sits at its end, and the room above stands in for the rest. Nothing moves in it, so the browser must not hold the view
+ * by itself.
+ */
+let reserved: { height: number; content: number } | null = null;
+
+function reserve(height: number | null): void {
+  reserved = height === null ? null : { height, content: contentHeight() };
+  transcript.style.minHeight = height === null ? "" : `${height}px`;
+  scroller.style.setProperty("overflow-anchor", height === null ? "" : "none");
+}
+
+function contentHeight(): number {
+  return transcript.lastElementChild!.getBoundingClientRect().bottom - transcript.firstElementChild!.getBoundingClientRect().top;
+}
+
+/** Adds what came in at the end to the room kept, so that it does not push what is above it up. */
+function growReserve(): void {
+  if (reserved) reserve(reserved.height + contentHeight() - reserved.content);
+}
+
+function scrollToTop(top: number): void {
+  scroller.scrollTop = top;
+  lastScrollTop = scroller.scrollTop;
+}
+
+/** How much room a block takes, next to other blocks. */
+function roughSize(block: Block): number {
+  return "message" in block ? 300 + Math.min(block.message.text.length, block.message.role === "user" ? LONG_MESSAGE_CHARS : Number.POSITIVE_INFINITY) : 150;
+}
+
+/** Keeps room for what is not drawn yet, judged by the height of the `drawn` blocks and rather too much. */
+function reserveEarlier(drawn: Block[]): void {
+  if (!earlier) return;
+  const size = (blocks: Block[]) => blocks.reduce((total, block) => total + roughSize(block), 0);
+  const { offsetHeight } = transcript;
+  reserve(Math.round(offsetHeight + (1.5 * offsetHeight * size(earlier.blocks)) / size(drawn)));
+}
+
+/**
+ * Draws more of the older messages into the room kept for them, so nothing the user sees moves and the scroll position is
+ * not written: WebKit scrolls on a thread of its own, and a written position undoes what the user scrolls meanwhile.
+ * Without `milliseconds` it draws all of them and gives up the room left, for whatever needs the whole conversation.
+ */
+function drawEarlier(milliseconds?: number): void {
+  if (earlier) {
+    growReserve();
+    const { scrollTop, scrollHeight } = scroller;
+    transcript.prepend(...earlierNodes(milliseconds ?? Number.POSITIVE_INFINITY));
+    renderRetry();
+    const beyond = scroller.scrollHeight - scrollHeight;
+    if (beyond > 0) scrollToTop(scrollTop + beyond);
+    if (reserved) reserved.content = contentHeight();
+  }
+  if (milliseconds === undefined) endReserve();
+}
+
+/** Gives up the room left once everything is drawn, holding the view where it is. */
+function endReserve(): void {
+  if (!reserved) return;
+  const { scrollTop, scrollHeight } = scroller;
+  reserve(null);
+  scrollToTop(scrollTop - (scrollHeight - scroller.scrollHeight));
+}
+
+const SCROLL_REST_MS = 200;
+
+/** Draws the rest of a conversation a slice at a time, each after a frame is painted, for as long as it stays open. */
+function drawRest(opening: number): void {
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      if (opening !== openCount || (!earlier && !reserved)) return;
+      if (earlier) drawEarlier(SLICE_MS);
+      else if (Date.now() - scrollInputAt > SCROLL_REST_MS) endReserve();
+      drawRest(opening);
+    }),
+  );
+}
+
+/** Keeps a screen of drawn messages above what the user sees, however fast they scroll up. */
+function drawAhead(): void {
+  const view = scroller.getBoundingClientRect();
+  const top = () => transcript.firstElementChild!.getBoundingClientRect().top - view.top;
+  while (earlier && top() > -view.height) drawEarlier(SLICE_MS);
+  if (!earlier && top() > 0) endReserve();
 }
 
 /** Adds a node at the end of the transcript, above the working line while a turn is running. */
@@ -1805,7 +1939,6 @@ function sentFilesNode(files: SentFile[], caption: string | null): HTMLElement {
       card.append(frame);
     } else card.classList.add("only-head");
     node.append(card);
-    madeFiles = [file.path, ...madeFiles.filter((known) => known !== file.path)];
   }
   return node;
 }
@@ -1935,6 +2068,7 @@ chaptersButton.addEventListener("click", () => {
     chapters.map((item) => ({
       label: item.kind === "chapter" ? item.title : "",
       run: () => {
+        drawEarlier();
         itemNodes.get(item.id)?.scrollIntoView({ block: "start", behavior: "smooth" });
         pinned = false;
       },
@@ -2462,6 +2596,8 @@ function onUiEvent(event: UiEvent): void {
     const index = items.findIndex((item) => item.id === event.item.id);
     if (index >= 0) items[index] = event.item;
     else items.push(event.item);
+    drawEarlier();
+    noteSentFiles(event.item);
     const node = itemNode(event.item);
     const shown = itemNodes.get(event.item.id);
     if (node && shown?.isConnected) shown.replaceWith(node);
@@ -2707,6 +2843,8 @@ function forgetSession(session: SessionRow): void {
   promptEl.value = "";
   growPrompt();
   void finishRename(false);
+  earlier = null;
+  reserve(null);
   transcript.replaceChildren();
   renderAttached();
   renderApprovals();
@@ -2776,40 +2914,19 @@ async function openSession(id: string, resync = false): Promise<void> {
   lastUserSeq = data.messages.findLast((message) => message.role === "user")?.seq ?? 0;
   madeFiles = [];
   for (const call of data.toolCalls) noteMadeFiles(call.name, call.summary);
+  items.forEach(noteSentFiles);
   markSeen(id);
   void finishRename(false);
-  const staging = el("div");
   const liveCalls = new Set(data.live.flatMap((event) => (event.type === "tool" ? [event.id] : [])));
-  const built = data.toolCalls
-    .filter((call) => !call.callId || !liveCalls.has(call.callId))
-    .map((call) => ({ call, node: toolNode(call.name, call.summary, call.title, call.change) }));
-  const byCallId = new Map(built.filter(({ call }) => call.callId).map(({ call, node }) => [call.callId!, node]));
-  const placedItems = items.filter((item) => item.kind !== "next_step");
-  const addCallsUpTo = (seq: number) => {
-    for (;;) {
-      const next = built[0];
-      const item = placedItems[0];
-      const callDue = next !== undefined && next.call.afterSeq <= seq;
-      const itemDue = item !== undefined && item.afterSeq <= seq;
-      if (!callDue && !itemDue) return;
-      if (callDue && (!itemDue || next.call.createdAt <= item.createdAt)) {
-        const { call, node } = built.shift()!;
-        const card = call.parentCallId ? byCallId.get(call.parentCallId) : undefined;
-        appendTool(card?.querySelector<HTMLElement>(":scope > .steps") ?? staging, node);
-        setToolResult(node, call.ok, call.result);
-      } else {
-        const node = itemNode(placedItems.shift()!);
-        if (node) staging.append(node);
-      }
-    }
-  };
-  for (const message of data.messages) {
-    addCallsUpTo(message.seq - 1);
-    staging.append(messageNode(message));
-  }
-  addCallsUpTo(Number.POSITIVE_INFINITY);
-  summarizeGroups();
-  transcript.replaceChildren(...staging.children);
+  const conversation = arrange(
+    data.messages,
+    data.toolCalls.filter((call) => !call.callId || !liveCalls.has(call.callId)),
+    items.filter((item) => item.kind !== "next_step"),
+  );
+  const { blocks } = (earlier = conversation);
+  const whole = [...blocks];
+  reserve(null);
+  transcript.replaceChildren(...earlierNodes(keepScroll ? Number.POSITIVE_INFINITY : SLICE_MS));
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
   for (const event of early) if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
@@ -2822,7 +2939,13 @@ async function openSession(id: string, resync = false): Promise<void> {
     scroller.scrollTop = scrollTop;
     pinned = false;
     jumpButton.hidden = false;
-  } else toBottom();
+  } else {
+    toBottom();
+    while (earlier && scroller.scrollHeight < 2 * scroller.clientHeight) drawEarlier(SLICE_MS);
+    reserveEarlier(whole.slice(blocks.length));
+    toBottom();
+    drawRest(opening);
+  }
   void refreshFolder().catch(() => {});
   if (resync) return;
   if (terminalOpen) showTerminal();
@@ -3481,6 +3604,10 @@ window.addEventListener("pointerup", () => (scrollbarHeld = false));
 scroller.addEventListener("keydown", (event) => {
   if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) noteScrollInput();
 });
+document.addEventListener("keydown", (event) => {
+  const typing = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement;
+  if (!typing && ["ArrowUp", "PageUp", "Home"].includes(event.key)) drawEarlier();
+});
 /** The user scrolling up stops the view following new output; coming back to the bottom starts it again. */
 scroller.addEventListener("scroll", () => {
   const top = scroller.scrollTop;
@@ -3489,6 +3616,7 @@ scroller.addEventListener("scroll", () => {
   else if (scroller.scrollHeight - top - scroller.clientHeight < 40) pinned = true;
   lastScrollTop = top;
   jumpButton.hidden = pinned;
+  if (reserved) drawAhead();
 });
 jumpButton.addEventListener("click", toBottom);
 $("keys-close").addEventListener("click", () => keysDialog.close());
@@ -3685,6 +3813,7 @@ const HighlightClass = (window as unknown as { Highlight?: new (...ranges: Range
 
 /** Every case-insensitive match of the find box's text in the open conversation, marked and counted. */
 function runFind(): void {
+  drawEarlier();
   const needle = findInput.value.toLowerCase();
   findMatches = [];
   findBlocks = [];

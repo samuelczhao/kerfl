@@ -60,10 +60,9 @@ async function talk({ page, check, has, gone, run, open, say, atEnd }: Kit): Pro
   check("stop shows while running, send does not", await buttons(false));
   check("follows the end while streaming", await atEnd());
   await page.mouse.move(700, 400);
-  for (let i = 0; i < 5 && (await atEnd()); i++) {
-    await page.mouse.wheel(0, -1500);
-    await page.waitForTimeout(150);
-  }
+  // WebKit drops a turn of the wheel that falls in a frame in which the page follows the reply.
+  for (let i = 0; i < 20 && (await atEnd()); i++) await page.mouse.wheel(0, -1500);
+  await page.waitForTimeout(150);
   const scrollTop = () => run(() => document.querySelector("#scroll")!.scrollTop);
   const top = await scrollTop();
   await page.waitForTimeout(500);
@@ -316,7 +315,7 @@ async function manage(kit: Kit): Promise<void> {
 }
 
 /** What the user does in the first moment after opening a session, before the page has had time to settle. */
-async function early({ page, check, has, run, open }: Kit): Promise<void> {
+async function early({ page, check, has, gone, run, open, say, atEnd }: Kit): Promise<void> {
   await has("#transcript", "end-of-Medium");
   /** Opens a session and calls `then` in the very task in which its last message is there. */
   const openAnd = <T>(title: string, then: string): Promise<T> =>
@@ -384,33 +383,31 @@ async function early({ page, check, has, run, open }: Kit): Promise<void> {
   const chapter = await run(() => document.querySelector("#transcript .chapter-divider")!.getBoundingClientRect().top - document.querySelector("#scroll")!.getBoundingClientRect().top);
   check("a chapter picked at once is jumped to", Math.abs(chapter) < 60, chapter);
 
-  await open("Small");
-  /** Scrolls up at once by the wheel and follows one message on the screen from frame to frame. */
-  await page.mouse.move(700, 400);
-  await openAnd(
-    "Big",
-    `() => {
-      const scroller = document.querySelector("#scroll");
-      window.jumps = [];
-      const watch = { node: null, top: 0, scroll: 0 };
-      const frame = () => {
-        const view = scroller.getBoundingClientRect();
-        if (watch.node?.isConnected) {
-          const top = watch.node.getBoundingClientRect().top;
-          window.jumps.push({ moved: top - watch.top });
-        }
-        const node = [...document.querySelectorAll("#transcript > .msg")].find((node) => node.getBoundingClientRect().bottom > view.top + 200);
-        Object.assign(watch, { node, top: node.getBoundingClientRect().top });
-        requestAnimationFrame(frame);
-      };
+  /** Follows one message on the screen from frame to frame, from the moment the session is there. */
+  const watchJumps = `() => {
+    const scroller = document.querySelector("#scroll");
+    const jumps = (window.jumps = []);
+    let node = null;
+    let last = 0;
+    const frame = () => {
+      if (window.jumps !== jumps) return;
+      const view = scroller.getBoundingClientRect();
+      if (node?.isConnected) jumps.push(node.getBoundingClientRect().top - last);
+      node = [...document.querySelectorAll("#transcript > .msg")].find((message) => message.getBoundingClientRect().bottom > view.top + 200);
+      last = node.getBoundingClientRect().top;
       requestAnimationFrame(frame);
-    }`,
-  );
+    };
+    requestAnimationFrame(frame);
+  }`;
+  const jumps = () => run(() => (window as unknown as { jumps: number[] }).jumps.splice(0));
+  await open("Small");
+  await page.mouse.move(700, 400);
+  await openAnd("Big", watchJumps);
   await page.mouse.wheel(0, -600);
   await page.waitForTimeout(1500);
-  const jumps = await run(() => (window as unknown as { jumps: { moved: number }[] }).jumps.map((jump) => jump.moved));
-  const total = jumps.reduce((sum, moved) => sum + moved, 0);
-  check("scrolling up at once moves by what was scrolled, and nothing else moves", Math.abs(total - 600) < 3 && jumps.every((moved) => moved > -2), { total, steps: jumps.filter((moved) => Math.abs(moved) > 1) });
+  const moves = await jumps();
+  const total = moves.reduce((sum, moved) => sum + moved, 0);
+  check("scrolling up at once moves by what was scrolled, and nothing else moves", Math.abs(total - 600) < 3 && moves.every((moved) => moved > -2), { total, steps: moves.filter((moved) => Math.abs(moved) > 1) });
   check("and then the whole conversation is there", (await messages()) === 394, await messages());
 
   await open("Small");
@@ -419,6 +416,20 @@ async function early({ page, check, has, run, open }: Kit): Promise<void> {
   await page.keyboard.press("Home");
   await page.waitForTimeout(1500);
   check("going to the start at once ends at the first message", (await run(() => document.querySelector("#scroll")!.scrollTop)) < 3);
+
+  await say("stream it");
+  await has(".draft", "at1");
+  await open("Small");
+  await page.mouse.move(700, 400);
+  await openAnd("Big", watchJumps);
+  for (let i = 0; i < 20 && (await atEnd()); i++) await page.mouse.wheel(0, -600);
+  await page.waitForTimeout(60);
+  await jumps();
+  await page.waitForTimeout(1000);
+  const crept = (await jumps()).filter((moved) => Math.abs(moved) > 1.5);
+  check("scrolled up at once while a reply streams in, it stays put", crept.length === 0 && !(await atEnd()) && (await run(() => Boolean(document.querySelector(".draft")))), crept);
+  await page.click("#stop");
+  await gone(".working");
 
   for (const title of ["Medium", "Big", "Small", "Big", "Medium"]) await run((title) => [...document.querySelectorAll<HTMLElement>(".session-item")].find((item) => item.querySelector(".title")?.textContent === title)!.click(), title);
   await has("#transcript", "end-of-Medium");
