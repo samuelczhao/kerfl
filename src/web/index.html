@@ -150,6 +150,20 @@
       </form>
     </dialog>
 
+    <dialog id="delete-dialog" aria-labelledby="delete-title">
+      <h2 id="delete-title"></h2>
+      <p id="delete-what"></p>
+      <p id="delete-folders">
+        Worktree folders KerfL made go too, with any files git ignores in them. A folder stays if it has uncommitted files, if its branch is not merged, or if another session works in it.
+      </p>
+      <p id="delete-imported">The Claude app keeps its own copy, but KerfL will not bring it over again.</p>
+      <p id="delete-error" class="error" role="alert" hidden></p>
+      <div class="dialog-row">
+        <button type="button" id="delete-cancel" class="button" autofocus>Cancel</button>
+        <button type="button" id="delete-confirm" class="button danger">Delete</button>
+      </div>
+    </dialog>
+
     <script type="module" src="./app.ts"></script>
   </body>
 </html>

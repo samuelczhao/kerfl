@@ -1,11 +1,12 @@
+import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string }> {
-  const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "ignore" });
-  const out = (await new Response(proc.stdout).text()).trim();
-  return { ok: (await proc.exited) === 0, out };
+async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+  const proc = Bun.spawn(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  return { ok: (await proc.exited) === 0, out: out.trim(), err: err.trim() };
 }
 
 /**
@@ -31,6 +32,49 @@ export async function addWorktree(cwd: string, path: string, branch: string): Pr
   const proc = Bun.spawn(["git", "-C", cwd, "worktree", "add", "-b", branch, path, "HEAD"], { stdout: "ignore", stderr: "pipe" });
   const stderr = await new Response(proc.stderr).text();
   if ((await proc.exited) !== 0) throw new Error(`Could not create a worktree: ${stderr.trim().split("\n").at(-1) ?? "git failed"}`);
+}
+
+/**
+ * Whether git counts `tip` as merged, by the rule `git branch -d` follows: into the branch's upstream when it has
+ * one, else into what the repository's main working folder is on. `tip` is a full branch ref or a commit.
+ */
+async function isMerged(repo: string, tip: string): Promise<boolean> {
+  const upstream = tip.startsWith("refs/heads/") ? (await git(repo, ["for-each-ref", "--format=%(upstream)", tip])).out : "";
+  const known = upstream !== "" && (await git(repo, ["rev-parse", "--verify", "--quiet", `${upstream}^{commit}`])).ok;
+  return (await git(repo, ["merge-base", "--is-ancestor", tip, known ? upstream : "HEAD"])).ok;
+}
+
+/**
+ * Removes the worktree at `path`, then the `branch` that was made for it, when no work is lost by it: the worktree
+ * has no uncommitted or untracked file and no other worktree inside it, and both `branch` and what is checked out
+ * there are merged. Files git ignores go with the folder. A branch git still will not delete stays.
+ * Returns why the folder was kept, or null when it is gone.
+ */
+export async function removeWorktree(path: string, branch: string): Promise<string | null> {
+  if (!existsSync(path)) return null;
+  const [changes, common, worktrees] = await Promise.all([
+    git(path, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]),
+    git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    git(path, ["worktree", "list", "--porcelain"]),
+  ]);
+  if (!changes.ok || !common.ok || !worktrees.ok) return "git cannot read it";
+  if (changes.out) return "it has uncommitted or untracked files";
+  if (worktrees.out.split("\n").some((line) => line.startsWith(`worktree ${path}/`))) return "another worktree is inside it";
+
+  const repo = common.out;
+  const made = `refs/heads/${branch}`;
+  const checkedOut = await git(path, ["symbolic-ref", "--quiet", "HEAD"]);
+  const tips = new Set([checkedOut.ok ? checkedOut.out : (await git(path, ["rev-parse", "HEAD"])).out]);
+  if ((await git(repo, ["rev-parse", "--verify", "--quiet", made])).ok) tips.add(made);
+  for (const tip of tips) {
+    if (await isMerged(repo, tip)) continue;
+    return tip.startsWith("refs/heads/") ? `its branch ${tip.slice("refs/heads/".length)} is not merged` : `its commit ${tip.slice(0, 8)} is not merged`;
+  }
+
+  const removed = await git(repo, ["worktree", "remove", path]);
+  if (!removed.ok) return existsSync(path) ? `git did not remove it: ${removed.err.split("\n").at(-1)}` : null;
+  await git(repo, ["branch", "-d", branch]);
+  return null;
 }
 
 export interface FolderStatus {

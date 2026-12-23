@@ -202,3 +202,14 @@ test("a brought-over session shows the steps it took, also when it was brought o
   expect(again.updated).toBe(1);
   expect(store.listToolCalls(parent.id).map((call) => [call.name, call.afterSeq])).toEqual([["Read", go.seq]]);
 });
+
+test("a session the user deleted is not brought over again, and its sub-session still is", async () => {
+  const { app, accounts } = fixture();
+  const store = new Store(":memory:");
+  const sessions = await listClaudeAppSessions(app);
+  await importClaudeAppSessions(store, accounts, sessions.slice(0, 1), () => false);
+  store.deleteSessions([store.findImported("local_parent")!.session.id]);
+
+  expect(await importClaudeAppSessions(store, accounts, sessions, () => false)).toEqual({ opened: 1, updated: 0, skipped: [] });
+  expect(store.listSessions().map((session) => [session.title, session.parentId])).toEqual([["Child", null]]);
+});

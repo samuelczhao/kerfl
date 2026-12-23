@@ -61,6 +61,7 @@ export class Store {
         session_id TEXT PRIMARY KEY, origin TEXT NOT NULL, started_at INTEGER NOT NULL,
         waiting_on_user INTEGER NOT NULL, restarts INTEGER NOT NULL, interrupted_at INTEGER
       );
+      CREATE TABLE IF NOT EXISTS deleted_imports (source TEXT PRIMARY KEY);
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -354,6 +355,31 @@ export class Store {
   setArchived(ids: string[], at: number | null): void {
     const update = this.db.query("UPDATE sessions SET archived_at = ? WHERE id = ?");
     for (const id of ids) update.run(at, id);
+  }
+
+  /**
+   * Deletes the sessions with every row that belongs to them, all or nothing. A row belongs to a session when its
+   * table has a `session_id`, so a table added later is covered too. The conversations in another app that the
+   * sessions were brought over from are remembered, for `importWasDeleted`.
+   */
+  deleteSessions(ids: string[]): void {
+    const tables = this.db
+      .query("SELECT t.name FROM sqlite_master AS t, pragma_table_info(t.name) AS c WHERE t.type = 'table' AND c.name = 'session_id'")
+      .all() as { name: string }[];
+    this.db.transaction(() => {
+      for (const id of ids) {
+        this.db
+          .query("INSERT OR IGNORE INTO deleted_imports (source) SELECT imported_from FROM sessions WHERE id = ? AND imported_from IS NOT NULL")
+          .run(id);
+        for (const table of tables) this.db.query(`DELETE FROM ${table.name} WHERE session_id = ?`).run(id);
+        this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
+      }
+    })();
+  }
+
+  /** Whether the user deleted the session brought over from another app's conversation `source`. */
+  importWasDeleted(source: string): boolean {
+    return this.db.query("SELECT 1 FROM deleted_imports WHERE source = ?").get(source) !== null;
   }
 
   /** The session brought over from another app's conversation `source`, with the time of the last turn copied. */

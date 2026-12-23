@@ -242,6 +242,11 @@ body.resizing #panel {
   color: var(--on-strong);
 }
 
+.button.danger {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  color: var(--red);
+}
+
 /* Sidebar */
 
 #sidebar {
@@ -1765,6 +1770,12 @@ dialog::backdrop {
 dialog h2 {
   margin: 0 0 14px;
   font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+#delete-dialog p {
+  margin: 0 0 12px;
+  font-size: 14px;
 }
 
 dialog label {

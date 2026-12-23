@@ -18,6 +18,11 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 - **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
   end of the list shows them again, dimmed; open one and click the box to bring it back. A session that is working
   or has a terminal open must be stopped first.
+- **Delete…** (right-click a session in the list) removes a session and its sub-sessions for good, after asking.
+  It ends their shells and removes the worktree folders KerfL made for them, with their branches. A folder with
+  uncommitted or untracked files, one whose branch git does not count as merged, and one another session works in
+  stay, and KerfL says which. Files git ignores go with the folder. Claude Code's and Codex's own conversation
+  files stay, and **From Claude app** does not bring a deleted session back. Agents cannot delete sessions.
 - **From Claude app** opens every session that is open in the Claude app's Code tab, sub-sessions included, with
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
   never writes to them. A brought-over session resumes as a fork of the app's conversation, so the app's copy stays
@@ -237,5 +242,5 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 - A stricter level that asks even for tools your Claude settings always allow.
 - Diffs and a file pane (the side panel shows only the count of changed files and lines).
 - Sending a message while a turn is running (only `/btw` works then), attachments, and a context meter.
-- Removing a sub-session's worktree when it is done; that is left to you (`git worktree remove`).
+- Removing a sub-session's worktree when it is archived; only deleting the session does that.
 - Account state (out of usage, logged out) is kept in memory and is found again after a restart.

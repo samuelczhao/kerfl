@@ -1,12 +1,13 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
-import { sessionGuidance } from "./roles.ts";
+import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists } from "./store.ts";
 import type {
@@ -43,7 +44,6 @@ const USAGE_CHECK_TIMEOUT_MS = 90 * 1000;
 const MAX_DEPTH = 3;
 const COMMAND_LIST_TTL_MS = 10 * 60 * 1000;
 const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
-const MAX_CHILDREN = 8;
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
@@ -260,6 +260,8 @@ export interface EngineOptions {
   /** The tool server a session's agent is offered, which is how it starts and talks to sub-sessions. */
   toolServerUrl?: (sessionId: string, options?: { refuseCalls: boolean }) => string | null;
   createWorktree?: (cwd: string, path: string, branch: string) => Promise<void>;
+  /** Removes a worktree and its branch unless that would lose work; returns why it was kept, or null when it is gone. */
+  removeWorktree?: (path: string, branch: string) => Promise<string | null>;
   /** Reports who an account is logged in as. */
   identify?: (account: Account) => Promise<AccountIdentity>;
   worktreeRoot?: string;
@@ -279,6 +281,38 @@ export interface ShellPort {
   read(sessionId: string, lines: number): string | null;
   /** Types `command` and Return into the session's shell, opening one first if needed. */
   run(sessionId: string, command: string): void;
+  /** Ends the session's shell with everything running in it, and resolves once it is gone. */
+  close(sessionId: string): Promise<void>;
+}
+
+/** Refuses to archive or delete a session while it, or one of its sub-sessions, is in use. */
+export class SessionBusyError extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super("Stop it first: this session or one of its sub-sessions is working or has a terminal open.");
+  }
+}
+
+/** What deleting a session did: the ids that are gone, and the worktree folders that stayed, each with the reason. */
+export interface DeletedSessions {
+  deleted: string[];
+  kept: { path: string; reason: string }[];
+}
+
+/** The branch KerfL makes for the worktree folder it makes at `folder`. */
+function worktreeBranch(folder: string): string {
+  return `kerfl/${basename(folder)}`;
+}
+
+/** `path` with its links followed, as far as it exists. */
+function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
 }
 
 export interface ChildRequest {
@@ -997,9 +1031,13 @@ export class Engine {
       if (!this.options.createWorktree || !this.options.worktreeRoot) throw new Error("Worktrees are not available.");
       const tag = crypto.randomUUID().slice(0, 8);
       const slug = request.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "task";
-      branch = `kerfl/${slug}-${tag}`;
       const path = join(this.options.worktreeRoot, `${slug}-${tag}`);
+      branch = worktreeBranch(path);
       await this.options.createWorktree(cwd, path, branch);
+      if (!this.store.getSession(parentId)) {
+        await this.options.removeWorktree?.(path, branch);
+        throw new Error("The session that asked for this sub-session was deleted.");
+      }
       cwd = path;
     }
 
@@ -1047,6 +1085,65 @@ export class Engine {
       Date.now(),
     );
     this.changed();
+  }
+
+  /**
+   * The session with all its sub-sessions, however deep, none of them in use.
+   * @throws {SessionBusyError} when one of them is working or has a terminal open.
+   */
+  idleFamily(sessionId: string): Session[] {
+    const family = [this.store.requireSession(sessionId), ...this.store.listDescendants(sessionId)];
+    if (family.some((member) => this.isRunning(member.id) || this.terminals.has(member.id))) throw new SessionBusyError();
+    return family;
+  }
+
+  /**
+   * Deletes a session and all its sub-sessions for good, ends their shells, and removes the worktrees KerfL made for
+   * them where that loses no work and no other session uses the folder. The vendors' own conversation files stay.
+   * The sessions are gone before anything is waited for, so nothing can start in them meanwhile.
+   * @throws {SessionBusyError} when one of them is working or has a terminal open; nothing is deleted then.
+   */
+  async deleteSession(sessionId: string): Promise<DeletedSessions> {
+    const family = this.idleFamily(sessionId);
+    const deleted = family.map((member) => member.id);
+    this.store.deleteSessions(deleted);
+    for (const id of deleted) this.forget(id);
+    this.changed();
+
+    await Promise.all(deleted.map((id) => this.options.shell?.close(id)));
+    const kept: DeletedSessions["kept"] = [];
+    for (const folder of new Set(family.map((member) => this.worktreeOf(member.cwd)))) {
+      const reason = folder && (await this.clearWorktree(folder));
+      if (reason) kept.push({ path: folder, reason });
+    }
+    return { deleted, kept };
+  }
+
+  /** Drops what is held in memory for a deleted session. It was idle, so it has no turn, approval or terminal to end. */
+  private forget(sessionId: string): void {
+    for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
+    this.waiting.delete(sessionId);
+    this.failed.delete(sessionId);
+    this.alwaysAllowed.delete(sessionId);
+    this.eventCounts.delete(sessionId);
+    this.subscribers.delete(sessionId);
+    this.options.computer?.forget(sessionId);
+  }
+
+  /** The folder directly under the worktree root that `cwd` is or lies in, or null when its real path is elsewhere. */
+  private worktreeOf(cwd: string): string | null {
+    if (!this.options.worktreeRoot) return null;
+    const root = realPath(this.options.worktreeRoot);
+    const inside = relative(root, realPath(cwd));
+    const name = inside.split(sep)[0];
+    return !name || name === ".." || isAbsolute(inside) ? null : join(root, name);
+  }
+
+  /** Removes a deleted session's worktree; returns why it was kept, or null when it is gone. */
+  private async clearWorktree(folder: string): Promise<string | null> {
+    const user = this.store.listSessions().find((session) => this.worktreeOf(session.cwd) === folder);
+    if (user) return `"${user.title}" works in it`;
+    return (await this.options.removeWorktree?.(folder, worktreeBranch(folder))) ?? null;
   }
 
   private requireChild(fromId: string, childId: string): void {
@@ -1231,9 +1328,11 @@ export class Engine {
 
   /**
    * Queues text from another session for `sessionId`. It goes out now if the session is idle, or if its agent only
-   * waits on background tasks; else once the answer being written is done, or when the turn ends.
+   * waits on background tasks; else once the answer being written is done, or when the turn ends. Text for a
+   * session that was deleted is dropped.
    */
   private deliver(sessionId: string, text: string): void {
+    if (!this.store.getSession(sessionId)) return;
     const queue = this.inbox.get(sessionId) ?? [];
     queue.push(text);
     this.inbox.set(sessionId, queue);
@@ -1559,7 +1658,7 @@ export class Engine {
     const driver = this.drivers[vendor];
     const sameStore = (from.configDir ?? "") === (to.configDir ?? "");
     const adopted = sameStore || (driver && "adoptSession" in driver ? await driver.adoptSession(cursor.nativeSessionId, from, to) : false);
-    if (!adopted) this.store.setCursor(sessionId, vendor, { nativeSessionId: null, seenSeq: 0 });
+    if (!adopted && this.store.getSession(sessionId)) this.store.setCursor(sessionId, vendor, { nativeSessionId: null, seenSeq: 0 });
   }
 
   private depth(session: Session): number {
