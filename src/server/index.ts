@@ -16,7 +16,7 @@ import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { Store } from "./store.ts";
-import { ANSI, clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
+import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
@@ -193,41 +193,12 @@ setInterval(() => {
   awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns() || engine.hasWakeUps());
 }, TERMINAL_WATCH_MS);
 
-const ACCOUNT_QUESTION = "belongstoanotheraccount";
-const ACCOUNT_QUESTION_WATCH_MS = 120_000;
-
-/**
- * Watches a freshly opened terminal for Claude Code asking which account a resumed conversation belongs to,
- * which it does after the conversation moves between accounts, and says in the chat what to answer. Spaces
- * are dropped before matching because the app often draws them as cursor moves.
- */
-function watchForAccountQuestion(sessionId: string): void {
-  const decoder = new TextDecoder();
-  let seen = "";
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const attached = terminals.attach(sessionId, {
-    data(chunk) {
-      seen = (seen + decoder.decode(chunk, { stream: true }).replace(ANSI, "").replace(/\s+/g, "")).slice(-2000);
-      if (!seen.includes(ACCOUNT_QUESTION)) return;
-      stop();
-      engine.noteAccountQuestion(sessionId);
-    },
-    exit: () => stop(),
-  });
-  const stop = () => {
-    clearTimeout(timer);
-    attached?.detach();
-  };
-  timer = setTimeout(stop, ACCOUNT_QUESTION_WATCH_MS);
-}
-
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
 function startTerminal(sessionId: string, size: TerminalSize, options: { continueLastRequest?: boolean } = {}): void {
   const command = engine.openTerminal(sessionId, options);
   const closed = () => void engine.terminalClosed(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
   try {
     terminals.open(sessionId, command, size, closed);
-    watchForAccountQuestion(sessionId);
   } catch (error) {
     closed();
     throw error;

@@ -403,7 +403,7 @@ export interface FamilyMember {
   model: string;
   effort: string;
   account: string;
-  /** How full its context window is after its last answer, or null before that is known. */
+  /** How close its conversation is to being compacted after its last answer, or null before that is known. */
   context: string | null;
   cwd: string;
   branch: string | null;
@@ -2608,18 +2608,6 @@ export class Engine {
 
   private plainLabel(account: Account): string {
     return this.identities.get(account.id)?.email ?? account.label ?? accountFolder(account) ?? account.id;
-  }
-
-  /**
-   * Tells the session that Claude Code stopped to ask whether the conversation may carry on under the account
-   * it is now on, and which answer keeps it going.
-   */
-  noteAccountQuestion(sessionId: string): void {
-    const label = this.plainLabel(this.account(this.store.requireSession(sessionId).accountId));
-    this.system(
-      sessionId,
-      `Claude Code is asking whether this conversation may continue on ${label}. In the terminal, choose “Continue, and don't ask again”. It asks this once for each pair of accounts.`,
-    );
   }
 
   private system(sessionId: string, text: string, error = false): void {
