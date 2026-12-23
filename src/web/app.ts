@@ -2620,7 +2620,10 @@ function onUiEvent(event: UiEvent): void {
     }
     renderControls();
     renderFooter();
-    if (finished) void refreshFolder();
+    if (finished) {
+      void refreshFolder();
+      prepareReply();
+    }
   } else if (event.kind === "accounts") {
     app.accounts = event.accounts;
     renderControls();
@@ -3570,7 +3573,7 @@ function toggleDictation(): void {
     saveDraft();
     growPrompt();
     renderPrompt();
-    prepareTurn();
+    prepareTurn(true);
   };
   recognizer.onerror = (event) => {
     footNote.textContent =
@@ -3606,21 +3609,35 @@ $("composer").addEventListener("submit", (event) => {
 
 const PREPARE_EVERY_MS = 30_000;
 let prepared = { sessionId: "", at: 0 };
+/** The session whose turn ended while this window was in the background. */
+let endedUnseen: string | null = null;
 
-/** Tells the engine that a message is being typed, so the turn it starts gets a head start. */
-function prepareTurn(): void {
-  if (!current || running || !promptEl.value.trim()) return;
-  if (prepared.sessionId === current.id && Date.now() - prepared.at < PREPARE_EVERY_MS) return;
-  prepared = { sessionId: current.id, at: Date.now() };
-  void api(`/api/sessions/${current.id}/prepare`, "POST", {}).catch(() => {});
+/** Has the engine give the turn that the next message starts a head start. */
+function prepareTurn(typing: boolean): void {
+  if (!current || running) return;
+  if (typing) {
+    if (!promptEl.value.trim() || (prepared.sessionId === current.id && Date.now() - prepared.at < PREPARE_EVERY_MS)) return;
+    prepared = { sessionId: current.id, at: Date.now() };
+  }
+  void api(`/api/sessions/${current.id}/prepare`, "POST", { typing }).catch(() => {});
 }
+
+/** A reply is likely once the user looks at the turn that just ended: now, or when they come back to this window. */
+function prepareReply(): void {
+  endedUnseen = document.hasFocus() ? null : (current?.id ?? null);
+  if (!endedUnseen) prepareTurn(false);
+}
+addEventListener("focus", () => {
+  if (endedUnseen && endedUnseen === current?.id) prepareReply();
+});
+promptEl.addEventListener("pointerdown", () => prepareTurn(false));
 
 promptEl.addEventListener("input", () => {
   recallAt = -1;
   saveDraft();
   growPrompt();
   renderPrompt();
-  prepareTurn();
+  prepareTurn(true);
   updateCommandMenu();
 });
 promptEl.addEventListener("focus", updateCommandMenu);

@@ -99,6 +99,7 @@ export function seed(): void {
 /**
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
  * asks for approval first, all else gets one long reply. "linger" keeps the process alive for a while after its answer.
+ * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: (process.env.CLAUDE_CONFIG_DIR ?? "x").split("/").pop() + "@example.com" })); process.exit(0); }
@@ -111,10 +112,16 @@ const callTool = async (name, args) => {
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
   return await r.text();
 };
+const note = (what) => require("node:fs").appendFileSync(require("node:path").join(process.env.CLAUDE_CONFIG_DIR, "..", "claude.log"), what + " " + process.pid + "\\n");
+note("start");
+let answered = false;
+process.on("SIGTERM", () => { note("stopped"); process.exit(143); });
 const long = ${JSON.stringify(Array.from({ length: 7 }, (_, i) => reply(i * 6)).join("\n\n"))};
 const delta = (text) => out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
 const answer = async (line) => {
   const { uuid, message } = JSON.parse(line);
+  answered = true;
+  note("answer");
   out({ type: "system", subtype: "init" });
   out({ type: "user", isReplay: true, uuid, message });
   const usage = { input_tokens: 1000, output_tokens: 10 };
@@ -151,7 +158,10 @@ for await (const chunk of process.stdin) {
   buffer += chunk;
   for (let at = buffer.indexOf("\\n"); at !== -1; at = buffer.indexOf("\\n")) { { const line = buffer.slice(0, at); turn = turn.then(() => answer(line)); } buffer = buffer.slice(at + 1); }
 }
+await turn;
 if (linger) await Bun.sleep(2500);
+if (!answered) note("unused");
+process.exit(0);
 `;
 
 /** Takes a turn's time and then answers, as `codex exec --json` does. */

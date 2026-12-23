@@ -2,12 +2,12 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
  */
-import { rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
@@ -31,6 +31,8 @@ interface Kit {
   say(text: string): Promise<void>;
   atEnd(): Promise<boolean>;
   restart(): Promise<void>;
+  /** What the stand-in `claude` noted from line `from` on: "start 12", "answer 12", "unused 12" or "stopped 12", by process id. */
+  claudes(from?: number): string[];
   /** Loads the page again. A request that this cuts off counts as an error of the page, which is left out. */
   reload(): Promise<void>;
 }
@@ -484,7 +486,101 @@ async function early({ page, check, has, gone, run, open, say, atEnd, reload }: 
   check("switching fast ends in the last one chosen, whole and alone", (await messages()) === 110 && (await run(() => !document.querySelector("#transcript")!.textContent!.includes("end-of-Big"))), await messages());
 }
 
-const PARTS = { talk, look, manage, early };
+/** Starting `claude` ahead of the next message: when, and that the message is answered by the process that waits. */
+async function ahead(kit: Kit): Promise<void> {
+  const { page, check, has, run, open, claudes } = kit;
+  /** Waits for `count` more notes than `from`. */
+  const since = async (from: number, count: number) => {
+    for (let tries = 0; tries < 80 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
+    return claudes(from);
+  };
+  const ended = async () => {
+    await page.waitForFunction(() => (document.querySelector("#stop") as HTMLElement).hidden);
+    await page.waitForTimeout(300);
+  };
+  const type = (text: string) => page.keyboard.type(text);
+  const send = async (text: string) => {
+    await type(text);
+    await page.keyboard.press("Enter");
+    await has(".msg.user", text);
+  };
+  const processOf = (note = "") => note.split(" ")[1];
+  const started = (notes: string[]) => processOf(notes.findLast((note) => note.startsWith("start")));
+
+  await has("#transcript", "end-of-Medium");
+  await page.waitForTimeout(500);
+  check("opening the page starts nothing", claudes().length === 0, claudes());
+  await type("short draft");
+  const draft = started(await since(0, 1));
+  await page.waitForTimeout(400);
+  check("typing starts one process", claudes().length === 1, claudes());
+  await open("Small");
+  await page.waitForTimeout(600);
+  check("opening another session starts nothing", claudes().length === 1, claudes());
+  await page.click("#prompt");
+  let notes = await since(1, 2);
+  check("clicking into its message box does, and ends the one of the draft", notes.includes(`unused ${draft}`) && Boolean(started(notes)), notes);
+  let waiting = started(notes);
+
+  let from = claudes().length;
+  await send("short first");
+  await since(from, 1);
+  await ended();
+  notes = await since(from, 2);
+  check("the message goes to the process that waits, and the turn's end starts one for the next", notes[0] === `answer ${waiting}` && notes.length === 2 && Boolean(started(notes)), notes);
+
+  waiting = started(notes);
+  from = claudes().length;
+  await patch(kit, "Small", { effort: "low" });
+  await send("short other effort");
+  notes = await since(from, 4);
+  await ended();
+  check("with another effort a message gets a process of its own, and the one that waits is ended", notes.includes(`unused ${waiting}`) && !notes.includes(`answer ${waiting}`) && notes.filter((note) => note.startsWith("answer")).length === 1, notes);
+
+  waiting = started(notes);
+  from = claudes().length;
+  await send("stream it");
+  await has(".draft", "at1");
+  await page.click("#stop");
+  await ended();
+  notes = await since(from, 3);
+  check("such a turn can be stopped, and is followed by a head start too", notes[0] === `answer ${waiting}` && notes[1] === `stopped ${waiting}` && Boolean(started(notes)), notes);
+
+  await page.focus("#prompt");
+  waiting = started(notes);
+  const messages = 6;
+  let found = 0;
+  for (let index = 0; index < messages; index++) {
+    from = claudes().length;
+    await send(`short reply ${index}`);
+    if ((await since(from, 1))[0] === `answer ${waiting}`) found++;
+    await ended();
+    waiting = started(await since(from, 2));
+  }
+  check("in a back-and-forth every message finds a process waiting", found === messages, `${found} of ${messages}`);
+
+  from = claudes().length;
+  await run(() => (document.hasFocus = () => false));
+  await send("short unseen");
+  await since(from, 1);
+  await page.waitForTimeout(1000);
+  await ended();
+  check("a turn that ends while the window is in the background starts nothing", claudes(from).length === 1 && claudes(from)[0] === `answer ${waiting}`, claudes(from));
+  const comeBack = () =>
+    run(() => {
+      document.hasFocus = () => true;
+      dispatchEvent(new Event("focus"));
+    });
+  from = claudes().length;
+  await comeBack();
+  check("coming back to the window does", Boolean(started(await since(from, 1))), claudes(from));
+  from = claudes().length;
+  await comeBack();
+  await page.waitForTimeout(400);
+  check("once for each turn", claudes(from).length === 0, claudes(from));
+}
+
+const PARTS = { talk, look, manage, early, ahead };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
@@ -537,6 +633,10 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
         }),
       restart: async () => {
         engine = await engine.restart();
+      },
+      claudes: (from = 0) => {
+        const log = join(home, "claude.log");
+        return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").slice(from) : [];
       },
       reload: async () => {
         const before = errors.length;
