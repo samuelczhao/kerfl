@@ -3304,6 +3304,7 @@ async function submitPrompt(): Promise<void> {
   const handled = files.length === 0 && runCommand(text);
   if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
   recallAt = -1;
+  prepared.at = 0;
   promptEl.value = "";
   saveDraft();
   footNote.textContent = "";
@@ -3398,6 +3399,7 @@ function toggleDictation(): void {
     saveDraft();
     growPrompt();
     renderPrompt();
+    prepareTurn();
   };
   recognizer.onerror = (event) => {
     footNote.textContent =
@@ -3431,11 +3433,23 @@ $("composer").addEventListener("submit", (event) => {
   void submitPrompt();
 });
 
+const PREPARE_EVERY_MS = 30_000;
+let prepared = { sessionId: "", at: 0 };
+
+/** Tells the engine that a message is being typed, so the turn it starts gets a head start. */
+function prepareTurn(): void {
+  if (!current || running || !promptEl.value.trim()) return;
+  if (prepared.sessionId === current.id && Date.now() - prepared.at < PREPARE_EVERY_MS) return;
+  prepared = { sessionId: current.id, at: Date.now() };
+  void api(`/api/sessions/${current.id}/prepare`, "POST", {}).catch(() => {});
+}
+
 promptEl.addEventListener("input", () => {
   recallAt = -1;
   saveDraft();
   growPrompt();
   renderPrompt();
+  prepareTurn();
   updateCommandMenu();
 });
 promptEl.addEventListener("focus", updateCommandMenu);
