@@ -275,7 +275,7 @@ async function mainFolderBranch(gitFolder: string): Promise<string | null> {
 }
 
 async function isAncestor(cwd: string, commit: string, of: string): Promise<boolean> {
-  return (await git(cwd, ["merge-base", "--is-ancestor", commit, of])).ok;
+  return commit === of || (await git(cwd, ["merge-base", "--is-ancestor", commit, of])).ok;
 }
 
 /** What `ref` pointed at before it had `commit`, or null when git no longer remembers. */
@@ -288,25 +288,30 @@ async function tipBefore(cwd: string, gitFolder: string, ref: string, commit: st
 const PLAIN_COMMIT = /^(commit(?! \(merge\))|cherry-pick|revert|am)\b/;
 const MERGE_COMMIT = /^commit \(merge\)|: Merge made by /;
 
+/** Where a branch last landed on a commit from elsewhere: cut, moved forward or rebased. */
+function lastLanding(moves: RefMove[]): { action: string; on: string } | null {
+  const landing = moves.find((move) => !PLAIN_COMMIT.test(move.action));
+  return landing ? { action: landing.action, on: / onto ([0-9a-f]{40,64})$/.exec(landing.action)?.[1] ?? landing.commit } : null;
+}
+
 /**
  * The commit where the work of the branch at `head` starts, given its reflog and the `tips` of the branch it left.
  *
  * That is their merge-base, with two corrections. Once the work is merged the merge-base is `head` itself, so the
  * other branch is taken as it was before it had `head`. And when only the first part was merged, the start is where
- * the branch last landed on a commit from elsewhere (cut, moved forward, rebased), if that is earlier.
+ * the branch last landed on a commit from elsewhere, if that is earlier.
  */
 async function workStart(cwd: string, gitFolder: string, head: string, moves: RefMove[], tips: { ref: string; commit: string }[]): Promise<string | null> {
-  const landing = moves.find((move) => !PLAIN_COMMIT.test(move.action));
-  const landedOn = landing && (/ onto ([0-9a-f]{40,64})$/.exec(landing.action)?.[1] ?? landing.commit);
-  let start = (await git(cwd, ["merge-base", head, ...tips.map((tip) => tip.commit)])).out;
+  const landing = lastLanding(moves);
+  let start = tips.some((tip) => tip.commit === head) ? head : (await git(cwd, ["merge-base", head, ...tips.map((tip) => tip.commit)])).out;
   if (!start) return null;
   if (start === head) {
-    const ownWork = moves.length > 0 && (landedOn !== head || MERGE_COMMIT.test(landing!.action));
+    const ownWork = moves.length > 0 && (landing?.on !== head || MERGE_COMMIT.test(landing.action));
     if (!ownWork) return head;
     const before = (await Promise.all(tips.map((tip) => tipBefore(cwd, gitFolder, tip.ref, head)))).filter((tip) => tip !== null);
     if (before.length > 0) start = (await git(cwd, ["merge-base", head, ...before])).out || head;
   }
-  return landedOn && (await isAncestor(cwd, landedOn, start)) ? landedOn : start;
+  return landing && (await isAncestor(cwd, landing.on, start)) ? landing.on : start;
 }
 
 /** The last answer per folder, so git walks the commits between a branch and its base only after one of them moved. */
@@ -331,17 +336,21 @@ async function branchBase({ cwd, head, gitFolder }: Checkout, branch: string): P
     const key = [branch, head, name, ...tips.map((tip) => tip.commit)].join(" ");
     const known = knownBases.get(cwd);
     if (known?.key === key) return known.base;
-    let commit = await workStart(cwd, gitFolder, head, moves, tips);
-    // The branch it was cut from may have been rewritten or replaced since; nothing before the cut is this branch's work.
-    if (commit && cut && (await isAncestor(cwd, commit, cut.commit)) && (await isAncestor(cwd, cut.commit, head))) commit = cut.commit;
-    let base: BranchBase | null = null;
-    if (commit) {
+    const count = async (since: string) => {
+      if (since === head) return { commits: 0, ahead: 0 };
       const [commits, ahead] = await Promise.all([
-        git(cwd, ["rev-list", "--count", `${commit}..${head}`]),
-        git(cwd, ["rev-list", "--count", head, "--not", commit, ...tips.map((tip) => tip.commit)]),
+        git(cwd, ["rev-list", "--count", `${since}..${head}`]),
+        git(cwd, ["rev-list", "--count", head, "--not", since, ...tips.map((tip) => tip.commit)]),
       ]);
-      base = { name, commit, commits: Number(commits.out), ahead: Number(ahead.out) };
-    }
+      return { commits: Number(commits.out), ahead: Number(ahead.out) };
+    };
+    // Most often the work still starts where it did, so the commits since then are counted while that is found out.
+    const likely = known?.base?.commit ?? lastLanding(moves)?.on;
+    const [found, counted] = await Promise.all([workStart(cwd, gitFolder, head, moves, tips), likely ? count(likely) : null]);
+    let commit = found;
+    // The branch it was cut from may have been rewritten or replaced since; nothing before the cut is this branch's work.
+    if (commit && cut && commit !== cut.commit && (await isAncestor(cwd, commit, cut.commit)) && (await isAncestor(cwd, cut.commit, head))) commit = cut.commit;
+    const base = commit ? { name, commit, ...(counted && commit === likely ? counted : await count(commit)) } : null;
     knownBases.set(cwd, { key, base });
     return base;
   }
