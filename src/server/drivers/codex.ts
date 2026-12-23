@@ -1,5 +1,5 @@
 import { childEnv, runLines, truncate } from "../spawn.ts";
-import type { Access, AgentEvent, Driver, Effort, TerminalCommand, TerminalRequest, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
+import type { Access, AgentEvent, CommandRun, Driver, Effort, TerminalCommand, TerminalRequest, TurnOutcome, TurnRequest, TurnResult } from "../types.ts";
 
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
@@ -17,13 +17,36 @@ const SANDBOX_ARGS: Record<Access, string[]> = {
 /** Codex has no level above `high`. */
 const CODEX_EFFORT: Record<Effort, string> = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
 
+/** Splits a command line into words the way a shell does, taking quotes and backslashes off. */
+function shellWords(line: string): string[] {
+  const words: string[] = [];
+  for (const [word] of line.matchAll(/(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\])+/g)) {
+    words.push(
+      word.replace(/'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g, (_, single?: string, double?: string, escaped?: string) =>
+        single ?? double?.replace(/\\([$`"\\])/g, "$1") ?? escaped ?? "",
+      ),
+    );
+  }
+  return words;
+}
+
+/** The command Codex was asked to run, out of the shell call it reports, such as `/bin/zsh -lc 'bun test'`. */
+export function codexCommand(reported: string): string {
+  const [shell, flag, script, ...rest] = shellWords(reported);
+  const wrapped = /(^|\/)(ba|z|da)?sh$/.test(shell ?? "") && /^-l?c$/.test(flag ?? "") && script !== undefined && rest.length === 0;
+  return wrapped ? script : reported;
+}
+
 /** Folds `codex exec --json` lines into vendor-neutral events and a final outcome. */
 export class CodexStream {
   nativeSessionId: string | null = null;
   text = "";
   private failure: string | null = null;
 
-  constructor(private readonly onEvent: (event: AgentEvent) => void) {}
+  constructor(
+    private readonly onEvent: (event: AgentEvent) => void,
+    private readonly onCommand: (run: CommandRun) => void = () => {},
+  ) {}
 
   push(line: string): void {
     let event: Record<string, any>;
@@ -54,8 +77,10 @@ export class CodexStream {
     const id = String(item.id ?? "");
     if (!completed) {
       this.onEvent({ type: "tool", id, name: toolName(item), summary: toolSummary(item) });
+      if (item.type === "command_execution") this.onCommand({ id, command: codexCommand(String(item.command ?? "")) });
       return;
     }
+    if (item.type === "command_execution") this.onCommand({ id, passed: item.exit_code === 0 && item.status === "completed" });
     if (item.type !== "command_execution") {
       this.onEvent({ type: "tool", id, name: toolName(item), summary: toolSummary(item) });
     }
@@ -128,14 +153,17 @@ export const codexDriver: Driver = {
     cmd.push("-");
 
     const extra = request.account.configDir ? { CODEX_HOME: request.account.configDir } : undefined;
-    const stream = new CodexStream(request.onEvent);
+    const stream = new CodexStream(request.onEvent, request.onCommand);
     const exit = await runLines({
       cmd,
       cwd: request.cwd,
       env: childEnv(request.account, extra),
       stdin: request.prompt || (images.length > 0 ? "See the attached image." : request.prompt),
       signal: request.signal,
-      onLine: (line) => stream.push(line),
+      onLine: (line) => {
+        request.onActivity?.();
+        stream.push(line);
+      },
     });
     return {
       outcome: stream.outcome(exit),

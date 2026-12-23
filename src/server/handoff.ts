@@ -40,7 +40,7 @@ export function withCatchUp(prompt: string, unseen: Message[]): string {
 
 function speaker(message: Message): string {
   if (message.role === "user") return "User";
-  if (message.role === "note") return "Note from another session";
+  if (message.role === "note") return "Note from another session or KerfL";
   return message.vendor ? `Assistant (${message.vendor})` : "Assistant";
 }
 

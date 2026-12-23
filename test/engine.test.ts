@@ -55,6 +55,8 @@ function setup(claude: Script, codex: Script = () => reply("codex reply", "codex
 }
 
 const limit: TurnResult = { outcome: { status: "limit", resetsAt: null, detail: "limit" }, nativeSessionId: "claude-native", text: "" };
+/** Out of usage for longer than a session waits by itself, so the user is asked at once. */
+const longLimit: TurnResult = { ...limit, outcome: { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + 3 * 24 * 60 * 60, detail: "limit" } };
 
 test("an exhausted Claude account hands the same conversation to the next Claude account without asking", async () => {
   const ctx = setup((request) => (request.account.id === "claude-a" ? limit : reply("done on b", "claude-native")));
@@ -81,8 +83,8 @@ test("a turn cut off after partial work is continued, not restarted, on the next
   expect(ctx.claudeCalls[1]!.prompt).not.toContain("Handoff from KerfL");
 });
 
-test("when every Claude account is out, the session waits for the user instead of moving to another vendor", async () => {
-  const ctx = setup(() => limit);
+test("when every Claude account is out for days, the session waits for the user instead of moving to another vendor", async () => {
+  const ctx = setup(() => longLimit);
 
   await ctx.engine.send(ctx.session.id, "fix the bug");
 
@@ -143,7 +145,7 @@ test("a manual move to another vendor gives it the conversation so far, and a mo
 });
 
 test("picking up after a vendor switch hands over the unanswered request without a new user message", async () => {
-  const ctx = setup(() => limit);
+  const ctx = setup(() => longLimit);
 
   await ctx.engine.send(ctx.session.id, "fix the bug");
   await ctx.engine.switchTo(ctx.session.id, "codex");
@@ -990,9 +992,9 @@ test("with no account left, a message the agent never read is given to whichever
   const ctx = setup(async (request) => {
     hear(request);
     if (!limited) return reply("done", "claude-native");
-    if (request.account.id === "claude-b") return { ...limit, unread: 1 };
+    if (request.account.id === "claude-b") return { ...longLimit, unread: 1 };
     await ctx.engine.send(ctx.session.id, "one more thing");
-    return { ...limit, unread: 1, text: "Partway." };
+    return { ...longLimit, unread: 1, text: "Partway." };
   });
 
   await ctx.engine.send(ctx.session.id, "run the night");
