@@ -9,6 +9,7 @@ import { startingModel } from "./defaults.ts";
 import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
+import { stopEarly } from "./early.ts";
 import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
 import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree, workFolder } from "./git.ts";
 import { readIdentity } from "./identity.ts";
@@ -514,6 +515,14 @@ const server = Bun.serve({
       GET: handle(async (request) => json(await engine.slashCommands(request.params.id))),
     },
 
+    "/api/sessions/:id/prepare": {
+      POST: handle((request) => {
+        guardWrite(request);
+        engine.prepareTurn(request.params.id);
+        return json({ ok: true });
+      }),
+    },
+
     "/api/sessions/:id/retry": {
       POST: handle(async (request) => {
         store.requireSession(request.params.id);
@@ -742,6 +751,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if (shuttingDown) return;
     shuttingDown = true;
     const open = store.listSessions().filter((session) => terminals.isOpen(session.id));
+    stopEarly();
     shells.killAll();
     const force = setTimeout(() => {
       terminals.killAll();

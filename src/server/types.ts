@@ -77,22 +77,8 @@ export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_ou
  */
 export type CommandRun = { id: string; command: string } | { id: string; passed: boolean };
 
-export interface TurnRequest {
+export interface TurnRequest extends TurnSetup {
   prompt: string;
-  cwd: string;
-  account: Account;
-  nativeSessionId: string | null;
-  /** Continue from a copy of the native conversation, leaving the original as it was. */
-  forkNative: boolean;
-  /** Answer only: the agent may read but must not change anything, whatever `access` says. */
-  planOnly: boolean;
-  model: string | null;
-  effort: Effort | null;
-  access: Access;
-  /** A tool server (streamable HTTP MCP) to offer the agent for this turn, or null for none. */
-  toolServerUrl: string | null;
-  /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
-  guidance?: string | null;
   signal: AbortSignal;
   onEvent(event: AgentEvent): void;
   /** Files the user attached to `prompt`. */
@@ -113,8 +99,6 @@ export interface TurnRequest {
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
-  /** Set for a reviewer's turn: the folders that hold the work under review, which nothing the agent does may change. */
-  reviewedFolders?: string[];
   /** Called for each shell command the agent runs itself, those of its subagents left out. */
   onCommand?(run: CommandRun): void;
   /**
@@ -122,6 +106,26 @@ export interface TurnRequest {
    * thinking. Not called for the "still running" lines it prints by the clock while a command runs.
    */
   onActivity?(): void;
+}
+
+/** What a turn runs with, whatever it is asked. */
+export interface TurnSetup {
+  cwd: string;
+  account: Account;
+  nativeSessionId: string | null;
+  /** Continue from a copy of the native conversation, leaving the original as it was. */
+  forkNative: boolean;
+  /** Answer only: the agent may read but must not change anything, whatever `access` says. */
+  planOnly: boolean;
+  model: string | null;
+  effort: Effort | null;
+  access: Access;
+  /** A tool server (streamable HTTP MCP) to offer the agent for this turn, or null for none. */
+  toolServerUrl: string | null;
+  /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
+  guidance?: string | null;
+  /** Set for a reviewer's turn: the folders that hold the work under review, which nothing the agent does may change. */
+  reviewedFolders?: string[];
 }
 
 export interface TurnResult {
@@ -196,6 +200,8 @@ export interface Driver {
   /** True when a turn with `reviewedFolders` can run commands that write elsewhere; otherwise a reviewer's access is `read`. */
   reviewsWithCommands?: boolean;
   runTurn(request: TurnRequest): Promise<TurnResult>;
+  /** Gets a head start on a turn that is likely to come: a `runTurn` with this same setup then begins sooner. */
+  prepareTurn?(setup: TurnSetup): void;
   /** The command that opens the vendor's own interactive app on this conversation. */
   terminalCommand?(request: TerminalRequest): TerminalCommand;
   /** What was said in a native conversation after `sinceMs`, oldest first; null when the conversation does not exist. */

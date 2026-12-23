@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { startEarly, type Command } from "../early.ts";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
 import { ASK_FIRST } from "../roles.ts";
@@ -23,6 +24,7 @@ import type {
   TurnOutcome,
   TurnRequest,
   TurnResult,
+  TurnSetup,
   UsageReading,
 } from "../types.ts";
 
@@ -833,6 +835,33 @@ async function askSmallModel(account: Account, systemPrompt: string, input: unkn
  */
 const REVIEWER_ARGS = ["--strict-mcp-config", "--tools", "Bash,Read,Grep,Glob,WebFetch,WebSearch", "--disallowedTools", "Agent,ListAgents,ScheduleWakeup,Skill,Workflow"];
 
+/** What a turn's process is started with. The prompt is not in it: that goes to the process's stdin. */
+function turnCommand(request: TurnSetup): Command {
+  const memoryFolder = realMemoryFolder(request.account, request.cwd);
+  const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl, memoryFolder);
+  const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", ...(request.reviewedFolders ? REVIEWER_ARGS : ["--chrome"]), ...permissions];
+  for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
+  if (request.model) cmd.push("--model", request.model);
+  if (request.effort) cmd.push("--effort", request.effort);
+  // Since 2.1.341 Claude Code stops a print-mode run that resumes a conversation started on another account,
+  // unless it is told the move is meant. Moving a conversation to the next account is what KerfL does.
+  if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId, "--allow-account-switch");
+  if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
+  if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
+  if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
+
+  const extra: Record<string, string> = request.planOnly ? {} : { ...WAIT_OUT_OVERLOAD };
+  if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
+  // A reviewer is not to know what the agent it reviews has noted for later sessions.
+  if (request.reviewedFolders) extra.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
+  return {
+    cmd: request.reviewedFolders ? readOnlyCommand(cmd, request.reviewedFolders, [claudeConfigDir(request.account), join(homedir(), ".claude")]) : cmd,
+    cwd: request.cwd,
+    env: childEnv(request.account, extra),
+    conversation: request.nativeSessionId,
+  };
+}
+
 export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } = {
   vendor: "claude",
   forksNativeSessions: true,
@@ -890,24 +919,8 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     const answer = await askSmallModel(account, JUDGE_PROMPT, evidence, signal);
     return answer === null ? null : parseVerdict(answer);
   },
+  prepareTurn: (setup) => startEarly(turnCommand(setup)),
   async runTurn(request: TurnRequest): Promise<TurnResult> {
-    const memoryFolder = realMemoryFolder(request.account, request.cwd);
-    const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl, memoryFolder);
-    const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", ...(request.reviewedFolders ? REVIEWER_ARGS : ["--chrome"]), ...permissions];
-    for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
-    if (request.model) cmd.push("--model", request.model);
-    if (request.effort) cmd.push("--effort", request.effort);
-    // Since 2.1.341 Claude Code stops a print-mode run that resumes a conversation started on another account,
-    // unless it is told the move is meant. Moving a conversation to the next account is what KerfL does.
-    if (request.nativeSessionId) cmd.push("--resume", request.nativeSessionId, "--allow-account-switch");
-    if (request.nativeSessionId && request.forkNative) cmd.push("--fork-session");
-    if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
-    if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
-
-    const extra: Record<string, string> = request.planOnly ? {} : { ...WAIT_OUT_OVERLOAD };
-    if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
-    // A reviewer is not to know what the agent it reviews has noted for later sessions.
-    if (request.reviewedFolders) extra.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
     let pipe: StdinPipe | null = null;
     const closeInput = () => {
       pipe?.end();
@@ -916,9 +929,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     };
     const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand);
     const exit = await runLines({
-      cmd: request.reviewedFolders ? readOnlyCommand(cmd, request.reviewedFolders, [claudeConfigDir(request.account), join(homedir(), ".claude")]) : cmd,
-      cwd: request.cwd,
-      env: childEnv(request.account, extra),
+      ...turnCommand(request),
       stdin: userLine(request.prompt, request.attachments),
       signal: request.signal,
       onLine: (line) => {
