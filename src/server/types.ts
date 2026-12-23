@@ -71,6 +71,12 @@ export interface UsageReading {
 /** Why an account can no longer serve a session: out of usage until `resetsAt` (epoch seconds), or logged out. */
 export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_out" }>;
 
+/**
+ * A shell command the agent itself ran with its own tools: its exact text when it starts, then whether it is proven to
+ * have run to its end and exited 0. A command that never ends reports only its start.
+ */
+export type CommandRun = { id: string; command: string } | { id: string; passed: boolean };
+
 export interface TurnRequest {
   prompt: string;
   cwd: string;
@@ -107,6 +113,8 @@ export interface TurnRequest {
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
+  /** Called for each shell command the agent runs itself, those of its subagents left out. */
+  onCommand?(run: CommandRun): void;
 }
 
 export interface TurnResult {
@@ -196,6 +204,23 @@ export interface Driver {
   nameSession?(account: Account, text: string, signal: AbortSignal): Promise<string | null>;
   /** A one-line guess at what the user will type after this exchange, or null when there is no clear next step. */
   suggestNext?(account: Account, exchange: { asked: string; answered: string }, signal: AbortSignal): Promise<string | null>;
+  /** Has a small model judge whether `evidence` shows that its condition is met, or null when the vendor gave no verdict. */
+  judgeFinish?(account: Account, evidence: FinishEvidence, signal: AbortSignal): Promise<FinishVerdict | null>;
+}
+
+/** What a finish line's condition in words is judged on. */
+export interface FinishEvidence {
+  condition: string;
+  /** The folder the agent works in, where its commands run. */
+  folder: string;
+  /** What the agent was told, what it said and the steps it took, in order. */
+  transcript: string;
+}
+
+/** `missing` says what is still missing, and is empty when the condition is met. */
+export interface FinishVerdict {
+  met: boolean;
+  missing: string;
 }
 
 /** `note` is a message from another session (a sub-session's report, or its parent); `system` is KerfL's own narration. */
@@ -225,6 +250,31 @@ export interface Message {
   createdAt: number;
 }
 
+/**
+ * How a finish line's command last went in the current round: `stale` when it passed but files were edited since,
+ * `started` when it was not seen to finish.
+ */
+export type CheckRun = "none" | "started" | "failed" | "passed" | "stale";
+
+/** What a lead said a sub-session must reach before it is done, and where that stands. At least one of the two parts is set. */
+export interface FinishLine {
+  /** What must be true, in words, judged by a small model. */
+  condition: string | null;
+  /** A command the sub-session's own agent must run, exactly as written, with success. KerfL never runs it. */
+  command: string | null;
+  maxRounds: number;
+  /** Rounds checked so far. A round is one stretch of work, from a message to the end of the agent's answer. */
+  rounds: number;
+  /** `unchecked` when no account could judge the condition after the last round. */
+  state: "open" | "met" | "gave_up" | "unchecked";
+  /** What was missing at the last check, or null before the first one and once it is met. */
+  missing: string | null;
+  run: CheckRun;
+}
+
+/** How a note in the transcript starts when it is KerfL's own word on a finish line rather than another session's message. */
+export const FINISH_LINE_NOTE = "[Finish line checked by KerfL";
+
 export interface Session {
   id: string;
   title: string;
@@ -245,6 +295,8 @@ export interface Session {
   contextWindow: number | null;
   /** The agent's guess at the user's next message after its last turn, shown in the empty message box. */
   suggestion: string | null;
+  /** What its lead said this sub-session must reach, or null when it set nothing. */
+  finishLine: FinishLine | null;
   createdAt: number;
   updatedAt: number;
 }

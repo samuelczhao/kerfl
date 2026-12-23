@@ -3,6 +3,7 @@ import { basename } from "node:path";
 import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import { MODEL_CHOICES } from "./defaults.ts";
 import type { Engine } from "./engine.ts";
+import { DEFAULT_ROUNDS, MAX_ROUNDS, parseFinishLine } from "./finish-line.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { sessionGuidance } from "./roles.ts";
@@ -52,6 +53,24 @@ const TOOLS = [
           type: "string",
           enum: ["claude", "codex"],
           description: "Whose agent does the work. Defaults to your own. Choose the other one for a second opinion or a review, or when the user asks for it.",
+        },
+        done_when: {
+          type: "string",
+          description:
+            "The finish line in words: what must be true for the work to be done, stated so that the sub-session's replies and tool output can show it. A small model checks it each time the sub-session's turn ends. " +
+            "While it is not met, KerfL tells the sub-session what is missing and it carries on; the report says whether it was met, after how many rounds, and what was still failing.",
+        },
+        check_command: {
+          type: "string",
+          description:
+            "One command line that must succeed (exit 0) for the work to be done, such as a test command. The sub-session runs it itself in its folder, under its own access level, and KerfL confirms from that run that it passed. " +
+            "With done_when as well, both must hold.",
+        },
+        max_rounds: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_ROUNDS,
+          description: `How many rounds of work the sub-session gets to reach the finish line before KerfL stops it and reports. Defaults to ${DEFAULT_ROUNDS}.`,
         },
       },
       required: ["title", "prompt"],
@@ -320,6 +339,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
       model: choice(args.model),
       effort: choice(args.effort),
       vendor: choice(args.vendor),
+      finishLine: parseFinishLine({ doneWhen: args.done_when, checkCommand: args.check_command, maxRounds: args.max_rounds }),
       title: args.title,
       prompt: args.prompt,
       worktree: args.worktree === true,
@@ -334,6 +354,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
         vendor: child.vendor,
         model: child.model,
         effort: child.effort,
+        ...(child.finishLine ? { finish_line: `KerfL keeps it working until this is met, for at most ${child.finishLine.maxRounds} rounds.` } : {}),
         note: "Started. Its report will arrive as a message when its turn ends; do not poll for it.",
       }),
     );

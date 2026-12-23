@@ -40,9 +40,10 @@ function setup(lead: { vendor: Vendor; accountId: string; model?: string } = { v
 
 const running = (child?: { vendor: string; accountId: string; model: string | null; effort: string | null }) => child && [child.vendor, child.accountId, child.model, child.effort];
 
-test("left out, a sub-session starts as before: on its parent's account, Opus at extra high", async () => {
+test("left out, a sub-session starts as before: on its parent's account, Opus at extra high, with no finish line", async () => {
   const { child } = await setup().startSession({});
   expect(running(child)).toEqual(["claude", "claude-a", "opus", "xhigh"]);
+  expect(child?.finishLine).toBeNull();
   const codex = await setup({ vendor: "codex", accountId: "codex-b", model: "gpt-x" }).startSession({});
   expect(running(codex.child)).toEqual(["codex", "codex-b", "gpt-x", "low"]);
 });

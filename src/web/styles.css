@@ -2715,6 +2715,15 @@ dialog select {
   margin-bottom: 4px;
 }
 
+.finish-line p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.finish-line .missing {
+  color: var(--muted);
+}
+
 .next-step {
   padding: 12px 16px;
   border: 1px solid var(--border);

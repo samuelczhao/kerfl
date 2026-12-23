@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { checkChoice, startingModel } from "./defaults.ts";
+import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
@@ -18,6 +19,8 @@ import type {
   AccountTrouble,
   AgentEvent,
   Driver,
+  FinishLine,
+  FinishVerdict,
   Message,
   Session,
   SessionItem,
@@ -47,6 +50,7 @@ const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
+const JUDGE_TIMEOUT_MS = 60_000;
 const APPROVAL_DETAIL_CHARS = 4000;
 
 /** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
@@ -176,6 +180,9 @@ export interface KerflAsk {
 /** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
 const AFTER_PLAN_ACCESS = "auto";
 const TITLE_TIMEOUT_MS = 30_000;
+
+/** Tools that change files, by the names Claude Code uses and the one KerfL gives Codex's file changes. */
+const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
 /** A message as the agent is given it: one from another session says that it is not the user speaking. */
 function asGiven(role: Message["role"], text: string): string {
@@ -324,6 +331,7 @@ export interface ChildRequest {
   model?: string;
   effort?: string;
   vendor?: string;
+  finishLine?: FinishLine | null;
 }
 
 export interface FamilyMember {
@@ -354,6 +362,12 @@ interface CutOff {
 const NOTHING_DONE: CutOff = { producedOutput: false, lostTasks: 0, unread: [] };
 /** `offline` carries the error when the attempt was cut off because its API could not be reached; it is retried on the same account. */
 type AttemptResult = { retry: CutOff; offline?: string } | { end: AttemptEnd };
+/** What a turn goes on with when its finish line is not met. */
+interface NextRound {
+  prompt: string;
+  promptSeq: number;
+  attachments: Attachment[];
+}
 
 /**
  * Runs turns for sessions and decides what happens when an account cannot continue: another account of
@@ -1039,11 +1053,21 @@ export class Engine {
     throw new Error(`No ${vendor} account can work now: ${why.join("; ")}. Leave vendor out to start it on ${parent.vendor}.`);
   }
 
+  /** @throws {Error} when a sub-session with this access, or this KerfL, could never show that `line` is met. */
+  private requireCheckable(line: FinishLine, access: Access): void {
+    if (line.command && (access === "read" || access === "plan")) {
+      throw new Error(`Sub-sessions of this session are in ${access === "read" ? "read only" : "plan"} mode and cannot run a check_command. Use done_when.`);
+    }
+    if (line.condition && !this.config.accounts.some((account) => this.drivers[account.vendor]?.judgeFinish)) {
+      throw new Error("No account here can judge done_when. Use check_command.");
+    }
+  }
+
   /**
    * Starts a sub-session of `parentId` on the parent's account, or on another vendor's when asked, and runs its first
    * turn in the background.
-   * @throws {Error} when the family is already too deep or too wide, the model, effort or vendor asked for cannot
-   * be used, or a requested worktree cannot be made.
+   * @throws {Error} when the family is already too deep or too wide, the model, effort, vendor or finish line asked for
+   * cannot be used, or a requested worktree cannot be made.
    */
   async startChild(parentId: string, request: ChildRequest): Promise<Session> {
     const parent = this.store.requireSession(parentId);
@@ -1053,6 +1077,8 @@ export class Engine {
     }
     const { vendor, accountId } = await this.childAccount(parent, request.vendor);
     const chosen = checkChoice(vendor, request);
+    const finishLine = request.finishLine ?? null;
+    if (finishLine) this.requireCheckable(finishLine, parent.access);
 
     let cwd = request.cwd ?? parent.cwd;
     let branch: string | null = null;
@@ -1082,10 +1108,12 @@ export class Engine {
       access: parent.access,
       parentId,
       branch,
+      finishLine,
     });
     this.system(parentId, `Started sub-session "${child.title}"${branch ? ` on branch ${branch}` : ""}.`);
     this.changed();
-    this.deliver(child.id, `[Brief from the parent session "${parent.title}"]\n${request.prompt}`);
+    const brief = finishLine ? `${request.prompt}\n\n${finishLineBrief(finishLine, cwd)}` : request.prompt;
+    this.deliver(child.id, `[Brief from the parent session "${parent.title}"]\n${brief}`);
     return child;
   }
 
@@ -1392,6 +1420,7 @@ export class Engine {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
     this.store.openTurn(sessionId, origin, restarts);
+    const towardsFinish = origin === "session" && this.startTowardsFinish(sessionId, promptSeq !== null);
     this.startedAt.set(sessionId, Date.now());
     this.live.set(sessionId, []);
     this.waiting.delete(sessionId);
@@ -1418,7 +1447,14 @@ export class Engine {
         const result = await this.attempt(sessionId, attemptPrompt, resuming ? null : promptSeq, controller.signal, replies, resuming ? [] : attachments, cutOff);
         if ("end" in result) {
           end = result.end;
-          break;
+          const next = end === "ok" && towardsFinish ? await this.nextRound(sessionId, controller.signal) : null;
+          if (next === "stopped") end = "stopped";
+          if (!next || next === "stopped") break;
+          ({ prompt, promptSeq, attachments } = next);
+          cutOff = null;
+          reconnects = 0;
+          attempt = -1;
+          continue;
         }
         if (result.offline !== undefined && !controller.signal.aborted) {
           const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
@@ -1460,14 +1496,127 @@ export class Engine {
       const session = this.store.requireSession(sessionId);
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
-      if (origin === "session" && session.parentId) this.report(session, end, replies);
+      if (origin === "session" && session.parentId) this.report(session, end, replies, towardsFinish);
       if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
       this.sendQueued(sessionId, end);
       this.drain(sessionId);
     }
   }
 
-  private report(session: Session, end: AttemptEnd, replies: string[]): void {
+  /**
+   * Readies a session's finish line for a turn its family started, and returns whether the turn works towards one. A new
+   * message to a sub-session that KerfL gave up on starts the count of rounds again; a turn carried on keeps it.
+   */
+  private startTowardsFinish(sessionId: string, newMessage: boolean): boolean {
+    const line = this.store.requireSession(sessionId).finishLine;
+    if (!line || line.state === "met") return false;
+    if (newMessage) this.store.setFinishLine(sessionId, { ...line, state: "open", run: "none", ...(line.state === "gave_up" ? { rounds: 0, missing: null } : {}) });
+    return true;
+  }
+
+  /**
+   * Checks the finish line after a round that ended well, and records where it stands. When it is not met and rounds are
+   * left, returns what the turn goes on with: what is missing, together with anything that waited for the session.
+   * Returns null when the turn is over: the line is met, given up on or cannot be judged, the agent says it is blocked,
+   * or its own sub-sessions are still working, whose reports start its next turn. Returns "stopped" when the user stopped it.
+   */
+  private async nextRound(sessionId: string, signal: AbortSignal): Promise<NextRound | "stopped" | null> {
+    const session = this.store.requireSession(sessionId);
+    const line = session.finishLine;
+    if (!line) return null;
+    if (this.store.listChildren(sessionId).some((child) => this.isRunning(child.id) || this.waiting.has(child.id))) {
+      this.store.setFinishLine(sessionId, { ...line, missing: "Not checked yet: its own sub-sessions are still working." });
+      return null;
+    }
+    let missing = commandMissing(line);
+    if (missing === null && line.condition) {
+      const verdict = await this.judgeFinish(session, line.condition, signal);
+      if (signal.aborted) {
+        this.system(sessionId, "Stopped.");
+        return "stopped";
+      }
+      if (!verdict) {
+        this.setFinishLine(sessionId, { ...afterRound(line, "Not judged."), state: "unchecked" });
+        return null;
+      }
+      if (!verdict.met) missing = verdict.missing;
+    }
+    const lastReply = this.store.listMessages(sessionId).findLast((message) => message.role === "assistant");
+    const blocked = missing !== null && saysBlocked(lastReply?.text ?? "");
+    const checked = afterRound(line, blocked ? `The sub-session says it is blocked; its report says on what. ${missing}` : missing);
+    if (checked.state !== "open" || blocked) {
+      this.setFinishLine(sessionId, checked);
+      return null;
+    }
+
+    this.store.setFinishLine(sessionId, { ...checked, run: "none" });
+    this.store.openTurn(sessionId, "session", 0);
+    this.live.set(sessionId, []);
+    this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
+    const round = nextRoundText(checked, session.cwd);
+    const queued = this.queuedTexts(sessionId);
+    if (queued.length > 0) {
+      const attachments = this.queuedFiles.get(sessionId) ?? [];
+      this.queued.delete(sessionId);
+      this.queuedFiles.delete(sessionId);
+      this.emit(sessionId, { kind: "queue", texts: [] });
+      this.system(sessionId, finishLineStatus(checked));
+      const text = queued.join("\n\n");
+      const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
+      this.emit(sessionId, { kind: "message", message });
+      return { prompt: `${text}\n\n${round}`, promptSeq: message.seq, attachments };
+    }
+    const inbox = this.inbox.get(sessionId) ?? [];
+    this.inbox.delete(sessionId);
+    const message = this.store.appendMessage(sessionId, { role: "note", vendor: null, accountId: null, text: [round, ...inbox].join("\n\n") });
+    this.emit(sessionId, { kind: "message", message });
+    return { prompt: inbox.length > 0 ? `${asGiven("note", inbox.join("\n\n"))}\n\n${round}` : round, promptSeq: message.seq, attachments: [] };
+  }
+
+  /** Saves where a finish line stands after a check that ended the turn, and says so in the transcript. */
+  private setFinishLine(sessionId: string, line: FinishLine): void {
+    this.store.setFinishLine(sessionId, line);
+    this.system(sessionId, finishLineStatus(line));
+  }
+
+  /**
+   * Has a small model judge a finish line's condition on the session's transcript, on the session's own account when
+   * that can, else on the others that can, in turn. Null when none gave a verdict.
+   */
+  private async judgeFinish(session: Session, condition: string, signal: AbortSignal): Promise<FinishVerdict | null> {
+    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.judgeFinish);
+    const own = ready.filter((status) => status.id === session.accountId);
+    const order = [...own, ...ready.filter((status) => status.id !== session.accountId)];
+    const transcript = judgedTranscript(this.store.listMessages(session.id), this.store.listToolCalls(session.id));
+    const evidence = { condition, folder: session.cwd, transcript };
+    for (const status of order.length === 1 ? [...order, ...order] : order) {
+      const limit = AbortSignal.any([signal, AbortSignal.timeout(JUDGE_TIMEOUT_MS)]);
+      const verdict = await this.drivers[status.vendor]!.judgeFinish!(this.account(status.id), evidence, limit).catch(() => null);
+      if (verdict || signal.aborted) return verdict;
+    }
+    return null;
+  }
+
+  /** Follows the runs of the finish line's command in one attempt, or null when there is no command to follow. */
+  private followCheck(session: Session): CheckRuns | null {
+    const line = session.finishLine;
+    if (!line?.command || line.state === "met") return null;
+    return new CheckRuns(line.command, line.run, (run) => {
+      const now = this.store.requireSession(session.id).finishLine;
+      if (now) this.store.setFinishLine(session.id, { ...now, run });
+    });
+  }
+
+  /** Whether a step changes files of the session's work: any edit but one by its full path outside the session's folder. */
+  private editsWork(session: Session, step: { name: string; summary: string }): boolean {
+    if (!EDIT_TOOLS.has(step.name)) return false;
+    if (!isAbsolute(step.summary)) return true;
+    const inside = relative(realPath(session.cwd), realPath(step.summary));
+    return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
+  }
+
+  /** `towardsFinish` when the turn worked towards a finish line, so the report says where that stands. */
+  private report(session: Session, end: AttemptEnd, replies: string[], towardsFinish: boolean): void {
     const outcome: Record<AttemptEnd, string> = {
       ok: "finished a turn",
       stopped: "was stopped by the user",
@@ -1475,7 +1624,8 @@ export class Engine {
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",
     };
     const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
-    this.deliver(session.parentId!, `[Sub-session "${session.title}" (${session.id}) ${outcome[end]}. Its report:]\n${body}`);
+    const finish = towardsFinish && session.finishLine ? ` ${finishLineStatus(session.finishLine)}` : "";
+    this.deliver(session.parentId!, `[Sub-session "${session.title}" (${session.id}) ${outcome[end]}.${finish} Its report:]\n${body}`);
   }
 
   /**
@@ -1509,6 +1659,7 @@ export class Engine {
     this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
+    const check = this.followCheck(session);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       prompt: withCatchUp(prompt, unseen),
@@ -1524,6 +1675,7 @@ export class Engine {
       guidance: sessionGuidance(session),
       signal,
       attachments,
+      onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onSteerable: (send) => {
         if (!send) {
           this.steering.delete(sessionId);
@@ -1551,6 +1703,7 @@ export class Engine {
         }
         if (event.type === "context") this.store.setContext(sessionId, event.used, event.window ?? this.store.requireSession(sessionId).contextWindow);
         if (event.type === "compacted") this.system(sessionId, compactedNote(event.byUser, event.before, event.after));
+        if (event.type === "tool" && this.editsWork(session, event)) check?.edited();
         if (event.type === "tool") {
           openTools.set(event.id, {
             callId: event.id,

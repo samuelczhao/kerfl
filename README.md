@@ -112,6 +112,21 @@ offer, and `vendor`, which starts it on the first account of the other vendor th
 Left out, a sub-session gets the defaults above. Leads are told to leave them out unless the work is plainly
 mechanical and easy to check.
 
+**Finish line.** A lead can say when the work is done: `done_when`, a condition in words, `check_command`, a command
+that has to succeed, or both. When the sub-session's turn ends and the line is not met, KerfL tells it what is missing
+and it carries on, for up to `max_rounds` rounds (5 unless the lead says otherwise, at most 20). The report to the lead
+says whether the line was met, after how many rounds, and if not, what was still failing. The sub-session's page shows
+the line and its state above the message box.
+
+- KerfL never runs the check command. The sub-session's agent runs it with its own shell tool, so the access level,
+  your approvals and Auto mode's rules apply to it as to any other command, and KerfL reads the exit code from that
+  call. It has to run exactly as written and after the last edit. In "read only" and "plan" it is refused.
+- The condition is judged by a small Claude model with no tools, from the session's transcript. This works for Codex
+  sub-sessions too, as long as one Claude account can answer.
+- A sub-session that needs something from its lead or from you says it is blocked, which ends its turn at once. A new
+  message to it carries on towards the line.
+- The line and its count of rounds are saved with the session, so they outlast a restart and a move between accounts.
+
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
 account with it; ones that are mid-turn stay where they are and are named in the transcript.
@@ -230,6 +245,7 @@ never reaches another.
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
+| A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |

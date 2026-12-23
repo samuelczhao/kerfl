@@ -2,7 +2,7 @@ import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, D
 import hljs from "highlight.js/lib/common";
 import type { FolderDiff, FolderStatus } from "../server/git.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
-import type { AgentEvent, Attachment, Message, SentFile, Session, SessionItem, SlashCommand, TodoItem, ToolCall, Vendor } from "../server/types.ts";
+import { FINISH_LINE_NOTE, type AgentEvent, type Attachment, type FinishLine, type Message, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -885,7 +885,7 @@ function renderRetry(): void {
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
-  else if (message.role === "note") node.append(el("div", "who", "From another session"), renderRichText(message.text));
+  else if (message.role === "note") node.append(el("div", "who", message.text.startsWith(FINISH_LINE_NOTE) ? "From KerfL" : "From another session"), renderRichText(message.text));
   else if (message.error) {
     node.classList.add("error");
     const retry = el("button", "retry link");
@@ -1739,6 +1739,32 @@ function todoCard(): HTMLElement | null {
   return card;
 }
 
+const FINISH_STATES: Record<FinishLine["state"], (line: FinishLine) => string> = {
+  open: (line) => `Not met yet, ${line.rounds} of ${line.maxRounds} rounds used`,
+  met: (line) => `Met after ${line.rounds} ${line.rounds === 1 ? "round" : "rounds"}`,
+  gave_up: (line) => `Gave up after ${line.rounds} ${line.rounds === 1 ? "round" : "rounds"}`,
+  unchecked: () => "Could not be checked",
+};
+
+/** What its lead said a sub-session must reach before it is done, and where that stands. */
+function finishLineCard(): HTMLElement | null {
+  const line = current?.finishLine;
+  if (!line) return null;
+  const card = el("details", `todo-card finish-line ${line.state}`);
+  card.open = line.state !== "met";
+  const summary = el("summary");
+  summary.append(el("span", "grow", "Finish line"), el("span", "count", FINISH_STATES[line.state](line)));
+  card.append(summary);
+  if (line.condition) card.append(el("p", undefined, line.condition));
+  if (line.command) {
+    const command = el("p", undefined, "This command passes: ");
+    command.append(el("code", undefined, line.command));
+    card.append(command);
+  }
+  if (line.missing) card.append(el("p", "missing", `Still missing: ${line.missing}`));
+  return card;
+}
+
 /** The box under the last reply of a finished turn: the agent's recap, and its question with buttons that answer it. */
 function nextStepBox(): HTMLElement | null {
   if (running || !current) return null;
@@ -1772,9 +1798,9 @@ async function answerNextStep(label: string, choices: HTMLElement): Promise<void
   }
 }
 
-/** Redraws what sits under the conversation (the to-do list and the end-of-turn box) and the chapters button. */
+/** Redraws what sits under the conversation (the finish line, the to-do list and the end-of-turn box) and the chapters button. */
 function renderFooter(): void {
-  turnFooter.replaceChildren(...[todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  turnFooter.replaceChildren(...[finishLineCard(), todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
   chaptersButton.hidden = !items.some((item) => item.kind === "chapter");
   followIfPinned();
 }
