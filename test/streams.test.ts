@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { ClaudeStream, cleanTitle, parseClaudeCommands } from "../src/server/drivers/claude.ts";
-import { CodexStream } from "../src/server/drivers/codex.ts";
+import { codexCommand, CodexStream } from "../src/server/drivers/codex.ts";
 import { nextSameVendorAccount, withCatchUp } from "../src/server/handoff.ts";
-import type { Account, AgentEvent, Message } from "../src/server/types.ts";
+import type { Account, AgentEvent, CommandRun, Message } from "../src/server/types.ts";
 
 const cleanExit = { exitCode: 0, stderrTail: "", aborted: false };
 
@@ -655,4 +655,96 @@ test("Claude: the stream says when the agent only waits on its tasks, and when i
   line({ type: "result", subtype: "success", result: "Still looking.", origin: { kind: "task-notification" } });
   stream.noteSent();
   expect(waits).toEqual([false, true, false, true, false]);
+});
+
+test("Claude: a command counts as passed only when its result proves exit 0, in the background too, and a subagent's commands are left out", () => {
+  const runs: CommandRun[] = [];
+  const stream = new ClaudeStream(() => {}, undefined, null, undefined, (run) => runs.push(run));
+  const use = (id: string, command: string, parent?: string) =>
+    stream.push(JSON.stringify({ type: "assistant", parent_tool_use_id: parent ?? null, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } }));
+  const result = (id: string, details: unknown, isError?: boolean) =>
+    stream.push(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "", is_error: isError }] }, tool_use_result: details }));
+  const plain = { stdout: "", stderr: "", interrupted: false };
+  const notified = (id: string, status: string, summary: string) => stream.push(JSON.stringify({ type: "system", subtype: "task_notification", tool_use_id: id, status, summary }));
+
+  use("good", "true");
+  result("good", plain, false);
+  use("bad", "false");
+  result("bad", "Error: Exit code 1", true);
+  use("quiet", "test -f nope");
+  result("quiet", { ...plain, returnCodeInterpretation: "Condition is false", exitMeaning: "condition_false" });
+  use("bare", "true");
+  result("bare", undefined);
+  use("inside", "true", "agent-1");
+  expect(runs).toEqual([
+    { id: "good", command: "true" },
+    { id: "good", passed: true },
+    { id: "bad", command: "false" },
+    { id: "bad", passed: false },
+    { id: "quiet", command: "test -f nope" },
+    { id: "quiet", passed: false },
+    { id: "bare", command: "true" },
+    { id: "bare", passed: false },
+  ]);
+
+  runs.length = 0;
+  use("slow", "sleep 9; test -f nope");
+  notified("slow", "completed", "Look for nope");
+  expect(runs).toHaveLength(1);
+  result("slow", { ...plain, returnCodeInterpretation: "Condition is false" });
+  expect(runs.at(-1)).toEqual({ id: "slow", passed: false });
+
+  runs.length = 0;
+  for (const id of ["later", "grep", "killed"]) {
+    use(id, "slow");
+    result(id, { ...plain, backgroundTaskId: `task-${id}` }, false);
+  }
+  expect(runs.filter((run) => "passed" in run)).toEqual([]);
+  notified("later", "completed", 'Background command "slow" completed (exit code 0)');
+  notified("grep", "completed", 'Background command "slow" completed (exit code 1: No matches found)');
+  notified("killed", "killed", 'Background command "slow" was stopped');
+  expect(runs.filter((run) => "passed" in run)).toEqual([
+    { id: "later", passed: true },
+    { id: "grep", passed: false },
+    { id: "killed", passed: false },
+  ]);
+});
+
+test("Codex: a command is read out of the shell call it is reported in, and passes on exit 0 only", () => {
+  expect(codexCommand("/bin/zsh -lc 'test -f nope.txt'")).toBe("test -f nope.txt");
+  expect(codexCommand(`/bin/zsh -lc "echo hi && echo 'a b' \\"c\\""`)).toBe(`echo hi && echo 'a b' "c"`);
+  expect(codexCommand(`bash -lc 'echo '"'"'x'"'"' done'`)).toBe("echo 'x' done");
+  expect(codexCommand("/bin/zsh -lc true")).toBe("true");
+  expect(codexCommand("bun test")).toBe("bun test");
+  expect(codexCommand("/bin/zsh -lc 'bun test' extra")).toBe("/bin/zsh -lc 'bun test' extra");
+
+  const runs: CommandRun[] = [];
+  const stream = new CodexStream(() => {}, (run) => runs.push(run));
+  const item = (type: string, id: string, exit_code: number | null, status: string) =>
+    stream.push(JSON.stringify({ type, item: { id, type: "command_execution", command: "/bin/zsh -lc 'bun test'", aggregated_output: "", exit_code, status } }));
+  item("item.started", "item_0", null, "in_progress");
+  item("item.completed", "item_0", 1, "failed");
+  item("item.started", "item_1", null, "in_progress");
+  item("item.completed", "item_1", 0, "completed");
+  item("item.completed", "item_2", null, "declined");
+  expect(runs).toEqual([
+    { id: "item_0", command: "bun test" },
+    { id: "item_0", passed: false },
+    { id: "item_1", command: "bun test" },
+    { id: "item_1", passed: true },
+    { id: "item_2", passed: false },
+  ]);
+});
+
+test("Claude: a slow command in the foreground announces its end too, which is no reason to wait for another answer", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "sleep 9" } }] } }));
+  stream.push(JSON.stringify({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "t1", task_type: "local_bash" }));
+  stream.push(JSON.stringify({ type: "system", subtype: "task_notification", task_id: "b1", tool_use_id: "t1", status: "completed", summary: "Sleep" }));
+  stream.push(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "" }] } }));
+  stream.push(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "ok" }] } }));
+  stream.push(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "ok" }));
+  expect(inputEnded).toBe(1);
+  expect(stream.done).toBe(true);
 });
