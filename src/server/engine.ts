@@ -6,7 +6,7 @@ import { startingModel } from "./defaults.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import { keepEnd, reportBody } from "./reports.ts";
-import { sessionGuidance } from "./roles.ts";
+import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists } from "./store.ts";
 import type {
@@ -43,7 +43,6 @@ const USAGE_CHECK_TIMEOUT_MS = 90 * 1000;
 const MAX_DEPTH = 3;
 const COMMAND_LIST_TTL_MS = 10 * 60 * 1000;
 const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
-const MAX_CHILDREN = 8;
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
