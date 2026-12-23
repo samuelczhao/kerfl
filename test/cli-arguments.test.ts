@@ -226,12 +226,12 @@ test("after a Codex turn its usage, reset time and context are read from the con
   };
   const info = { total_token_usage: { total_tokens: 100256 }, last_token_usage: { total_tokens: 27651 }, model_context_window: 258400 };
   const limit = (used_percent: number, window_minutes: number, resets_at: number) => ({ used_percent, window_minutes, resets_at });
-  const context = { type: "context", used: 27651, window: 244800 };
+  const context = { type: "context" as const, used: 27651, window: 244800 };
 
   expect(await run(null)).toEqual({ outcome: { status: "ok" }, events: [] });
   expect(await run({ info, rate_limits: { primary: limit(42, 300, now + 60), secondary: limit(71, 10080, now + 900) } })).toEqual({
     outcome: { status: "ok" },
-    events: [context, { type: "usage", window: "seven_day", utilization: 0.71, resetsAt: now + 900, status: "allowed" }] as AgentEvent[],
+    events: [context, { type: "usage", window: "seven_day", utilization: 0.71, resetsAt: now + 900, status: "allowed" }],
   });
   // The free plan has one window, of 30 days.
   expect((await run({ info, rate_limits: { primary: limit(1, 43200, now + 900), secondary: null } })).events.at(-1)).toMatchObject({ window: "30_day", utilization: 0.01 });
