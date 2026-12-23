@@ -5,7 +5,7 @@ import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import { MAX_WAKE_MINUTES, MAX_WAKE_UPS, type Engine } from "./engine.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
-import { sessionGuidance } from "./roles.ts";
+import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import { TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
@@ -453,7 +453,7 @@ export async function handleMcp(
       protocolVersion: request.params?.protocolVersion ?? "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "kerfl", version: "0.1.0" },
-      instructions: sessionGuidance(store.getSession(sessionId) ?? { parentId: null }),
+      instructions: TOOL_SERVER_INSTRUCTIONS,
     });
   }
   if (request.method === "ping") return reply({});

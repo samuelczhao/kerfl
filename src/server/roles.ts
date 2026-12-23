@@ -70,3 +70,10 @@ export const SUB_GUIDANCE = [
 export function sessionGuidance(session: Pick<Session, "parentId">): string {
   return session.parentId ? SUB_GUIDANCE : LEAD_GUIDANCE;
 }
+
+/**
+ * What KerfL's tool server says about itself. The standing guidance reaches the agent through its own command line, in
+ * full and once: Claude Code cuts a server's instructions at 4,096 characters, and Codex repeats them before each tool.
+ */
+export const TOOL_SERVER_INSTRUCTIONS =
+  "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, showing the user files, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";

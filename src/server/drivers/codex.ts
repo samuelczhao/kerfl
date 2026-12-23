@@ -107,6 +107,7 @@ export function codexTerminalCommand(request: TerminalRequest): TerminalCommand 
   if (request.model) cmd.push("-m", request.model);
   if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
   if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
+  if (request.guidance) cmd.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
   if (request.nativeSessionId) cmd.push(request.nativeSessionId);
   if (request.catchUp) cmd.push(request.catchUp);
   const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor" };
@@ -122,6 +123,7 @@ export const codexDriver: Driver = {
     if (request.model) cmd.push("-m", request.model);
     if (request.effort) cmd.push("-c", `model_reasoning_effort="${CODEX_EFFORT[request.effort]}"`);
     if (request.toolServerUrl) cmd.push("-c", `mcp_servers.kerfl.url=${JSON.stringify(request.toolServerUrl)}`);
+    if (request.guidance) cmd.push("-c", `developer_instructions=${JSON.stringify(request.guidance)}`);
     const images = (request.attachments ?? []).filter((file) => file.mediaType.startsWith("image/")).map((file) => file.path);
     if (images.length > 0) cmd.push(`--image=${images.join(",")}`);
     if (request.nativeSessionId) cmd.push("resume", request.nativeSessionId);
