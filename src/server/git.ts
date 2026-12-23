@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -233,6 +233,36 @@ async function branchBase(cwd: string, branch: string): Promise<BranchBase | nul
     return base;
   }
   return null;
+}
+
+/** What a review needs to know of the repository a working folder is in. */
+export interface WorkFolder {
+  /** The commit checked out. */
+  head: string;
+  /** Where the work of the branch checked out starts, or null when there is nothing to measure it against. */
+  base: string | null;
+  /** The repository's own folder, which worktrees share. */
+  gitFolder: string;
+  /** Changes whenever a commit, a tracked file or a new file does; new files count by their size and time. */
+  mark: string;
+}
+
+/** Reads a working folder's `WorkFolder`, or null when it is not a git repository with a commit. */
+export async function workFolder(cwd: string): Promise<WorkFolder | null> {
+  const [head, common, diff, untracked, status] = await Promise.all([
+    git(cwd, ["rev-parse", "--verify", "HEAD"]),
+    git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    git(cwd, ["diff", "--no-ext-diff", "--binary", "HEAD"]),
+    git(cwd, ["ls-files", "--others", "--exclude-standard"]),
+    folderStatus(cwd),
+  ]);
+  if (!head.ok || !common.ok) return null;
+  const files = untracked.out.split("\n").map((file) => {
+    const found = file ? statSync(join(cwd, file), { throwIfNoEntry: false }) : undefined;
+    return `${file} ${found?.size} ${found?.mtimeMs}`;
+  });
+  const mark = new Bun.CryptoHasher("sha256").update([head.out, diff.out, ...files].join("\n")).digest("hex");
+  return { head: head.out, base: status?.base?.commit ?? null, gitFolder: common.out, mark };
 }
 
 const DIFF_CHARS = 400_000;

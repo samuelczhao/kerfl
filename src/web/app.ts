@@ -3,7 +3,7 @@ import hljs from "highlight.js/lib/common";
 import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
-import { FINISH_LINE_NOTE, type AgentEvent, type Attachment, type FinishLine, type Message, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
+import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -918,6 +918,7 @@ function renderRetry(): void {
 /** Who a note that did not come from the user is from, by how the engine opens it. */
 function noteSource(text: string): string {
   if (text.startsWith("[From KerfL:") || text.startsWith(FINISH_LINE_NOTE)) return "From KerfL";
+  if (text.startsWith(REVIEW_NOTE)) return "From the reviewer";
   return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
 }
 
@@ -1853,6 +1854,42 @@ function finishLineCard(): HTMLElement | null {
   return card;
 }
 
+function reviewState(review: Review): string {
+  const open = review.findings.filter(matters).length;
+  const findings = `${open} ${open === 1 ? "finding" : "findings"}`;
+  const rounds = `${review.rounds} ${review.rounds === 1 ? "round" : "rounds"}`;
+  if (review.state === "waiting") return "Starts when the work is done";
+  if (review.state === "reviewing") return `Looking, round ${review.rounds + 1} of ${REVIEW_ROUNDS}`;
+  if (review.state === "fixing") return `${findings} to answer, round ${review.rounds} of ${REVIEW_ROUNDS}`;
+  if (review.state === "passed") return `Passed after ${rounds}`;
+  return review.state === "findings" ? `${findings} still open after ${rounds}` : "Could not be done";
+}
+
+/** Where the review of a sub-session's work stands, what it found, and the way to the reviewer's own session. */
+function reviewCard(): HTMLElement | null {
+  const review = current?.review;
+  if (!review) return null;
+  const card = el("details", `todo-card finish-line ${review.state}`);
+  card.open = review.findings.length > 0 || review.state === "failed";
+  const summary = el("summary");
+  summary.append(el("span", "grow", "Review"), el("span", "count", reviewState(review)));
+  card.append(summary);
+  if (review.failure) card.append(el("p", "missing", review.failure));
+  for (const { severity, where, problem } of review.findings) {
+    const finding = el("p", undefined, `${severity[0]!.toUpperCase()}${severity.slice(1)}: ${problem}`);
+    if (where) finding.append(" ", el("code", undefined, where));
+    card.append(finding);
+  }
+  const { reviewerId } = review;
+  if (reviewerId) {
+    const open = el("button", "link-button", "Open the reviewer's session");
+    open.type = "button";
+    open.addEventListener("click", () => void openSession(reviewerId));
+    card.append(open);
+  }
+  return card;
+}
+
 /** The box under the last reply of a finished turn: the agent's recap, and its question with buttons that answer it. */
 function nextStepBox(): HTMLElement | null {
   if (running || !current) return null;
@@ -1886,9 +1923,9 @@ async function answerNextStep(label: string, choices: HTMLElement): Promise<void
   }
 }
 
-/** Redraws what sits under the conversation (the finish line, the to-do list and the end-of-turn box) and the chapters button. */
+/** Redraws what sits under the conversation (the finish line, the review, the to-do list and the end-of-turn box) and the chapters button. */
 function renderFooter(): void {
-  turnFooter.replaceChildren(...[finishLineCard(), todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  turnFooter.replaceChildren(...[finishLineCard(), reviewCard(), todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
   chaptersButton.hidden = !items.some((item) => item.kind === "chapter");
   followIfPinned();
 }
@@ -2218,7 +2255,7 @@ function overviewSections(): HTMLElement[] {
     if (parent) {
       const link = el("button", "panel-row");
       link.type = "button";
-      link.append(icon("task"), el("span", "grow", `Sub-session of ${parent.title}`));
+      link.append(icon("task"), el("span", "grow", `${session.reviewOf ? "Reviews the work of" : "Sub-session of"} ${parent.title}`));
       link.addEventListener("click", () => void openSession(parent.id));
       top.append(link);
     }

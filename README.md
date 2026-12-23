@@ -148,6 +148,30 @@ the line and its state above the message box.
 - Once KerfL has stopped, only a new message from the lead gives the sub-session its rounds again.
 - The line and its count of rounds are saved with the session, so they outlast a restart and a move between accounts.
 
+**Review.** With `review: true`, a separate reviewer checks the work before its report reaches the lead. When the
+sub-session's turn ends, and its finish line if any is met or given up, KerfL starts a fresh session that gets the
+brief, the report and the place of the change, and nothing else. What it finds goes back to the sub-session, which
+fixes it or says why not, and the reviewer looks once more. The report to the lead starts with the outcome, such as
+"Reviewed: passed after 1 round", and the findings that are still open. The sub-session's page shows where the review
+stands above the message box.
+
+- The reviewer runs on the default model for sub-sessions, by the vendor that did the work unless the lead names the
+  other one in `reviewer_vendor`.
+- It cannot change the work. macOS refuses a Claude reviewer every write outside the temp folders, the caches and
+  Claude's own files, so it may run the project's tests, in place or in a copy. That needs the sub-session to be in
+  Auto mode or "full"; otherwise, and always with Codex, the reviewer only reads.
+- It must end with a verdict in a fixed form. KerfL asks once more for one it cannot read. Minor findings go to the
+  lead and not back to the sub-session.
+- A review never holds a report back for good. When the reviewer fails, gives no verdict, takes over an hour or finds
+  no account with usage left, the report goes out and says that the review could not be done.
+- The review waits while the sub-session is blocked, has set itself a wake-up or has sub-sessions at work. Later turns
+  are reviewed again only when the work changed, and turns you start yourself are not reviewed.
+- A finish line is checked again after the sub-session answered findings.
+- The reviewer shows under the sub-session as "Review: …" while it works and is archived when the review is over. It
+  does not count towards the limit on open sub-sessions, and agents do not see it in `list_sessions`.
+- Where the review stands is saved with the session. After a restart the review goes on; a second restart during the
+  same review gives it up.
+
 KerfL also sends a session a note, marked as from KerfL, when one of its sub-sessions
 
 - failed a turn that is not reported to it, such as one you started there or one a restart cut off;
@@ -284,6 +308,8 @@ never reaches another.
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
 | A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
+| The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
+| Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |

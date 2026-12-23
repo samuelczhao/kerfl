@@ -2825,6 +2825,11 @@ button.commit-row {
   color: var(--muted);
 }
 
+.finish-line .link-button {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
 .next-step {
   padding: 12px 16px;
   border: 1px solid var(--border);
