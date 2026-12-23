@@ -2338,6 +2338,14 @@ dialog select {
   margin-left: 6px;
 }
 
+.env-line .work {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 4px 8px;
+}
+
 .env-line .changes {
   display: inline-flex;
   gap: 6px;
@@ -2358,6 +2366,87 @@ dialog select {
   margin: 0 0 6px;
   font-size: 13px;
   font-weight: 500;
+}
+
+.diff-views {
+  display: flex;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--hover);
+}
+
+.diff-views button {
+  flex: 1;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.diff-views button:hover {
+  color: var(--text);
+}
+
+.diff-views button.active {
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.diff-views .count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.diff-since {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+button.commit-row {
+  align-items: baseline;
+  padding: 5px 6px;
+}
+
+.commit-row .grow {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.commit-row .hash,
+.commit-row .time {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.commit-row .hash {
+  font-family: var(--mono);
+}
+
+.commit-head {
+  margin: 0 0 14px;
+}
+
+.commit-head .about,
+.commit-head .body {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.commit-head .body {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .diff-summary {
@@ -2450,8 +2539,15 @@ dialog select {
 }
 
 .diff-open {
+  flex: none;
   margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
   font-size: 12px;
+  cursor: pointer;
 }
 
 .untracked-file {
