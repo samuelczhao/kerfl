@@ -36,6 +36,16 @@ const VARIABLE = /^"?\$\{?(?!HOME\b)(\w*)[^/]*$/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
 const CHANGES_FILES = /\bcp\s|>(?!\s*\/dev\/null|&\d)/;
 
+/** `path` with its links followed, as far as it exists. */
+export function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
 /** The links directly inside an account's folder, such as `~/.claude-b/projects`, and where each one leads. */
 function linksIn(folder: string): Link[] {
   try {

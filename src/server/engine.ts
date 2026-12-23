@@ -1,17 +1,20 @@
-import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { clock } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { checkChoice, startingModel } from "./defaults.ts";
-import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
+import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
+import type { WorkFolder } from "./git.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
+import { realPath } from "./real-paths.ts";
 import { keepEnd, reportBody } from "./reports.ts";
+import { ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
+import { matters, REVIEW_ROUNDS } from "./types.ts";
 import type {
   Access,
   Account,
@@ -23,6 +26,8 @@ import type {
   FinishLine,
   FinishVerdict,
   Message,
+  Review,
+  ReviewFinding,
   Session,
   SessionItem,
   SessionItemBody,
@@ -60,6 +65,8 @@ export const APPROVAL_NOTICE_MS = 10 * 60 * 1000;
 export const QUIET_NOTICE_MS = 30 * 60 * 1000;
 /** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
 export const QUIET_IN_STEP_NOTICE_MS = 60 * 60 * 1000;
+/** How long a reviewer may take for one look. Time the Mac sleeps or has no network does not count. */
+export const REVIEW_LIMIT_MS = 60 * 60 * 1000;
 /** The most quiet time one look adds. A longer gap between looks means the Mac slept, when no agent could show anything. */
 const LONGEST_LOOK_MS = 60 * 1000;
 /** How many wake-ups a session can have set at once, and how far ahead. */
@@ -221,6 +228,9 @@ function asGiven(role: Message["role"], text: string): string {
   return role === "note" ? `${text}\n\n${NOT_FROM_USER}` : text;
 }
 
+/** How a message to a sub-session from its lead begins. */
+const FROM_PARENT = "[Message from the parent session ";
+
 /** Told to the agent that takes over when background tasks stopped with the attempt before it. */
 function lostTasksNote(count: number): string {
   const tasks = count === 1 ? "1 background task" : `${count} background tasks`;
@@ -317,6 +327,8 @@ export interface EngineOptions {
   /** Reports who an account is logged in as. */
   identify?: (account: Account) => Promise<AccountIdentity>;
   worktreeRoot?: string;
+  /** Reads what a review needs to know of a working folder's git repository, or null outside one. */
+  workFolder?: (cwd: string) => Promise<WorkFolder | null>;
   /** Computer use on this Mac, served to every session's agent. */
   computer?: Computer;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
@@ -359,14 +371,9 @@ function worktreeBranch(folder: string): string {
   return `kerfl/${basename(folder)}`;
 }
 
-/** `path` with its links followed, as far as it exists. */
-function realPath(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch {
-    const parent = dirname(path);
-    return parent === path ? path : join(realPath(parent), basename(path));
-  }
+/** Whether a review has its outcome, so that only new work calls for another. */
+function reviewOver(review: Review): boolean {
+  return review.state === "passed" || review.state === "findings" || review.state === "failed";
 }
 
 export interface ChildRequest {
@@ -379,6 +386,8 @@ export interface ChildRequest {
   effort?: string;
   vendor?: string;
   finishLine?: FinishLine | null;
+  /** Set to have its work reviewed before each report, by the given vendor's agent or else by its own vendor's. */
+  review?: { vendor: string | null } | null;
 }
 
 export interface FamilyMember {
@@ -414,6 +423,8 @@ interface TurnWatch {
   quietMs: number;
   /** Whether its lead was told of this quiet stretch. */
   told: boolean;
+  /** How long the turn has run while the Mac was awake and online. */
+  awakeMs: number;
   /** Its steps still running, oldest first. */
   steps: Map<string, { name: string; summary: string; createdAt: number }>;
   backgroundTasks: number;
@@ -444,7 +455,7 @@ interface UsageWait {
   leave(moved: Promise<void>): void;
 }
 
-/** What a turn goes on with when its finish line is not met. */
+/** What a turn goes on with when its finish line is not met, or its work has findings to answer. */
 interface NextRound {
   prompt: string;
   promptSeq: number;
@@ -736,7 +747,10 @@ export class Engine {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) throw new Error("This session is already working.");
     const interrupted = this.store.listOpenTurns().find((turn) => turn.sessionId === sessionId && turn.interruptedAt !== null);
-    if (interrupted) return this.runTurn(sessionId, CONTINUE_PROMPT, null, interrupted.origin);
+    if (interrupted) {
+      await this.runTurn(sessionId, CONTINUE_PROMPT, null, interrupted.origin);
+      return;
+    }
     const last = this.store.listMessages(sessionId).findLast((message) => message.role === "user");
     if (!last) throw new Error("There is no message to retry.");
     await this.runTurn(sessionId, last.text, last.seq, "user", last.attachments ?? []);
@@ -746,7 +760,8 @@ export class Engine {
    * Picks up after KerfL restarted. A turn that waited for usage goes on waiting. One the restart cut off carries on
    * with the continue prompt when it was at work: not waiting on the user's answer, and not already carried on after
    * an earlier restart. Any other is left for the user, marked failed with a note saying why, and Retry carries it
-   * on. Then what waited to go to a session goes out as it would have when its turn ended.
+   * on. A review goes on too, and one that a second restart cuts off is given up, so the report goes out without it.
+   * Then what waited to go to a session goes out as it would have when its turn ended.
    */
   recoverAfterRestart(): void {
     const leftForUser: { session: Session; why: string }[] = [];
@@ -754,6 +769,17 @@ export class Engine {
       const session = this.store.getSession(turn.sessionId);
       if (!session) this.store.closeTurn(turn.sessionId);
       if (!session || this.isRunning(session.id)) continue;
+      if (session.reviewOf && turn.origin === "session") {
+        // The turn whose work it reviews has it look again.
+        this.store.closeTurn(session.id);
+        continue;
+      }
+      if (session.review?.state === "reviewing") {
+        if (turn.restarts > 0) this.settleReview(session.id, { ...session.review, state: "failed", failure: "KerfL restarted twice during it" });
+        else this.system(session.id, "KerfL restarted while this work was being reviewed, so the review goes on.");
+        this.runTurn(session.id, CONTINUE_PROMPT, null, turn.origin, [], turn.restarts + 1, null, true).catch((error) => console.error(`[${session.id}]`, error));
+        continue;
+      }
       if (turn.usageWait) {
         const { prompt, promptSeq, attachments } = turn.usageWait;
         this.runTurn(session.id, prompt, promptSeq, turn.origin, attachments, turn.restarts, turn.usageWait).catch((error) => console.error(`[${session.id}]`, error));
@@ -900,6 +926,18 @@ export class Engine {
   }
 
   private lookAfterTurn(session: Session, watch: TurnWatch, passed: number, now: number): void {
+    if (!watch.offline) watch.awakeMs += passed;
+    if (session.reviewOf) {
+      if (watch.awakeMs < REVIEW_LIMIT_MS) return;
+      watch.awakeMs = 0;
+      this.system(session.id, `The review took longer than ${duration(REVIEW_LIMIT_MS)}, so KerfL stopped it.`, true);
+      this.interrupt(session.id);
+      return;
+    }
+    if (session.review?.state === "reviewing") {
+      watch.quietMs = 0;
+      return;
+    }
     const pending = [...this.approvals.values()].filter((entry) => entry.request.sessionId === session.id);
     for (const entry of pending) {
       if (entry.told || now - entry.request.createdAt < APPROVAL_NOTICE_MS) continue;
@@ -937,7 +975,7 @@ export class Engine {
 
   /** Sends a sub-session's lead a notice about it from KerfL, the way reports arrive. */
   private tellLead(session: Session, text: string): void {
-    if (session.parentId) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
+    if (session.parentId && !session.reviewOf) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
   }
 
   /** Why the session's last turn failed, as its conversation says. */
@@ -1089,6 +1127,7 @@ export class Engine {
     if (this.isRunning(sessionId)) throw new Error("Stop the running turn before opening the terminal.");
     if (this.terminals.has(sessionId)) throw new Error("A terminal is already open.");
     const session = this.store.requireSession(sessionId);
+    if (session.reviewOf) throw new Error("A reviewer cannot be opened in the terminal, where KerfL could not keep it from changing the work.");
     const driver = this.drivers[session.vendor];
     if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
     const cursor = this.store.getCursor(sessionId, session.vendor);
@@ -1280,6 +1319,19 @@ export class Engine {
     return this.waiting.has(sessionId);
   }
 
+  /** @throws {Error} naming the vendors KerfL has here when `wanted` is not one of them. */
+  private knownVendor(wanted: string): Vendor {
+    const vendors = [...new Set(this.config.accounts.map((account) => account.vendor))].filter((vendor) => this.drivers[vendor]);
+    const vendor = vendors.find((candidate) => candidate === wanted);
+    if (!vendor) throw new Error(`Unknown vendor: ${wanted}. Valid vendors: ${vendors.join(", ")}.`);
+    return vendor;
+  }
+
+  /** The sessions `sessionId` started itself, archived ones included, without those KerfL started to review its work. */
+  private subSessions(sessionId: string): Session[] {
+    return this.store.listChildren(sessionId).filter((child) => !child.reviewOf);
+  }
+
   /**
    * The account a sub-session asked for on `wanted` starts on: its parent's when that is the parent's vendor, else
    * the first of that vendor that is logged in and has usage left.
@@ -1287,9 +1339,7 @@ export class Engine {
    */
   private async childAccount(parent: Session, wanted: string | undefined): Promise<{ vendor: Vendor; accountId: string }> {
     if (wanted === undefined || wanted === parent.vendor) return { vendor: parent.vendor, accountId: parent.accountId };
-    const vendors = [...new Set(this.config.accounts.map((account) => account.vendor))].filter((vendor) => this.drivers[vendor]);
-    const vendor = vendors.find((candidate) => candidate === wanted);
-    if (!vendor) throw new Error(`Unknown vendor: ${wanted}. Valid vendors: ${vendors.join(", ")}.`);
+    const vendor = this.knownVendor(wanted);
     await this.refreshIdentities(60_000);
     const accounts = this.accounts().filter((account) => account.vendor === vendor);
     const usable = accounts.find((account) => account.availability === "ok");
@@ -1320,15 +1370,18 @@ export class Engine {
   async startChild(parentId: string, request: ChildRequest): Promise<Session> {
     const parent = this.store.requireSession(parentId);
     if (this.depth(parent) + 1 > MAX_DEPTH) throw new Error(`Sub-sessions can be nested at most ${MAX_DEPTH} deep.`);
-    if (this.store.listChildren(parentId).filter((child) => !child.archivedAt).length >= MAX_CHILDREN) {
+    if (this.subSessions(parentId).filter((child) => !child.archivedAt).length >= MAX_CHILDREN) {
       throw new Error(`A session can have at most ${MAX_CHILDREN} sub-sessions open at once. Archive finished ones to start more.`);
     }
     const { vendor, accountId } = await this.childAccount(parent, request.vendor);
     const chosen = checkChoice(vendor, request);
     const finishLine = request.finishLine ?? null;
     if (finishLine) this.requireCheckable(finishLine, parent.access);
+    const reviewVendor = request.review?.vendor ? this.knownVendor(request.review.vendor) : null;
 
     let cwd = request.cwd ?? parent.cwd;
+    // A worktree is cut from the commit checked out here, so this is where the work starts in either case.
+    const base = request.review ? ((await this.options.workFolder?.(cwd))?.head ?? null) : null;
     let branch: string | null = null;
     if (request.worktree) {
       if (!this.options.createWorktree || !this.options.worktreeRoot) throw new Error("Worktrees are not available.");
@@ -1357,10 +1410,11 @@ export class Engine {
       parentId,
       branch,
       finishLine,
+      review: request.review ? { vendor: reviewVendor, state: "waiting", rounds: 0, findings: [], reviewerId: null, failure: null, base, seen: null, fromSeq: 0 } : null,
     });
     this.system(parentId, `Started sub-session "${child.title}"${branch ? ` on branch ${branch}` : ""}.`);
     this.changed();
-    const brief = finishLine ? `${request.prompt}\n\n${finishLineBrief(finishLine, cwd)}` : request.prompt;
+    const brief = [request.prompt, ...(finishLine ? [finishLineBrief(finishLine, cwd)] : []), ...(request.review ? [REVIEW_BRIEF] : [])].join("\n\n");
     this.deliver(child.id, `[Brief from the parent session "${parent.title}"]\n${brief}`);
     return child;
   }
@@ -1499,6 +1553,7 @@ export class Engine {
     if (activity === "waiting_for_model_choice") return "out of usage; waiting for the user to pick another model";
     if (activity === "failed") return `its last turn failed ${duration(now - this.failed.get(session.id)!)} ago: ${this.failureReason(session.id)}`;
     if (activity === "working") {
+      if (session.review?.state === "reviewing") return `working; a reviewer is looking at its work, round ${session.review.rounds + 1} of ${REVIEW_ROUNDS}`;
       if (watch?.offline) return "working; waiting for the network to come back";
       const doing = watch && this.inTheMiddleOf(watch, now);
       return doing ? `working; ${doing}` : "working";
@@ -1529,7 +1584,7 @@ export class Engine {
       branch: member.branch,
       lastReply: this.lastReply(member.id),
     });
-    return [...(parent ? [describe(parent, "parent")] : []), ...this.store.listChildren(sessionId).map((child) => describe(child, "child"))];
+    return [...(parent ? [describe(parent, "parent")] : []), ...this.subSessions(sessionId).map((child) => describe(child, "child"))];
   }
 
   /**
@@ -1695,6 +1750,7 @@ export class Engine {
   /**
    * `restarts` is how often this turn was already carried on after a restart cut it off. `waited` is set for a turn
    * that waited for usage when KerfL last stopped: it goes on waiting, then carries on from where it left off.
+   * `atReview` is set for a turn whose work was being reviewed when KerfL last stopped: it goes on with the review.
    */
   private async runTurn(
     sessionId: string,
@@ -1704,12 +1760,17 @@ export class Engine {
     attachments: Attachment[] = [],
     restarts = 0,
     waited: WaitingTurn | null = null,
-  ): Promise<void> {
+    atReview = false,
+  ): Promise<AttemptEnd> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
-    this.watches.set(sessionId, { activeAt: Date.now(), quietMs: 0, told: false, steps: new Map(), backgroundTasks: 0, offline: false });
+    this.watches.set(sessionId, { activeAt: Date.now(), quietMs: 0, told: false, awakeMs: 0, steps: new Map(), backgroundTasks: 0, offline: false });
     this.store.openTurn(sessionId, origin, restarts);
-    let towardsFinish = origin === "session" && this.startTowardsFinish(sessionId, promptSeq !== null && !waited);
+    const newMessage = promptSeq !== null && !waited;
+    let towardsFinish = origin === "session" && this.startTowardsFinish(sessionId, newMessage);
+    if (atReview) towardsFinish = this.store.requireSession(sessionId).finishLine !== null;
+    const before = origin === "session" ? this.startTowardsReview(sessionId, newMessage ? promptSeq : null) : null;
+    let reviewNews = before !== null && (atReview || !reviewOver(before));
     this.startedAt.set(sessionId, Date.now());
     this.live.set(sessionId, []);
     this.waiting.delete(sessionId);
@@ -1719,7 +1780,7 @@ export class Engine {
     this.changed();
     let end: AttemptEnd = "failed";
     let stoppedWaiting = false;
-    const replies: string[] = waited?.replies ?? [];
+    const replies: string[] = waited?.replies ?? (before && !newMessage ? this.repliesAfter(sessionId, before.fromSeq) : []);
     try {
       let cutOff: CutOff | null = waited;
       let wait = waited;
@@ -1736,13 +1797,19 @@ export class Engine {
         const resuming = cutOff?.producedOutput ?? false;
         const task = resuming ? CONTINUE_PROMPT : prompt;
         const attemptPrompt = cutOff?.lostTasks ? `${task}\n\n${lostTasksNote(cutOff.lostTasks)}` : task;
-        const result: AttemptResult = goOnWaiting
+        const result: AttemptResult = atReview ? { end: "ok" } : goOnWaiting
           ? { retry: { ...NOTHING_DONE, unread: cutOff?.unread ?? [] }, usedUp: true }
           : await this.attempt(sessionId, attemptPrompt, resuming ? null : promptSeq, controller.signal, replies, resuming ? [] : attachments, cutOff);
         if ("end" in result) {
           end = result.end;
           towardsFinish ||= origin === "session" && this.finishLineOpen(sessionId);
-          const next = end === "ok" && towardsFinish ? await this.nextRound(sessionId, controller.signal) : null;
+          let next = end === "ok" && towardsFinish && !atReview ? await this.nextRound(sessionId, controller.signal) : null;
+          if (!next && end === "ok" && before) {
+            const review = await this.reviewRound(sessionId, replies, controller.signal, atReview);
+            reviewNews ||= review !== "unchanged";
+            next = review === "unchanged" ? null : review;
+          }
+          atReview = false;
           if (next === "stopped") end = "stopped";
           if (!next || next === "stopped") break;
           ({ prompt, promptSeq, attachments } = next);
@@ -1771,7 +1838,12 @@ export class Engine {
           }
         }
         if (result.usedUp && !controller.signal.aborted) {
-          const { vendor } = this.store.requireSession(sessionId);
+          const { vendor, accountId, reviewOf } = this.store.requireSession(sessionId);
+          if (reviewOf) {
+            // A report waits for this review, so it is given up rather than put off until there is usage.
+            this.system(sessionId, `${this.whyUnavailable(accountId)} No other ${vendor} account has usage left.`, true);
+            break;
+          }
           const sameWait: WaitingTurn | null = result.retry.producedOutput ? null : wait;
           if (sameWait && !goOnWaiting) this.countUsageTry(sameWait);
           wait = {
@@ -1823,7 +1895,7 @@ export class Engine {
       const session = this.store.requireSession(sessionId);
       this.emit(sessionId, { kind: "state", running: false, session });
       this.changed();
-      if (origin === "session" && session.parentId) this.report(session, end, replies, towardsFinish);
+      if (origin === "session" && session.parentId) this.report(session, end, replies, towardsFinish, reviewNews);
       else if (end === "failed") this.tellLead(session, `failed a turn the user started in it: ${this.failureReason(sessionId)}`);
       else if (end === "waiting_for_model_choice") this.tellLead(session, "is out of usage and is waiting for the user to pick another model.");
       if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
@@ -1833,6 +1905,7 @@ export class Engine {
         this.drain(sessionId);
       }
     }
+    return end;
   }
 
   /**
@@ -1863,7 +1936,7 @@ export class Engine {
     const session = this.store.requireSession(sessionId);
     const line = session.finishLine;
     if (!line) return null;
-    if (this.store.listChildren(sessionId).some((child) => this.isRunning(child.id) || this.waiting.has(child.id))) {
+    if (this.subSessionsAtWork(sessionId)) {
       this.store.setFinishLine(sessionId, { ...line, missing: "Not checked yet: its own sub-sessions are still working." });
       return null;
     }
@@ -1891,17 +1964,28 @@ export class Engine {
     }
 
     this.store.setFinishLine(sessionId, { ...checked, run: "none" });
+    return this.carryOn(sessionId, nextRoundText(checked, session.cwd), finishLineStatus(checked));
+  }
+
+  private subSessionsAtWork(sessionId: string): boolean {
+    return this.subSessions(sessionId).some((child) => this.isRunning(child.id) || this.waiting.has(child.id));
+  }
+
+  /**
+   * Readies a session for another round of its turn on `round`, KerfL's own words to it, and returns that with anything
+   * that waited for the session. When the user's words waited, the chat shows those and says `status` before them.
+   */
+  private carryOn(sessionId: string, round: string, status: string): NextRound {
     this.store.openTurn(sessionId, "session", 0);
     this.live.set(sessionId, []);
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
-    const round = nextRoundText(checked, session.cwd);
     const queued = this.queuedTexts(sessionId);
     if (queued.length > 0) {
       const attachments = this.queuedFiles.get(sessionId) ?? [];
       this.queued.delete(sessionId);
       this.queuedFiles.delete(sessionId);
       this.emit(sessionId, { kind: "queue", texts: [] });
-      this.system(sessionId, finishLineStatus(checked));
+      this.system(sessionId, status);
       const text = queued.join("\n\n");
       const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
       this.emit(sessionId, { kind: "message", message });
@@ -1918,6 +2002,172 @@ export class Engine {
   private setFinishLine(sessionId: string, line: FinishLine): void {
     this.store.setFinishLine(sessionId, line);
     this.system(sessionId, finishLineStatus(line));
+  }
+
+  /**
+   * Notes which message begins a turn on work that is to be reviewed; null when the turn carries on an earlier one.
+   * Returns where the review stands, or null when nobody reviews the session's work.
+   */
+  private startTowardsReview(sessionId: string, promptSeq: number | null): Review | null {
+    const { review } = this.store.requireSession(sessionId);
+    if (!review || promptSeq === null) return review;
+    const now = { ...review, fromSeq: promptSeq };
+    this.store.setReview(sessionId, now);
+    return now;
+  }
+
+  private repliesAfter(sessionId: string, seq: number): string[] {
+    return this.store.listMessages(sessionId).flatMap((message) => (message.role === "assistant" && message.seq > seq ? [message.text] : []));
+  }
+
+  /** Why the session's work is not done although its turn ended well, or null when it is. */
+  private goesOnLater(sessionId: string): string | null {
+    if (this.subSessionsAtWork(sessionId)) return "its own sub-sessions are still working";
+    if (this.wakeUps(sessionId).length > 0) return "it has set itself a wake-up and goes on then";
+    const lastReply = this.store.listMessages(sessionId).findLast((message) => message.role === "assistant");
+    return saysBlocked(lastReply?.text ?? "") ? "it says it is blocked, and its report says on what" : null;
+  }
+
+  /**
+   * Has the session's work reviewed once its turn is done, and records where the review stands. Work a reviewer has
+   * passed or given up on is looked at again only after it changed. Returns what the turn goes on with when there are
+   * findings to answer. Returns null when the report can go out: the review has its outcome, or the work goes on later.
+   * Returns "unchanged" when an earlier outcome still stands, and "stopped" when the user stopped the turn. `resumed`
+   * when KerfL last stopped in the middle of the look.
+   */
+  private async reviewRound(sessionId: string, replies: string[], signal: AbortSignal, resumed: boolean): Promise<NextRound | "unchanged" | "stopped" | null> {
+    const session = this.store.requireSession(sessionId);
+    let review = session.review!;
+    if (resumed && review.state !== "reviewing") return null;
+    const folder = (await this.options.workFolder?.(session.cwd)) ?? null;
+    const edits = this.store.listToolCalls(sessionId).filter((step) => EDIT_TOOLS.has(step.name)).length;
+    const seen = `${folder?.mark ?? "no repository"}, ${edits} edits`;
+    if (!resumed) {
+      const settled = review.state === "passed" || review.state === "findings";
+      if (settled && review.seen === seen) return "unchanged";
+      if (reviewOver(review)) review = { ...review, state: "waiting", rounds: 0, findings: [], reviewerId: null, failure: null };
+      if (this.goesOnLater(sessionId)) {
+        this.setReview(sessionId, review);
+        return null;
+      }
+      this.store.openTurn(sessionId, "session", 0);
+      this.system(sessionId, `A separate reviewer is looking at this work, round ${review.rounds + 1} of ${REVIEW_ROUNDS}.`);
+    }
+    this.setReview(sessionId, { ...review, state: "reviewing", seen });
+    const looked = await this.look(session, folder, replies, signal, resumed).catch((error) => ({ failure: error instanceof Error ? error.message : String(error) }));
+    review = this.store.requireSession(sessionId).review!;
+    if (signal.aborted) {
+      this.setReview(sessionId, { ...review, state: review.rounds > 0 ? "fixing" : "waiting" });
+      this.system(sessionId, "Stopped.");
+      return "stopped";
+    }
+    if ("failure" in looked) {
+      this.settleReview(sessionId, { ...review, state: "failed", failure: looked.failure });
+      return null;
+    }
+    review = { ...review, rounds: review.rounds + 1, findings: looked.findings };
+    const mustFix = looked.findings.some(matters);
+    if (!mustFix || review.rounds >= REVIEW_ROUNDS) {
+      this.settleReview(sessionId, { ...review, state: mustFix ? "findings" : "passed" });
+      return null;
+    }
+    this.setReview(sessionId, { ...review, state: "fixing" });
+    const line = this.store.requireSession(sessionId).finishLine;
+    // What was met may not be after the fixes, so it is checked at least once more, within the rounds it has.
+    if (line) this.store.setFinishLine(sessionId, { ...line, state: "open", rounds: Math.min(line.rounds, line.maxRounds - 1), missing: "It is checked again once the review's findings are answered.", run: "none" });
+    const text = findingsText(review, line && finishLineTerms(line, session.cwd));
+    return this.carryOn(sessionId, text, `The review found something to answer, round ${review.rounds} of ${REVIEW_ROUNDS}.`);
+  }
+
+  /** Has a reviewer look at the session's work once. Returns what it found, or why there is no verdict. */
+  private async look(session: Session, folder: WorkFolder | null, replies: string[], signal: AbortSignal, resumed: boolean): Promise<{ findings: ReviewFinding[] } | { failure: string }> {
+    const review = this.store.requireSession(session.id).review!;
+    const known = review.reviewerId ? this.store.getSession(review.reviewerId) : null;
+    const kept = known && !this.isRunning(known.id) ? known : null;
+    const reviewer = kept ?? (await this.startReviewer(session));
+    // After a restart the reviewer has its request already, and may even have answered it.
+    let asked = resumed && kept ? this.store.listMessages(kept.id).findLast((message) => message.role === "note") : undefined;
+    let findings = asked ? readVerdict(this.repliesAfter(reviewer.id, asked.seq).join("\n\n")) : null;
+    if (!asked) {
+      const [brief, ...later] = this.store.listMessages(session.id).filter((message) => message.role === "user" || message.role === "note");
+      const request = reviewRequest({
+        brief: brief?.text ?? "",
+        later: later.flatMap(({ role, text }) => {
+          const from = role === "user" ? 0 : text.indexOf(FROM_PARENT);
+          return from < 0 ? [] : [text.slice(from)];
+        }),
+        report: reportBody(replies, REPORT_CHARS),
+        place: {
+          cwd: session.cwd,
+          branch: session.branch,
+          base: folder && ((session.branch ? folder.base : null) ?? review.base ?? folder.base ?? folder.head),
+          runsCommands: reviewer.access !== "read",
+          limit: duration(REVIEW_LIMIT_MS),
+        },
+        found: review.rounds > 0 ? review.findings : null,
+        knowsTask: Boolean(kept && this.store.getCursor(kept.id, kept.vendor).nativeSessionId),
+      });
+      asked = this.tellReviewer(reviewer.id, request);
+    }
+    for (let askedAgain = false; !findings && !signal.aborted; askedAgain = true) {
+      if (askedAgain) {
+        // Not while the user talks to the reviewer, which is a turn of its own.
+        if (asked.text === ASK_FOR_VERDICT || this.isRunning(reviewer.id)) return { failure: "the reviewer gave no verdict KerfL could read" };
+        asked = this.tellReviewer(reviewer.id, ASK_FOR_VERDICT);
+      }
+      const { seq, text } = asked;
+      const stop = () => this.interrupt(reviewer.id);
+      signal.addEventListener("abort", stop, { once: true });
+      const end = await this.runTurn(reviewer.id, text, seq, "session").finally(() => signal.removeEventListener("abort", stop));
+      if (end !== "ok") {
+        const why = this.store.listMessages(reviewer.id).findLast((message) => message.error && message.seq > seq);
+        return { failure: why ? truncate(why.text, REASON_CHARS) : end === "stopped" ? "the reviewer was stopped" : "the reviewer did not finish" };
+      }
+      findings = readVerdict(this.repliesAfter(reviewer.id, seq).join("\n\n"));
+    }
+    return findings ? { findings } : { failure: "it was stopped" };
+  }
+
+  /** Puts KerfL's words to a reviewer into its conversation. */
+  private tellReviewer(reviewerId: string, text: string): Message {
+    const message = this.store.appendMessage(reviewerId, { role: "note", vendor: null, accountId: null, text });
+    this.emit(reviewerId, { kind: "message", message });
+    return message;
+  }
+
+  /**
+   * Makes the session that reviews `session`'s work, on the strong model. It counts for no limit on sub-sessions, and
+   * runs commands only where the session it reviews may and its vendor's driver keeps them from changing the work.
+   */
+  private async startReviewer(session: Session): Promise<Session> {
+    const vendor = session.review?.vendor ?? session.vendor;
+    if (vendor !== session.vendor) await this.refreshIdentities(60_000);
+    const accounts = this.accounts().filter((account) => account.vendor === vendor);
+    const account = accounts.find(({ id }) => id === session.accountId) ?? accounts.find(({ availability }) => availability === "ok") ?? accounts[0];
+    if (!account) throw new Error(`there is no ${vendor} account here`);
+    const runsCommands = this.drivers[vendor]?.reviewsWithCommands && (session.access === "auto" || session.access === "full");
+    const reviewer = this.store.createSession({
+      ...{ title: truncate(`Review: ${session.title}`, 60), cwd: session.cwd, vendor, accountId: account.id },
+      ...(startingModel(vendor, true) ?? { model: null, effort: null }),
+      ...{ access: runsCommands ? "auto" : "read", parentId: session.id, reviewOf: session.id },
+    });
+    this.setReview(session.id, { ...this.store.requireSession(session.id).review!, reviewerId: reviewer.id });
+    return reviewer;
+  }
+
+  /** Saves where a review stands and shows it. */
+  private setReview(sessionId: string, review: Review): void {
+    this.store.setReview(sessionId, review);
+    this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session: this.store.requireSession(sessionId) });
+    this.changed();
+  }
+
+  /** Records a review's outcome, says it in the transcript, and takes the reviewer out of the list. */
+  private settleReview(sessionId: string, review: Review): void {
+    const { reviewerId } = review;
+    if (reviewerId && !this.isRunning(reviewerId)) this.store.setArchived([reviewerId], Date.now());
+    this.setReview(sessionId, review);
+    this.system(sessionId, reviewStatus(review));
   }
 
   /**
@@ -1956,8 +2206,13 @@ export class Engine {
     return inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside);
   }
 
-  /** `towardsFinish` when the turn worked towards a finish line, so the report says where that stands. */
-  private report(session: Session, end: AttemptEnd, replies: string[], towardsFinish: boolean): void {
+  /**
+   * `towardsFinish` when the turn worked towards a finish line, so the report says where that stands. `reviewNews` when
+   * the turn's work was or is to be reviewed, so the report leads with where that stands. What a reviewer says goes to
+   * `look` instead.
+   */
+  private report(session: Session, end: AttemptEnd, replies: string[], towardsFinish: boolean, reviewNews: boolean): void {
+    if (session.reviewOf) return;
     const outcome: Record<AttemptEnd, string> = {
       ok: "finished a turn",
       stopped: "was stopped by the user",
@@ -1966,7 +2221,12 @@ export class Engine {
     };
     const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
     const finish = towardsFinish && session.finishLine ? ` ${finishLineStatus(session.finishLine)}` : "";
-    this.deliver(session.parentId!, `[Sub-session "${session.title}" (${session.id}) ${outcome[end]}.${finish} Its report:]\n${body}`);
+    const about = `Sub-session "${session.title}" (${session.id}) ${outcome[end]}.${finish}`;
+    const { review } = session;
+    if (!review || !reviewNews) return this.deliver(session.parentId!, `[${about} Its report:]\n${body}`);
+    const pending = end === "ok" ? this.goesOnLater(session.id) : "its turn did not finish";
+    const findings = reportedFindings(review);
+    this.deliver(session.parentId!, `[${reviewStatus(review, pending)} ${about}${findings ? `]\n${findings}\n\n[` : " "}Its report:]\n${body}`);
   }
 
   /**
@@ -1991,6 +2251,7 @@ export class Engine {
     }
     const unread = cutOff?.unread ?? [];
     if (this.isUnavailable(account.id)) return { retry: { ...NOTHING_DONE, unread }, usedUp: !(await this.failOver(session, account)) };
+    const reviewed = session.reviewOf ? [session.cwd, (await this.options.workFolder?.(session.cwd))?.gitFolder].filter((path) => path !== undefined) : null;
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
@@ -2014,9 +2275,11 @@ export class Engine {
       planOnly: false,
       model: session.model,
       effort: session.effort,
-      access: session.access,
-      toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
-      guidance: sessionGuidance(session),
+      access: reviewed && !driver.reviewsWithCommands ? "read" : session.access,
+      // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
+      toolServerUrl: reviewed ? null : (this.options.toolServerUrl?.(sessionId) ?? null),
+      guidance: reviewed ? null : sessionGuidance(session),
+      ...(reviewed ? { reviewedFolders: reviewed } : {}),
       signal,
       attachments,
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
