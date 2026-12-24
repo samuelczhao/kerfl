@@ -658,6 +658,11 @@ async function news(kit: Kit): Promise<void> {
   check("the turn after it shows its end again", list.length === 1 && String(list[0]![1]).startsWith("Finished."), list);
   await clear();
 
+  await answered("short background slowly tell running");
+  list = await settled(2);
+  check("a turn that goes on after the agent's notification shows its end, in the place of that one", list.length === 2 && list[0]![1] === "Told running" && list[1]![1] === "Finished.\nTold running" && Boolean(list[0]![3]) && list[1]![3] === list[0]![3], list);
+  await clear();
+
   await open("Big");
   await say("ask me tell first");
   await has(".approval", "touch approved.txt");

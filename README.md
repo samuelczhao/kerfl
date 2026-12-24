@@ -103,8 +103,9 @@ the engine runs without the app and no page is open, it waits and shows when a w
 
 - The same message from a session shows once, until the session has not said it for 5 minutes. A session can show 5
   notifications in 5 minutes; the agent or script is told when one is left out.
-- An agent's own notification at the end of its turn takes the place of "Finished.". When KerfL has something else to say
-  within a minute of a session's own notification, such as an approval, it replaces that one and repeats its words.
+- An agent's own notification takes the place of "Finished." when it did nothing after it but finish that answer. When it
+  went on, for example because a background task ended, the end of its turn shows. What KerfL shows within a minute of a
+  session's own notification, such as an approval, replaces that one and repeats its words.
 
 ## Usage
 

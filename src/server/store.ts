@@ -568,16 +568,16 @@ export class Store {
     })();
   }
 
-  /** Whether nothing came to the session since `at` and its agent took no step but calls to KerfL's own tools. */
-  onlyAnsweredSince(sessionId: string, at: number): boolean {
+  /** Whether no message came to the session since `at` and its agent took no step but calls to `tools`. */
+  onlyAnsweredSince(sessionId: string, at: number, tools: string[]): boolean {
     const other = this.db
       .query(
         `SELECT 1 FROM messages WHERE session_id = $id AND created_at > $at AND role IN ('user', 'note')
          UNION ALL
-         SELECT 1 FROM tool_calls WHERE session_id = $id AND created_at > $at AND name NOT GLOB 'mcp__kerfl__*' AND name NOT GLOB 'kerfl.*'
+         SELECT 1 FROM tool_calls WHERE session_id = $id AND created_at > $at AND name NOT IN (SELECT value FROM json_each($tools))
          LIMIT 1`,
       )
-      .get({ $id: sessionId, $at: at });
+      .get({ $id: sessionId, $at: at, $tools: JSON.stringify(tools) });
     return other === null;
   }
 

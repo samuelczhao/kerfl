@@ -2,12 +2,13 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { appProgram, FLOOD_MS, MAX_NOTICES, Notices, postThrough, REPEAT_MS, type PostNotice } from "../src/server/notices.ts";
 import { LEAD_GUIDANCE, sessionGuidance, SUB_GUIDANCE } from "../src/server/roles.ts";
 import { Store, type Notice } from "../src/server/store.ts";
-import { besideNotice, SAME_EVENT_MS } from "../src/web/news.ts";
+import { besideNotice, LAST_WORD_MS, SAME_EVENT_MS } from "../src/web/news.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-notices-"));
 
@@ -168,13 +169,24 @@ test("the end of a turn is no second notification when the agent's own was its l
   expect(lastWord()).toBe(false);
   notices.add(id, "The teardown is done", "script", 30);
   expect(lastWord()).toBe(false);
+  for (const [index, tool] of ["mcp__kerfl__start_session", "kerfl.run_in_terminal", "mcp__kerfl__computer_click", "mcp__other__notify"].entries()) {
+    notices.add(id, `On to ${tool}`, "agent", FLOOD_MS * (index + 1));
+    expect(lastWord()).toBe(true);
+    step(tool, FLOOD_MS * (index + 1) + 1);
+    expect(lastWord()).toBe(false);
+  }
+  notices.add(id, "Handed over", "agent", FLOOD_MS * 9);
+  expect(lastWord()).toBe(true);
+  notices.moreNews(id);
+  expect(lastWord()).toBe(false);
 });
 
 test("KerfL's own news stands beside a session's notice, takes its place or is left out", () => {
   const notice = { id: 4, text: "Ready to deploy", at: 1000, lastWord: true };
   const soon = 1000 + SAME_EVENT_MS;
   expect(besideNotice("Finished.", true, null, soon)).toEqual({ body: "Finished.", replaces: null });
-  expect(besideNotice("Finished.", true, notice, soon + 1)).toBeNull();
+  expect(besideNotice("Finished.", true, notice, 1000 + LAST_WORD_MS)).toBeNull();
+  expect(besideNotice("Finished.", true, notice, 1001 + LAST_WORD_MS)).toEqual({ body: "Finished.", replaces: null });
   expect(besideNotice("Finished.", true, { ...notice, lastWord: false }, soon)).toEqual({ body: "Finished.\nReady to deploy", replaces: "4" });
   expect(besideNotice("Finished.", true, { ...notice, lastWord: false }, soon + 1)).toEqual({ body: "Finished.", replaces: null });
   expect(besideNotice("Wants to run Bash.", false, notice, soon)).toEqual({ body: "Wants to run Bash.\nReady to deploy", replaces: "4" });
@@ -188,6 +200,70 @@ test("every session is told how to notify, at the end of what all sessions share
     for (const words of ["call notify", "http://127.0.0.1:1/api/sessions/s-1/notify", "osascript", "terminal-notifier"]) expect(guidance.slice(shared.length)).toContain(words);
   }
 });
+
+/**
+ * Plays a turn as Claude Code prints it, with a background task: "again" answers, and answers once more when the task
+ * ended; "meanwhile" reads that the task ended before its first answer is over; "last" ends its turn right after its
+ * notification. Each sends the notification through KerfL's tool server.
+ */
+const DEPLOYING_CLAUDE = `#!/usr/bin/env bun
+const out = (event) => process.stdout.write(JSON.stringify({ session_id: "s", ...event }) + "\\n");
+const url = JSON.parse(process.argv[process.argv.indexOf("--mcp-config") + 1]).mcpServers.kerfl.url;
+const tasks = (...ids) => out({ type: "system", subtype: "background_tasks_changed", tasks: ids.map((task_id) => ({ task_id })) });
+const step = (id, name, input) => {
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } });
+  return () => out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+};
+const say = (text) => out({ type: "assistant", message: { content: [{ type: "text", text }] } });
+const end = (wake) => out({ type: "result", subtype: "success", result: "", ...(wake ? { origin: { kind: "task-notification" } } : {}) });
+const ended = () => { out({ type: "system", subtype: "task_notification", task_id: "d", tool_use_id: "t1", status: "completed" }); tasks(); };
+const { message } = JSON.parse((await Bun.stdin.stream().getReader().read().then(({ value }) => new TextDecoder().decode(value))).split("\\n")[0]);
+const how = ["again", "meanwhile", "last"].find((word) => JSON.stringify(message.content).includes(word));
+out({ type: "system", subtype: "init" });
+out({ type: "user", isReplay: true, message });
+const deployed = step("t1", "Bash", { command: "./deploy", run_in_background: how !== "last" });
+if (how !== "last") tasks("d");
+deployed();
+const notified = step("t2", "mcp__kerfl__notify", { message: "Deploy news" });
+await fetch(url, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "notify", arguments: { message: "Deploy news" } } }) });
+notified();
+await Bun.sleep(10);
+if (how === "again") { say("The deploy runs."); end(); await Bun.sleep(30); ended(); out({ type: "system", subtype: "init" }); }
+if (how === "meanwhile") { ended(); out({ type: "user", isReplay: true, origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>" } }); }
+say(how === "last" ? "It is deployed." : "The deploy FAILED at step 3. What should I do?");
+end(how === "again");
+await Bun.sleep(20);
+process.exit(0);
+`;
+
+test("a turn that goes on after its notification, with what a background task brought, shows its end", async () => {
+  const store = new Store(":memory:");
+  const notices = new Notices(store, null);
+  mkdirSync(join(folder, "deploying"));
+  script("deploying/claude", DEPLOYING_CLAUDE);
+  const tools = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request): Promise<Response> => Response.json(await handleMcp(engine, store, new URL(request.url).pathname.slice(1), (await request.json()) as any)),
+  });
+  const accounts = [{ id: "a", vendor: "claude" as const, env: { PATH: `${join(folder, "deploying")}:${process.env.PATH}` } }];
+  const engine: Engine = new Engine(store, { port: 0, accounts }, { claude: claudeDriver }, { notices, toolServerUrl: (id) => `http://127.0.0.1:${tools.port}/${id}` });
+  const news: Record<string, unknown> = {};
+  try {
+    await Promise.all(
+      ["again", "meanwhile", "last"].map(async (how) => {
+        const { id } = store.createSession({ title: how, cwd: folder, vendor: "claude", accountId: "a", model: null, access: "full" });
+        await engine.send(id, `deploy, ${how}`);
+        expect(engine.activity(id)).toBe("idle");
+        const notice = notices.latest(id)!;
+        news[how] = besideNotice("Finished.", true, notice, notice.at + 1000)?.body ?? null;
+      }),
+    );
+  } finally {
+    await tools.stop(true);
+  }
+  expect(news).toEqual({ again: "Finished.\nDeploy news", meanwhile: "Finished.\nDeploy news", last: null });
+}, 15_000);
 
 /* The routes, on an engine of its own with a spare port and a data folder in the temp folder. */
 

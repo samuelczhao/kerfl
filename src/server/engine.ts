@@ -2316,6 +2316,7 @@ export class Engine {
     const watch = this.watches.get(sessionId);
     if (watch) Object.assign(watch, { steps: openTools, backgroundTasks: 0 });
     this.noteActivity(sessionId);
+    this.options.notices?.moreNews(sessionId);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       ...this.turnSetup(session),
@@ -2327,6 +2328,7 @@ export class Engine {
       attachments,
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onActivity: () => this.noteActivity(sessionId),
+      onMoreNews: () => this.options.notices?.moreNews(sessionId),
       onSteerable: (send) => {
         if (!send) {
           this.steering.delete(sessionId);

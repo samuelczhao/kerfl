@@ -13,6 +13,8 @@ const NOTICE_CHARS = 300;
 /** How long an open window has to fetch a notice before it is shown without the window. */
 const WINDOW_MS = 5_000;
 const POST_TIMEOUT_MS = 10_000;
+/** KerfL's tools an agent closes a turn with, by the names Claude Code and Codex give them. The others do work. */
+const CLOSING_TOOLS = ["notify", "wrap_up", "update_todos", "mark_chapter", "send_file"].flatMap((name) => [`mcp__kerfl__${name}`, `kerfl.${name}`]);
 
 /** Shows a notice as a macOS notification without KerfL's window; resolves false when macOS did not take it. */
 export type PostNotice = (notice: Notice) => Promise<boolean>;
@@ -26,7 +28,8 @@ export class Notices {
   /** What each session said lately, and when it last said it. */
   private readonly said = new Map<string, Map<string, number>>();
   private readonly shownAt = new Map<string, number[]>();
-  private readonly newest = new Map<string, { notice: Notice; byAgent: boolean }>();
+  /** The last notice of each session, and whether its agent may have nothing to add to it: a script knows nothing of that. */
+  private readonly newest = new Map<string, { notice: Notice; mayBeLast: boolean }>();
   private readonly windows = new Set<() => void>();
   private readonly browsers = new Set<() => void>();
 
@@ -58,7 +61,7 @@ export class Notices {
     if (shownAt.length >= MAX_NOTICES) throw new Error(`Not shown: this session already showed ${MAX_NOTICES} notifications in ${FLOOD_MS / 60_000} minutes. Send fewer, for what the user has to know.`);
     this.shownAt.set(sessionId, [...shownAt, now]);
     said.set(text, now);
-    this.newest.set(sessionId, { notice: this.store.addNotice(sessionId, text, now, MAX_NOTICES), byAgent: from === "agent" });
+    this.newest.set(sessionId, { notice: this.store.addNotice(sessionId, text, now, MAX_NOTICES), mayBeLast: from === "agent" });
     return this.deliver();
   }
 
@@ -67,7 +70,13 @@ export class Notices {
     const newest = this.newest.get(sessionId);
     if (!newest) return null;
     const { id, text, at } = newest.notice;
-    return { id, text, at, lastWord: newest.byAgent && this.store.onlyAnsweredSince(sessionId, at) };
+    return { id, text, at, lastWord: newest.mayBeLast && this.store.onlyAnsweredSince(sessionId, at, CLOSING_TOOLS) };
+  }
+
+  /** Notes that the session's agent starts on something its last notice cannot have been about, such as its next turn. */
+  moreNews(sessionId: string): void {
+    const newest = this.newest.get(sessionId);
+    if (newest) newest.mayBeLast = false;
   }
 
   /** Hands over every waiting notice, oldest first, for the caller to show. */
