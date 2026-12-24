@@ -83,6 +83,29 @@ not ship a copy. Without the Claude app the page uses the system font.
 - **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
   Claude Code gives its newer models no to-do tool of their own.
 
+## Notifications
+
+KerfL shows a macOS notification, with its logo and the session's title, when a session's turn ends, needs an approval or
+an answer, or runs out of usage while KerfL is not in front. Sub-sessions report to their lead instead. A click opens the
+session.
+
+Agents send their own through KerfL too, so that you can tell which session one is about:
+
+- The `notify` tool, while the agent works.
+- One line in a script it leaves running, such as a watcher or a teardown. Each agent is given the line with its session's
+  id in it: `curl -s --retry 5 --retry-connrefused --data-raw "What happened" http://127.0.0.1:4455/api/sessions/<id>/notify`.
+  A sandbox without network, such as Codex's, stops the line but not the tool.
+
+These show with KerfL in front too. With the window closed they come from KerfL's window app, which keeps running in the
+Dock. After **Quit KerfL**, the engine shows them through the app's own program, which posts one and exits without a
+window; macOS files it under KerfL all the same, and a click starts KerfL on that session. When macOS does not take one, or
+the engine runs without the app and no page is open, it waits and shows when a window next opens.
+
+- The same message from a session shows once, until the session has not said it for 5 minutes. A session can show 5
+  notifications in 5 minutes; the agent or script is told when one is left out.
+- An agent's own notification at the end of its turn takes the place of "Finished.". When KerfL has something else to say
+  within a minute of a session's own notification, such as an approval, it replaces that one and repeats its words.
+
 ## Usage
 
 **Accounts** at the bottom of the sidebar shows one usage bar per account; click it to see every account's latest
@@ -331,9 +354,12 @@ never reaches another.
 | Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
+| Notifications from agents and scripts: limits, and who shows them | `src/server/notices.ts` |
+| Keeping one event from giving two notifications | `src/web/news.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |
 | Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
+| Posting a notification, from the window app or on its own for the engine | `mac/notice.swift` |
 
 KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
 and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.
