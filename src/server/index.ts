@@ -278,7 +278,8 @@ const server = Bun.serve({
     },
 
     "/api/usage": {
-      POST: handle(async () => {
+      POST: handle(async (request) => {
+        guardWrite(request);
         await engine.checkUsage();
         return json({ accounts: engine.accounts() });
       }),
@@ -315,7 +316,8 @@ const server = Bun.serve({
     },
 
     "/api/import/claude-app": {
-      POST: handle(async () => {
+      POST: handle(async (request) => {
+        guardWrite(request);
         const result = await importClaudeAppSessions(store, config.accounts, await listClaudeAppSessions(), (id) => engine.isRunning(id));
         engine.notifyChanged();
         return json(result);
@@ -404,6 +406,7 @@ const server = Bun.serve({
         return json({ result: engine.sendQueuedNow(request.params.id, Number(request.params.index)) });
       }),
       DELETE: handle(async (request) => {
+        guardWrite(request);
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));
         return json({ ok: true });
@@ -551,6 +554,7 @@ const server = Bun.serve({
 
     "/api/sessions/:id/retry": {
       POST: handle(async (request) => {
+        guardWrite(request);
         store.requireSession(request.params.id);
         if (engine.isRunning(request.params.id)) throw new HttpError(409, "This session is already working.");
         background(request.params.id, engine.retry(request.params.id));
