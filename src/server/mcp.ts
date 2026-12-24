@@ -149,6 +149,18 @@ const TOOLS = [
     },
   },
   {
+    name: "notify",
+    description:
+      "Show the user a macOS notification from KerfL: this session's title over your message, with KerfL's logo; a click opens this session. " +
+      "Use it when something happens that they would want to know at once and you carry on working. Not for the end of your turn, an approval or a question: KerfL notifies for those itself. " +
+      "A script that runs on after your turn sends one with the curl line in your instructions.",
+    inputSchema: {
+      type: "object",
+      properties: { message: { type: "string", description: "What happened, in a sentence, at most 300 characters. The session's title is added for you." } },
+      required: ["message"],
+    },
+  },
+  {
     name: "propose_session",
     description:
       "Propose a task the user has not asked for, such as a fix you spotted in passing or a follow-up your work turned up. " +
@@ -397,6 +409,10 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   if (name === "wake_me") {
     const wakeUp = engine.wakeMe(sessionId, Number(args.minutes), typeof args.note === "string" ? args.note : "");
     return text(`Set. Your note arrives at ${clock(wakeUp.at)}. End your turn when there is nothing else to do until then.`);
+  }
+  if (name === "notify") {
+    if (!engine.notices) throw new Error("Notifications are not available in this KerfL.");
+    return text(engine.notices.add(sessionId, typeof args.message === "string" ? args.message : "", "agent"));
   }
   if (name === "stop_session") {
     return text(engine.stopChild(sessionId, String(args.session ?? "")) ? "Stopped." : "It was not working.");

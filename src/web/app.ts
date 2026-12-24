@@ -3,8 +3,10 @@ import hljs from "highlight.js/lib/common";
 import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
+import type { Notice } from "../server/store.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
+import { besideNotice, type SentNotice } from "./news.ts";
 import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -21,6 +23,8 @@ interface SessionRow extends Session {
   usageWait: { until: number; account: string } | null;
   /** The notes the session asked to be sent later, the soonest first. */
   wakeUps: { id: number; at: number; note: string }[];
+  /** The last notification its agent or a script of its sent the user. */
+  notice: SentNotice | null;
 }
 
 interface AppState {
@@ -2693,19 +2697,43 @@ function renderQueue(): void {
   );
 }
 
+/** How a notification is shown: `key` replaces an earlier one with the same key; `always` shows it with KerfL in front too. */
+interface NotifyOptions {
+  key?: string | null;
+  always?: boolean;
+}
+
+interface KerflApp {
+  notify(title: string, body: string, session: string, key: string, always: boolean): void;
+}
+
+/** What KerfL's own window offers its page, or undefined in a browser. */
+const kerflApp = (window as { kerflApp?: KerflApp }).kerflApp;
+const canNotify = () => Boolean(kerflApp) || ("Notification" in window && Notification.permission === "granted");
+
 /** A macOS notification through the KerfL app, or the browser's when KerfL is open in a browser and in the background. */
-function notify(title: string, body: string, sessionId: string): void {
-  const kerflApp = (window as { kerflApp?: { notify(title: string, body: string, session: string): void } }).kerflApp;
+function notify(title: string, body: string, sessionId: string, { key = null, always = false }: NotifyOptions = {}): void {
   if (kerflApp) {
-    kerflApp.notify(title, body, sessionId);
+    kerflApp.notify(title, body, sessionId, key ?? "", always);
     return;
   }
-  if (!("Notification" in window) || Notification.permission !== "granted" || (!document.hidden && document.hasFocus())) return;
-  const shown = new Notification(title, { body, tag: sessionId });
+  if (!canNotify() || (!always && !document.hidden && document.hasFocus())) return;
+  // Without `renotify`, one that takes the place of another comes without a sound or a banner.
+  const shown = new Notification(title, { body, tag: key ?? sessionId, ...(key ? { renotify: true } : {}) });
   shown.onclick = () => {
     window.focus();
     void openSession(sessionId);
   };
+}
+
+/**
+ * Shows what agents and their scripts want the user to know. The engine gives each notice to one page only. It shows
+ * with KerfL in front too, because what a script reports is nowhere else to be seen.
+ */
+async function showNotices(): Promise<void> {
+  if (!canNotify()) return;
+  const { notices } = await api<{ notices: Notice[] }>("/api/notices/take", "POST");
+  for (const notice of notices) notify(notice.title, notice.text, notice.sessionId, { key: String(notice.id), always: true });
 }
 
 /** What changed in a top-level session that the user would want to hear about when KerfL is not in front. */
@@ -2728,11 +2756,17 @@ function notifyChanges(before: SessionRow[], after: SessionRow[]): void {
   for (const session of after) {
     const was = previous.get(session.id);
     const news = was ? newsFor(was, session) : null;
-    if (news) notify(session.title, news, session.id);
+    const shown = news && besideNotice(news, session.activity === "idle", session.notice, Date.now());
+    if (shown) notify(session.title, shown.body, session.id, { key: shown.replaces });
   }
 }
 
-(window as { __kerflOpenSession?: (id: string) => void }).__kerflOpenSession = (id) => void openSession(id);
+/** The session a clicked notification is about, which the page opens at its start when the click came before that. */
+let clickedSession: string | null = null;
+(window as { __kerflOpenSession?: (id: string) => void }).__kerflOpenSession = (id) => {
+  clickedSession = id;
+  void openSession(id);
+};
 
 /* Actions */
 
@@ -4091,12 +4125,13 @@ $("new-form").addEventListener("submit", async (event) => {
 });
 
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-new EventSource("/api/events").onmessage = () => {
+new EventSource(`/api/events${kerflApp ? "?app=1" : ""}`).onmessage = (message) => {
+  if (message.data === "notices") return void showNotices().catch(() => {});
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => void refresh(), 150);
 };
 
 void refresh().then(() => {
-  const first = app.sessions[0];
+  const first = app.sessions.find((session) => session.id === clickedSession) ?? app.sessions[0];
   if (first) void openSession(first.id);
 });

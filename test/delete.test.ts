@@ -90,6 +90,7 @@ function fill(store: Store, id: string): void {
   store.openTurn(id, "session", 0);
   store.markTurnInterrupted(id, 1);
   store.addWakeUp(id, Date.now() + 60_000, "check");
+  store.addNotice(id, "Done", 1, 5);
   for (const kind of ["inbox", "queued", "queued_files"] as const) store.waitingLists<string>(kind).set(id, ["waiting"]);
 }
 
@@ -101,7 +102,7 @@ test("deleting a session removes it and all its sub-sessions from every table, a
   const family = [ctx.lead.id, child.id, grandchild.id];
   for (const id of [...family, other.id]) fill(ctx.store, id);
   const before = rowsFor(ctx.path, family);
-  expect(Object.keys(before).sort()).toEqual(["cursors", "messages", "open_turns", "session_items", "sessions", "tool_calls", "waiting", "wake_ups"]);
+  expect(Object.keys(before).sort()).toEqual(["cursors", "messages", "notices", "open_turns", "session_items", "sessions", "tool_calls", "waiting", "wake_ups"]);
   for (const count of Object.values(before)) expect(count).toBeGreaterThanOrEqual(3);
   const others = rowsFor(ctx.path, [other.id]);
 
