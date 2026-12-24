@@ -9,6 +9,7 @@ import type { WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
+import type { Notices } from "./notices.ts";
 import { realPath } from "./real-paths.ts";
 import { keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
@@ -323,6 +324,10 @@ export interface EngineOptions {
   checkpoint?: (cwd: string, name: string) => Promise<string | null>;
   /** The tool server a session's agent is offered, which is how it starts and talks to sub-sessions. */
   toolServerUrl?: (sessionId: string, options?: { refuseCalls: boolean }) => string | null;
+  /** Where a session's scripts send notifications for the user. */
+  notifyUrl?: (sessionId: string) => string;
+  /** The notifications agents and their scripts send the user. */
+  notices?: Notices;
   createWorktree?: (cwd: string, path: string, branch: string) => Promise<void>;
   /** Removes a worktree and its branch unless that would lose work; returns why it was kept, or null when it is gone. */
   removeWorktree?: (path: string, branch: string) => Promise<string | null>;
@@ -533,6 +538,10 @@ export class Engine {
 
   get computer(): Computer | null {
     return this.options.computer ?? null;
+  }
+
+  get notices(): Notices | null {
+    return this.options.notices ?? null;
   }
 
   get shell(): ShellPort | null {
@@ -1149,7 +1158,7 @@ export class Engine {
       access: session.access,
       catchUp,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
-      guidance: sessionGuidance(session),
+      guidance: sessionGuidance(session, this.options.notifyUrl?.(session.id)),
     });
     this.terminals.set(sessionId, {
       vendor: session.vendor,
@@ -2255,7 +2264,7 @@ export class Engine {
       effort: session.effort,
       access: session.access,
       toolServerUrl: this.options.toolServerUrl?.(session.id) ?? null,
-      guidance: sessionGuidance(session),
+      guidance: sessionGuidance(session, this.options.notifyUrl?.(session.id)),
     };
   }
 
@@ -2307,6 +2316,7 @@ export class Engine {
     const watch = this.watches.get(sessionId);
     if (watch) Object.assign(watch, { steps: openTools, backgroundTasks: 0 });
     this.noteActivity(sessionId);
+    this.options.notices?.moreNews(sessionId);
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       ...this.turnSetup(session),
@@ -2318,6 +2328,7 @@ export class Engine {
       attachments,
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onActivity: () => this.noteActivity(sessionId),
+      onMoreNews: () => this.options.notices?.moreNews(sessionId),
       onSteerable: (send) => {
         if (!send) {
           this.steering.delete(sessionId);

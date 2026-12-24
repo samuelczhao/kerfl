@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -580,7 +580,114 @@ async function ahead(kit: Kit): Promise<void> {
   check("once for each turn", claudes(from).length === 0, claudes(from));
 }
 
-const PARTS = { talk, look, manage, early, ahead };
+/** Notifications from an agent and from a script, in a browser and in KerfL's window, and beside KerfL's own. */
+async function news(kit: Kit): Promise<void> {
+  const { page, base, check, has, gone, run, open, say, idOf, reload } = kit;
+  /** What the page showed: title, text and, in KerfL's window, the session, the key and whether it shows with KerfL in front. */
+  const shown = () => run(() => (window as unknown as { shown: unknown[][] }).shown);
+  const clear = () => run(() => void (window as unknown as { shown: unknown[][] }).shown.splice(0));
+  /** Waits until `count` notifications were shown, and then for one too many. */
+  const settled = async (count: number) => {
+    await page.waitForFunction((count: number) => (window as unknown as { shown: unknown[] }).shown.length >= count, count).catch(() => {});
+    await page.waitForTimeout(700);
+    return shown();
+  };
+  const send = (title: string, text: string) => fetch(`${base}/api/sessions/${idOf(title)}/notify`, { method: "POST", body: text });
+  const answered = async (text: string) => {
+    await say(text);
+    await has(".working");
+    await gone(".working");
+  };
+  const inFront = (front: boolean) => run((front: boolean) => void (document.hasFocus = () => front), front);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+  await page.addInitScript(() => {
+    if (location.protocol === "about:") return;
+    const shown: unknown[][] = [];
+    Object.assign(window, { shown });
+    if (localStorage.getItem("test.app")) Object.assign(window, { kerflApp: { notify: (...said: unknown[]) => shown.push(said) } });
+    class Shown {
+      static permission = "granted";
+      static requestPermission = async () => "granted";
+      constructor(title: string, { body, tag }: { body: string; tag: string }) {
+        shown.push([title, body, tag]);
+      }
+    }
+    Object.assign(window, { Notification: Shown });
+    const clicked = localStorage.getItem("test.click");
+    localStorage.removeItem("test.click");
+    if (clicked) addEventListener("load", () => (window as unknown as { __kerflOpenSession(id: string): void }).__kerflOpenSession(clicked));
+  });
+  await has("#transcript", "end-of-Medium");
+  await reload();
+  await has("#transcript", "end-of-Medium");
+  await inFront(true);
+  await send("Small", "in the browser");
+  let list = await settled(1);
+  check("a browser shows a script's notification, in front too", list.length === 1 && same(list[0]!.slice(0, 2), ["Small", "in the browser"]), list);
+  await clear();
+  await answered("short slowly");
+  check("in front it says nothing at the end of a turn", (await settled(0)).length === 0, await shown());
+  await inFront(false);
+  await answered("short slowly");
+  list = await settled(1);
+  check("in the background it says that a turn finished", same(list, [["Medium", "Finished.", idOf("Medium")]]), list);
+
+  await run(() => localStorage.setItem("test.app", "1"));
+  await reload();
+  await has("#transcript", "end-of-Medium");
+  await send("Small", "the stack is gone");
+  await send("Small", "the stack is gone");
+  list = await settled(1);
+  const key = list[0]?.[3];
+  check("KerfL's window shows a script's notification once, under the session's title", Boolean(key) && same(list, [["Small", "the stack is gone", idOf("Small"), key, true]]), list);
+  await clear();
+  await answered("short slowly");
+  list = await settled(1);
+  check("the end of a turn shows as before", same(list, [["Medium", "Finished.", idOf("Medium"), "", false]]), list);
+  await clear();
+
+  await answered("short slowly tell done");
+  list = await settled(1);
+  check("an agent's own notification at the end of its turn is the only one", list.length === 1 && same(list[0]!.slice(0, 3), ["Medium", "Told done", idOf("Medium")]), list);
+  await clear();
+  await say("short slowly after that");
+  await has(".working");
+  await gone(".working");
+  list = await settled(1);
+  check("the turn after it shows its end again", list.length === 1 && String(list[0]![1]).startsWith("Finished."), list);
+  await clear();
+
+  await answered("short background slowly tell running");
+  list = await settled(2);
+  check("a turn that goes on after the agent's notification shows its end, in the place of that one", list.length === 2 && list[0]![1] === "Told running" && list[1]![1] === "Finished.\nTold running" && Boolean(list[0]![3]) && list[1]![3] === list[0]![3], list);
+  await clear();
+
+  await open("Big");
+  await say("ask me tell first");
+  await has(".approval", "touch approved.txt");
+  list = await settled(2);
+  check("an approval right after a notification takes its place, with the words of both", list.length === 2 && list[0]![1] === "Told first" && list[1]![1] === "Wants to run Bash: touch approved.txt.\nTold first" && Boolean(list[0]![3]) && list[1]![3] === list[0]![3], list);
+  await page.locator(".approval button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
+
+  await page.goto("about:blank");
+  await page.waitForTimeout(300);
+  await send("Small", "while it was closed");
+  await page.goto(base);
+  list = await settled(1);
+  check("what came while no page was open shows when one opens", list.length === 1 && same(list[0]!.slice(0, 3), ["Small", "while it was closed", idOf("Small")]), list);
+  await reload();
+  check("and only once", (await settled(0)).length === 0, await shown());
+
+  await run((id: string) => localStorage.setItem("test.click", id), idOf("Small"));
+  await reload();
+  const opened = await has("#transcript", "end-of-Small");
+  await page.waitForTimeout(700);
+  check("a click on a notification that starts KerfL opens the session", opened && (await run(() => document.querySelector("#session-title")!.textContent)) === "Small");
+}
+
+const PARTS = { talk, look, manage, early, ahead, news };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

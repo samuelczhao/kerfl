@@ -15,6 +15,7 @@ import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, ment
 import { readIdentity } from "./identity.ts";
 import { isMacBusy } from "./mac-load.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
+import { appProgram, Notices, postThrough } from "./notices.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { Store } from "./store.ts";
@@ -48,9 +49,13 @@ function openShell(sessionId: string, size: TerminalSize): void {
   shells.open(sessionId, { cmd: [shell, "-l"], cwd, env }, size, () => {});
 }
 
+const program = appProgram();
+const notices = new Notices(store, program ? postThrough(program) : null);
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
+  notices,
+  notifyUrl: (sessionId) => `http://127.0.0.1:${port}/api/sessions/${sessionId}/notify`,
   shell: {
     read: (sessionId, lines) => {
       const output = shells.output(sessionId);
@@ -300,6 +305,7 @@ const server = Bun.serve({
               failedAt: engine.failedAt(session.id),
               usageWait: engine.usageWait(session.id),
               wakeUps: wakeUps.filter((wakeUp) => wakeUp.sessionId === session.id),
+              notice: notices.latest(session.id),
             };
           }),
           home: homedir(),
@@ -409,6 +415,24 @@ const server = Bun.serve({
         guardWrite(request);
         engine.cancelWakeUp(request.params.id, Number(request.params.wakeUp));
         return json({ ok: true });
+      }),
+    },
+
+    /** For the scripts an agent leaves running: the request's body is the message, as it is, so a shell needs no quoting. */
+    "/api/sessions/:id/notify": {
+      POST: handle(async (request) => {
+        // Plain text is a request another site's page could send unasked, but a browser always says where it is from.
+        if (request.headers.has("origin")) throw new HttpError(403, "Only scripts on this Mac send notifications here.");
+        if (!store.getSession(request.params.id)) throw new HttpError(404, "No such session.");
+        return json({ result: notices.add(request.params.id, await request.text(), "script") });
+      }),
+    },
+
+    /** Hands the waiting notifications to the page that asks, which shows them. */
+    "/api/notices/take": {
+      POST: handle((request) => {
+        guardWrite(request);
+        return json({ notices: notices.take() });
       }),
     },
 
@@ -625,7 +649,8 @@ const server = Bun.serve({
     },
 
     "/api/events": {
-      GET: handle(() => {
+      GET: handle((request) => {
+        const inApp = new URL(request.url).searchParams.has("app");
         let unsubscribe = () => {};
         let heartbeat: ReturnType<typeof setInterval> | undefined;
         const encoder = new TextEncoder();
@@ -638,9 +663,15 @@ const server = Bun.serve({
                 unsubscribe();
               }
             };
-            unsubscribe = engine.onChange(() => write("data: changed\n\n"));
+            const offChange = engine.onChange(() => write("data: changed\n\n"));
+            let offNotices = () => {};
+            unsubscribe = () => {
+              offChange();
+              offNotices();
+            };
             heartbeat = setInterval(() => write(": keep-alive\n\n"), 20_000);
             write(": connected\n\n");
+            offNotices = notices.listen(inApp, () => write("data: notices\n\n"));
           },
           cancel() {
             unsubscribe();

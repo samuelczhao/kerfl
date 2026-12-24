@@ -287,6 +287,7 @@ export class ClaudeStream {
     private readonly onReply: ((text: string) => void) | null = null,
     private readonly wakeGraceMs = WAKE_GRACE_MS,
     private readonly onCommand: (run: CommandRun) => void = () => {},
+    private readonly onMoreNews: () => void = () => {},
   ) {}
 
   /** Hands the reply written so far to `onReply`, when there is one, so it is saved before whatever comes next. */
@@ -378,8 +379,10 @@ export class ClaudeStream {
       }
     } else if (event.type === "user" && event.isReplay === true) {
       if (!parent.parent) {
-        if (event.origin?.kind === "task-notification") this.finishedMidAnswer = false;
-        else this.taken++;
+        if (event.origin?.kind === "task-notification") {
+          this.finishedMidAnswer = false;
+          this.onMoreNews();
+        } else this.taken++;
         this.backToWork();
       }
     } else if (event.type === "user") {
@@ -477,6 +480,7 @@ export class ClaudeStream {
     this.clearWakeTimer();
     if (!this.idle) return;
     this.idle = false;
+    this.onMoreNews();
     if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: false });
   }
 
@@ -935,7 +939,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       request.onSteerable?.(null);
       request.onAccessSetter?.(null);
     };
-    const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand);
+    const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand, request.onMoreNews);
     const exit = await runLines({
       ...turnCommand(request),
       stdin: userLine(request.prompt, request.attachments),

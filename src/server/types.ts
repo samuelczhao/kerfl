@@ -99,6 +99,11 @@ export interface TurnRequest extends TurnSetup {
    * longer be changed. The setter returns false for a mode it cannot switch to mid-turn.
    */
   onAccessSetter?(set: ((access: Access) => boolean) | null): void;
+  /**
+   * Called when the agent goes on by itself after it had answered everything, and when it takes in, in the middle of an
+   * answer, that a background task ended: what it says from there on is about something new.
+   */
+  onMoreNews?(): void;
   /** Called for each shell command the agent runs itself, those of its subagents left out. */
   onCommand?(run: CommandRun): void;
   /**

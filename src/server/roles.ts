@@ -79,9 +79,24 @@ export const ASK_FIRST = [
   "Anything that spends real money: purchases, payments, subscriptions, creating or scaling paid cloud resources, or running paid jobs. Stop and ask the user first.",
 ];
 
-/** The standing guidance for a session's agent, by whether it leads or was started by another session. */
-export function sessionGuidance(session: Pick<Session, "parentId">): string {
-  return session.parentId ? SUB_GUIDANCE : LEAD_GUIDANCE;
+/** How an agent, or a script it leaves running, notifies the user so that they can tell which session it is about. */
+function notifyGuidance(notifyUrl: string): string {
+  return (
+    "To show the user a notification on their Mac, call notify (kerfl server). In a script that runs on after your turn, such as a watcher, a deploy or a teardown, use this line, which is for this session: " +
+    `\`curl -s --retry 5 --retry-connrefused --data-raw "What happened" ${notifyUrl}\`. ` +
+    "Both show KerfL's logo over this session's title, and a click opens this session. " +
+    "Never use osascript's display notification, terminal-notifier or anything like them: those show neither the logo nor the session, so the user cannot tell what they are about. " +
+    "Do not notify for the end of your turn, or for an approval or answer you wait for: KerfL takes care of those."
+  );
+}
+
+/**
+ * The standing guidance for a session's agent, by whether it leads or was started by another session. `notifyUrl` is
+ * where its scripts send notifications; what names it comes last, so that all before it is the same for every session.
+ */
+export function sessionGuidance(session: Pick<Session, "parentId">, notifyUrl: string | null = null): string {
+  const guidance = session.parentId ? SUB_GUIDANCE : LEAD_GUIDANCE;
+  return notifyUrl ? `${guidance}\n\n${notifyGuidance(notifyUrl)}` : guidance;
 }
 
 /**
@@ -89,4 +104,4 @@ export function sessionGuidance(session: Pick<Session, "parentId">): string {
  * full and once: Claude Code cuts a server's instructions at 4,096 characters, and Codex repeats them before each tool.
  */
 export const TOOL_SERVER_INSTRUCTIONS =
-  "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, showing the user files, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";
+  "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, notifications, showing the user files, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";

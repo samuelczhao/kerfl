@@ -141,7 +141,10 @@ let bridgeScript = """
     if (update.error) recognition.onerror?.({ error: update.error, message: update.message });
     if (update.end) { active = null; recognition.onend?.(); }
   };
-  window.kerflApp = { notify: (title, body, session) => post({ type: "notify", title: String(title), body: String(body), session: session ? String(session) : "" }) };
+  window.kerflApp = {
+    notify: (title, body, session, key, always) =>
+      post({ type: "notify", title: String(title), body: String(body), session: session ? String(session) : "", id: key ? String(key) : "", always: Boolean(always) }),
+  };
   const writeText = (text) => { post({ type: "copy", text: String(text) }); return Promise.resolve(); };
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = writeText;
@@ -296,6 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var webView: WKWebView!
     let base = URL(string: "http://127.0.0.1:\(enginePort())/")!
     var waiting = false
+    /// The session a clicked notification is about, until the page is there to open it.
+    var clickedSession: String?
+    var pageIsThere = false
     lazy var dictation = Dictation { [weak self] update in self?.sendSpeech(update) }
 
     func sendSpeech(_ update: Dictation.Update) {
@@ -522,7 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case "speech-stop":
             dictation.stop()
         case "notify":
-            notify(title: body["title"] as? String ?? "KerfL", text: body["body"] as? String ?? "", session: body["session"] as? String ?? "")
+            notify(Notice(body), always: body["always"] as? Bool ?? false)
         default:
             break
         }
@@ -530,36 +536,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // MARK: Notifications
 
-    /// Shows a macOS notification unless KerfL is in front, asking for permission the first time.
-    func notify(title: String, text: String, session: String) {
-        if NSApp.isActive && window.isVisible { return }
+    /// Shows a macOS notification, asking for permission the first time. With KerfL in front it is left out, unless
+    /// `always` says that the page does not show what it is about.
+    func notify(_ notice: Notice, always: Bool) {
+        if !always && NSApp.isActive && window.isVisible { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = title
-            content.body = text
-            content.sound = .default
-            if !session.isEmpty {
-                content.userInfo = ["session": session]
-                content.threadIdentifier = session
-            }
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+            if granted { UNUserNotificationCenter.current().add(notice.request) }
         }
     }
 
-    /// Clicking a notification brings KerfL forward on the session it was about.
+    /// Clicking a notification brings KerfL forward on the session it was about. macOS starts KerfL for it when needed.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let session = response.notification.request.content.userInfo["session"] as? String ?? ""
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 NSApp.activate(ignoringOtherApps: true)
                 self.window.makeKeyAndOrderFront(nil)
-                if !session.isEmpty, let data = try? JSONEncoder().encode(session), let json = String(data: data, encoding: .utf8) {
-                    self.webView.evaluateJavaScript("window.__kerflOpenSession?.(\(json))")
-                }
+                if !session.isEmpty { self.clickedSession = session }
+                self.openClickedSession()
             }
         }
         completionHandler()
+    }
+
+    func openClickedSession() {
+        guard pageIsThere, let session = clickedSession, let data = try? JSONEncoder().encode(session), let json = String(data: data, encoding: .utf8) else { return }
+        clickedSession = nil
+        webView.evaluateJavaScript("window.__kerflOpenSession?.(\(json))")
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -577,8 +580,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        pageIsThere = false
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard debug, webView.url?.scheme == "http" else { return }
+        guard webView.url?.scheme == "http" else { return }
+        pageIsThere = true
+        openClickedSession()
+        guard debug else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.debugProbe() }
     }
 
@@ -643,6 +653,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         decisionHandler(origin.host == "127.0.0.1" ? .grant : .deny)
     }
 }
+
+// The engine shows a notification this way while the window app is not running.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--notify" { showNoticeAndExit(CommandLine.arguments[2]) }
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

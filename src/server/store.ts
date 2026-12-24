@@ -68,6 +68,9 @@ export class Store {
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at INTEGER NOT NULL,
         note TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS notices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
+      );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -536,6 +539,48 @@ export class Store {
     this.db.query("DELETE FROM wake_ups WHERE id = ?").run(id);
   }
 
+  /** Adds a notice for the user, and drops the session's oldest ones waiting beyond `most`. */
+  addNotice(sessionId: string, text: string, at: number, most: number): Notice {
+    const { title } = this.requireSession(sessionId);
+    const result = this.db.query("INSERT INTO notices (session_id, text, at) VALUES (?, ?, ?)").run(sessionId, text, at);
+    this.db
+      .query("DELETE FROM notices WHERE session_id = $session AND id NOT IN (SELECT id FROM notices WHERE session_id = $session ORDER BY id DESC LIMIT $most)")
+      .run({ $session: sessionId, $most: most });
+    return { id: Number(result.lastInsertRowid), sessionId, title, text, at };
+  }
+
+  /** Puts back a notice that was taken and could not be shown, unless its session is gone by now. */
+  keepNotice(notice: Notice): void {
+    if (!this.getSession(notice.sessionId)) return;
+    this.db.query("INSERT INTO notices (id, session_id, text, at) VALUES (?, ?, ?, ?)").run(notice.id, notice.sessionId, notice.text, notice.at);
+  }
+
+  hasNotices(): boolean {
+    return this.db.query("SELECT 1 FROM notices LIMIT 1").get() !== null;
+  }
+
+  /** Takes every waiting notice out, oldest first, each with its session's title as it is now. */
+  takeNotices(): Notice[] {
+    return this.db.transaction(() => {
+      const rows = this.db.query("SELECT n.*, s.title FROM notices AS n JOIN sessions AS s ON s.id = n.session_id ORDER BY n.id").all() as Record<string, any>[];
+      this.db.exec("DELETE FROM notices");
+      return rows.map((row) => ({ id: row.id, sessionId: row.session_id, title: row.title, text: row.text, at: row.at }));
+    })();
+  }
+
+  /** Whether no message came to the session since `at` and its agent took no step but calls to `tools`. */
+  onlyAnsweredSince(sessionId: string, at: number, tools: string[]): boolean {
+    const other = this.db
+      .query(
+        `SELECT 1 FROM messages WHERE session_id = $id AND created_at > $at AND role IN ('user', 'note')
+         UNION ALL
+         SELECT 1 FROM tool_calls WHERE session_id = $id AND created_at > $at AND name NOT IN (SELECT value FROM json_each($tools))
+         LIMIT 1`,
+      )
+      .get({ $id: sessionId, $at: at, $tools: JSON.stringify(tools) });
+    return other === null;
+  }
+
   /** When the session's conversation last grew by a message or a finished step, in ms; its creation when it never did. */
   lastActivityAt(sessionId: string): number {
     const row = this.db
@@ -615,6 +660,15 @@ export interface WakeUp {
   at: number;
   note: string;
   createdAt: number;
+}
+
+/** Something a session has for the user to see as a notification, under the session's title. */
+export interface Notice {
+  id: number;
+  sessionId: string;
+  title: string;
+  text: string;
+  at: number;
 }
 
 /** A list per session that saves each change as it is made, so what it holds is back after a restart. */
