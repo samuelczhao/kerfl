@@ -5,6 +5,106 @@
 A personal coding harness: one local web app in front of several coding agents, each running in its own
 vendor's CLI. One conversation can move between accounts and between vendors without copying anything by hand.
 
+![KerfL with a list of sessions on the left, a conversation about sorting recipes in the middle, and the session's folder, branch and sub-sessions on the right](assets/screenshot.png)
+
+**This is a personal project, shared as it is, with no support and no promise that it stays stable.** It runs on macOS
+and is under the [MIT licence](LICENSE); [NOTICE](NOTICE) covers what comes from others. It is not made or endorsed by
+Anthropic or OpenAI.
+
+New here? Read [What you need](#what-you-need), [Install](#install), [Your first session](#your-first-session) and
+[Security](#security). To change something, start at [Working on KerfL](#working-on-kerfl). The rest is reference.
+
+## What you need
+
+- **A Mac with macOS 13 or later.** Letting agents use desktop apps needs macOS 14.
+- **[Bun](https://bun.sh).** KerfL is developed with 1.4.
+- **At least one agent, installed and signed in:** [Claude Code](https://code.claude.com/docs) 2.1.341 or later (run
+  `claude`, then `/login`), [Codex](https://github.com/openai/codex) (run `codex login`), or both. KerfL starts these
+  programs and uses their logins, plans and limits; it has none of its own. Titles, suggested
+  messages and finish lines come from a small Claude model, so those need a Claude login.
+- **Apple's Command Line Tools**, for git, and for the Swift compiler that builds the window app: `xcode-select --install`.
+  You do not need Xcode.
+
+KerfL was last used with Claude Code 2.1.355 and Codex 0.164.0. It depends on their options and output, so an update of
+either can break it.
+
+## Install
+
+```bash
+git clone https://github.com/samuelczhao/kerfl.git
+cd kerfl
+bun install
+bun start
+```
+
+Open http://127.0.0.1:4455. This runs KerfL from the folder until you press Ctrl-C, which is a good way to look around.
+`No accounts in …/config.json` means that KerfL found neither `~/.claude` nor `~/.codex`: sign in to an agent, delete that
+file and start again.
+
+To keep it, stop that one and build the Mac app:
+
+```bash
+bun run app
+```
+
+It installs `KerfL.app` in `~/Applications`. Opening it also sets up the engine, a background service that starts when you
+log in and keeps running after you quit the window. See [Mac app](#mac-app).
+
+- **Update:** `git pull && bun install && bun run app`, then **Restart Engine** in the KerfL menu while no session is working.
+- **Remove:** choose **Quit KerfL and Stop Engine** (⌥⌘Q), then run the lines below. Your sessions are in `~/.kerfl`; delete
+  that folder too if you do not want them.
+
+  ```bash
+  launchctl bootout gui/$(id -u)/app.kerfl.engine
+  rm ~/Library/LaunchAgents/app.kerfl.engine.plist
+  rm -r ~/Applications/KerfL.app
+  ```
+
+## Your first session
+
+1. Shift-click **New** (in the app also ⌘ ⇧ N) and pick a project folder. A plain click starts in your home folder instead.
+2. Look at the menus under the message box before you send anything. They set the account, model, effort and what the agent
+   may do without asking. A new Claude session starts on the strongest model at extra high effort, which uses up a plan
+   quickly, and in **Auto**, which asks little. **Opus**, **High** and **Ask first** are a calmer start.
+3. Write what you want and press Enter. You can keep typing while it works: Claude gets the message at once, Codex when
+   its turn ends. Esc stops the turn.
+4. When the agent needs a yes, a card with **Allow** and **Deny** shows above the message box.
+5. Read what it changed in the **Changes** tab of the side panel (⌘ \).
+
+⌘ / lists the keyboard shortcuts, and `/` in the message box lists the commands.
+
+## Security
+
+**KerfL's server has no login. Never expose its port:** no tunnel, no port forwarding, no reverse proxy.
+
+- It listens only on 127.0.0.1, so other machines cannot reach it. Any program on your Mac can, while the engine runs, and
+  through it can read your sessions, start agents and open a shell as you.
+- It refuses requests that change something when they come from another website, and any request under another host name.
+  That protects you from web pages, not from programs.
+- `~/.kerfl` holds every conversation as plain text, and any API key you put in `config.json`.
+- KerfL has no server elsewhere. The agents send your conversations to their vendors, as they always do. With a Claude
+  login, a small Claude model also reads messages of Codex sessions, to write their titles, suggest your next message and
+  judge finish lines. The only request KerfL makes by itself is an empty one to the vendor's API, to see whether the
+  network is back.
+
+### Choices the author made, and how to be stricter
+
+KerfL was written for one person's Mac, and it is looser there than you may want. These are that person's choices, not
+advice:
+
+| What KerfL does | How to be stricter |
+|---|---|
+| **New sessions start in the home folder, in Auto.** The agent may read, write, install and run things anywhere on the Mac. A model, not you, judges each step, and stops it before production changes and spending. | Shift-click **New** to pick a project folder, and choose **Ask first** under the message box; ⇧ Tab switches too. To make that the default, change `"auto"` to `"ask"` under `"/api/sessions"` in `src/server/index.ts`. The rules for Auto are `AUTO_MODE` in `src/server/drivers/claude.ts`. |
+| **Approving a plan moves the session to Auto.** | Change `AFTER_PLAN_ACCESS` in `src/server/engine.ts` to `"ask"`. |
+| **Full access is on the menu.** It turns off every question, and Codex's sandbox too. | Do not pick it. Sub-sessions get their parent's level, so it spreads to them. |
+| **Sessions move between your accounts by themselves**, and Claude Code's question about which account a conversation belongs to is turned off. | Keep one account per vendor in `~/.kerfl/config.json`; there is then nothing to move to. Read your vendors' terms before you list more than one: some forbid getting around usage limits. |
+| **In Auto, `sed` and `cp` that only read are given real paths**, so that Claude Code does not ask about them (see [Approvals](#approvals)). | It does nothing unless your account folders are linked to each other. To take it out, remove `hooks` from `turnSettings` in `src/server/drivers/claude.ts`. |
+| **Claude may use your Chrome**, if you installed the Claude in Chrome extension. | Remove `"--chrome"` in `src/server/drivers/claude.ts`. |
+
+KerfL runs Claude Code with your own Claude settings, so your `permissions.deny` rules hold for Claude sessions here too.
+
+## Moving a conversation
+
 - **Same vendor, another account** (one Claude login → the next): automatic when an account runs out of usage or is
   logged out. The same native conversation is resumed under the next account. Background tasks the agent had
   running stop with the old account; the agent is told, and gets the messages and reports that were waiting for it.
@@ -236,6 +336,7 @@ Each session has an access level, set from the menu under the message box:
 | Level | What the agent may do |
 |---|---|
 | Read only | Anything that would need a yes is refused. |
+| Plan first | Writes a plan and changes nothing. Once you approve the plan, the session goes on in Auto. |
 | Ask first | Asks before each edit and command. |
 | Auto | Reads, writes, runs commands and uses computer use anywhere on the Mac without asking, but stops before anything that touches production or spends money. The default. |
 | Edit freely | Edits files without asking; asks before commands. |
@@ -364,6 +465,49 @@ never reaches another.
 
 KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
 and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.
+
+## Working on KerfL
+
+Changes are welcome. The table above says where things are; `src/server/engine.ts` is the heart of the server and
+`src/web/app.ts` is the whole page, without a framework.
+
+**Run your copy** beside the KerfL you use, with a port and data of its own. It reloads when you save:
+
+```bash
+PORT=4466 KERFL_HOME=/tmp/kerfl-dev bun dev
+```
+
+It finds your real agent logins, so turns there use your real plan.
+
+**Check it.** None of these needs an account or uses a plan:
+
+| Command | What it does |
+|---|---|
+| `bun test` | The unit tests, in about half a minute. |
+| `bun run flows` | Uses the page as a person would, in WebKit and Chromium. The first run downloads both browsers. |
+| `bun scripts/perf.ts` | Measures how quick the page and the engine are. |
+| `bun scripts/screenshot.ts` | Draws the picture at the top of this page again. |
+
+On a laptop, run them as `caffeinate -s -i bun test`: a Mac that falls asleep halfway makes tests fail.
+
+**Send it.**
+
+1. For anything larger than a fix, open an issue first, so that you do not build something that will not be merged.
+2. Fork the repository and work on a branch. Keep to one change per pull request.
+3. Add a test for what you changed. Use made-up data only: no real conversations, names or paths, in screenshots either.
+4. Run `bun test` and `bun run flows`; both have to pass. No server checks this for you.
+5. Open the pull request against `main` and say what was wrong or missing and how it works now. Commit subjects start with
+   `feat:`, `fix:`, `docs:` or `test:`.
+
+What you send is published under the MIT licence. This is one person's spare-time project, so an answer can take a while.
+
+**Rough edges** to know about:
+
+- Only macOS is tried. `bun start` may work on Linux, but nobody has checked.
+- There is no type check: the type packages are not installed, so `tsc` reports errors that are not real.
+- Each build is signed afresh on your Mac, so macOS may ask for the microphone and speech recognition again.
+- KerfL finds account folders named `~/.claude-b`, `-c` and `-d` by itself; add others to `config.json` by hand.
+- Nothing updates KerfL, and nothing tells you that there is a new version.
 
 ## Not built yet
 
