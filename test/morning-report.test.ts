@@ -148,6 +148,30 @@ test("what a session said after its recap shows beside the recap", () => {
   expect(report().entries[0]!.lead).toMatchObject({ recap: "Three of four parts are in.", lastWords: "First thoughts.\n\nPart four is in too." });
 });
 
+test("a second reply after a recap shows beside it, also when no message came before that reply", () => {
+  const { session, say, add, report } = night();
+  const id = session("Lead");
+  say(id, "user", "Do it.", LEFT - MINUTE);
+  add(id, wrapUp("The build is running."), LEFT + HOUR);
+  say(id, "assistant", "I started the build.", LEFT + HOUR);
+  expect(report().entries[0]!.lead).toMatchObject({ recap: "The build is running.", lastWords: null });
+  // As when a background task ends, which the agent hears of without a message.
+  say(id, "assistant", "The build failed.", LEFT + 2 * HOUR);
+  expect(report().entries[0]!.lead).toMatchObject({ recap: "The build is running.", lastWords: "The build failed." });
+});
+
+test("a recap without a question does not hide the question its turn ended on", () => {
+  const { session, say, add, report } = night();
+  const id = session("Lead");
+  say(id, "user", "Do it.", LEFT - MINUTE);
+  add(id, wrapUp("The fix is in; tests pass."), LEFT + HOUR);
+  say(id, "assistant", "Shall I merge it into main?", LEFT + HOUR);
+  expect(report().entries[0]).toMatchObject({
+    group: "needs_you",
+    lead: { state: "Its last reply ends with a question.", ask: { text: null, actions: [] }, recap: "The fix is in; tests pass.", lastWords: "Shall I merge it into main?" },
+  });
+});
+
 test("without a recap the end of the last reply stands in, cut at a paragraph", () => {
   const { answered, report } = night();
   answered("Long", `${"Detail. ".repeat(100)}\n\nIt works now.\n\nThe docs are not done.`);

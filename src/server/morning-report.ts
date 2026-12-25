@@ -36,7 +36,7 @@ export interface ReportSession {
   at: number;
   /** What its agent said is now true and what is not done or checked, when it last wrapped up. */
   recap: string | null;
-  /** The end of its last reply, when it has said something since that recap or never gave one. */
+  /** The end of its last reply, when the recap does not cover it: it came later, asks something, or there is no recap. */
   lastWords: string | null;
   /** What waits on the user and can be answered from the report. */
   approvals: ApprovalRequest[];
@@ -178,13 +178,15 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
 
   // A box from before the user's last message is answered, as under the conversation itself.
   const step = items.findLast((item): item is NextStep => item.kind === "next_step" && item.afterSeq >= askedByUser);
-  const replyIsNewer = reply !== null && (!step || asked > step.afterSeq);
+  // An agent wraps up right before it closes its turn, so the first message after a recap is still what the recap is about.
+  const sinceStep = step ? store.messagesAfter(id, step.afterSeq).filter(({ role }) => role !== "system") : [];
+  const replyIsNewer = !step || sinceStep.slice(1).some(({ role }) => role === "assistant");
   const proposals = items.filter((item): item is Proposal => item.kind === "proposal" && item.status === "open" && now - item.createdAt < PROPOSAL_LIFETIME_MS);
   const failed = idle && (Boolean(last?.error) || engine.activity(id) === "failed");
   // A sub-session's questions go to its lead with its report, so only a lead's are for the user.
   let ask: ReportSession["ask"] = null;
   if (isLead && idle && step?.ask) ask = { text: step.ask, actions: step.actions };
-  else if (isLead && idle && !failed && replyIsNewer && reply.seq > asked && /\?[\s*_)"”]*$/.test(reply.text)) ask = { text: null, actions: [] };
+  else if (isLead && idle && !failed && reply && reply.seq > asked && /\?[\s*_)"”]*$/.test(reply.text)) ask = { text: null, actions: [] };
   const lastAt = Math.max(session.createdAt, last?.createdAt ?? 0);
 
   const standings: Standing[] = [];
@@ -240,7 +242,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
     state: standings.map((standing) => standing.text).join(" "),
     at: top.at,
     recap: step?.recap ?? null,
-    lastWords: replyIsNewer ? closingWords(reply.text) || null : null,
+    lastWords: reply && (replyIsNewer || ask?.text === null) ? closingWords(reply.text) || null : null,
     approvals,
     ask,
     proposals,

@@ -4218,6 +4218,8 @@ const REPORT_FALLBACK_MS = 12 * 60 * 60 * 1000;
 /** The open report is read again this long after something changed, and at least this often, since it tells times. */
 const REPORT_SETTLE_MS = 2000;
 const REPORT_EVERY_MS = 60_000;
+/** A start time typed or picked counts once the field has not changed for this long, or when the user leaves it. */
+const START_SETTLE_MS = 800;
 const GROUP_DOTS: Record<ReportGroup, string> = { needs_you: "amber", stuck: "red", finished: "green", working: "working" };
 
 const presence = () => readPresence(localStorage.getItem(PRESENCE_KEY));
@@ -4273,6 +4275,7 @@ let reportSince = 0;
 let reportReads = 0;
 let reportSoon: ReturnType<typeof setTimeout> | undefined;
 let reportTimer: ReturnType<typeof setInterval> | undefined;
+let startSoon: ReturnType<typeof setTimeout> | undefined;
 /** Cards shown in the report, by what they are about. They are kept as it is drawn again, with what the user typed or picked. */
 let reportCards = new Map<string, HTMLElement>();
 /** Leads whose finished sub-sessions the user unfolded. */
@@ -4300,6 +4303,7 @@ function hideReport(): void {
   reportToggle.setAttribute("aria-pressed", "false");
   clearInterval(reportTimer);
   clearTimeout(reportSoon);
+  clearTimeout(startSoon);
   reportTimer = reportSoon = undefined;
   report = null;
   reportCards.clear();
@@ -4456,12 +4460,17 @@ function reportChecks(row: ReportSession): HTMLElement[] {
 
 const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
 
+/** What a session's agent said: its recap, and the end of its last reply where the recap does not cover that. */
+function reportSaid({ recap, lastWords }: ReportSession): HTMLElement[] {
+  return present([recap ? reportText(recap) : null, recap && lastWords ? el("p", "last-reply", "Its last reply:") : null, lastWords ? reportText(lastWords) : null]);
+}
+
 /** A sub-session under its lead: where it stands, what it left open, and what the user can do about it. */
 function reportSub(row: ReportSession, lead: ReportSession, cards: Map<string, HTMLElement>): HTMLElement {
   const node = el("div", "report-sub");
-  const words = row.group === "finished" ? (row.recap ?? row.lastWords) : null;
+  const said = row.group === "finished" ? reportSaid(row) : [];
   const home = lead.accounts.at(-1) ?? app.sessions.find(({ id }) => id === lead.id)?.accountId ?? null;
-  node.append(...present([reportRow(row), words ? reportText(words) : null, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
+  node.append(...present([reportRow(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
   return node;
 }
 
@@ -4472,9 +4481,7 @@ function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, 
   node.append(
     ...present([
       reportRow(lead),
-      lead.recap ? reportText(lead.recap) : null,
-      lead.lastWords && lead.recap ? el("p", "since-then", "Since then:") : null,
-      lead.lastWords ? reportText(lead.lastWords) : null,
+      ...reportSaid(lead),
       ...reportChecks(lead),
       ...reportActions(lead, cards),
       reportFacts(lead, workedMs, filesEdited, null),
@@ -4525,28 +4532,50 @@ function renderReport(): void {
   // A card that is kept moves into the entry drawn anew, which takes the focus from it.
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
   $("report-counts").textContent = countWords(entries.map((entry) => entry.group));
-  if (document.activeElement !== reportStart) reportStart.value = fieldTime(reportSince);
-  reportStart.max = fieldTime(Date.now());
+  if (document.activeElement !== reportStart) showStart();
   const leftAt = presence()?.leftAt ?? null;
   reportSinceLeft.hidden = leftAt === null || leftAt === reportSince;
 }
 
+/** Puts the report's start in the field. Never while the user types there: a browser then forgets the digits typed so far. */
+function showStart(): void {
+  reportStart.max = fieldTime(Date.now());
+  reportStart.value = fieldTime(reportSince);
+}
+
 function startReportAt(since: number): void {
+  clearTimeout(startSoon);
   reportSince = since;
-  reportStart.value = fieldTime(since);
+  showStart();
+  void readReport();
+}
+
+/** Reads the report from the start in the field, unless that is not a whole time yet, or the one it has. */
+function takeStart(): void {
+  clearTimeout(startSoon);
+  if (reportView.hidden || !reportStart.validity.valid || reportStart.value === fieldTime(reportSince)) return;
+  reportSince = new Date(reportStart.value).getTime();
   void readReport();
 }
 
 reportToggle.addEventListener("click", toggleReport);
 $("report-close").addEventListener("click", toggleReport);
-$("report-range").addEventListener("submit", (event) => event.preventDefault());
+$("report-range").addEventListener("submit", (event) => {
+  event.preventDefault();
+  takeStart();
+});
 $("report-range").querySelectorAll<HTMLButtonElement>("[data-hours]").forEach((button) => {
   button.addEventListener("click", () => startReportAt(Date.now() - Number(button.dataset.hours) * 60 * 60 * 1000));
 });
 reportSinceLeft.addEventListener("click", () => startReportAt(presence()?.leftAt ?? reportSince));
-reportStart.addEventListener("change", () => {
-  const since = new Date(reportStart.value).getTime();
-  if (Number.isFinite(since)) startReportAt(since);
+// Each digit typed makes another valid time, such as the year 20 on the way to 2026.
+reportStart.addEventListener("input", () => {
+  clearTimeout(startSoon);
+  startSoon = setTimeout(takeStart, START_SETTLE_MS);
+});
+reportStart.addEventListener("blur", () => {
+  takeStart();
+  showStart();
 });
 // Before the page's other listeners, so that Esc closes a menu or a dialog over the report and not both.
 document.addEventListener(

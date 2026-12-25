@@ -294,6 +294,12 @@ export class Store {
     return rows.map(toMessage);
   }
 
+  /** The session's messages after message `seq`, oldest first. */
+  messagesAfter(sessionId: string, seq: number): Message[] {
+    const rows = this.db.query("SELECT * FROM messages WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionId, seq) as Record<string, any>[];
+    return rows.map(toMessage);
+  }
+
   /** The session's newest message, or its newest one in `role`; null when there is none. */
   lastMessage(sessionId: string, role: MessageRole | null = null): Message | null {
     const row = this.db

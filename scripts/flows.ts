@@ -755,6 +755,9 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   const part = night("Night part", lead);
   say(part, "note", "Build one part.", 0.5);
   say(part, "assistant", "The part is built.", 1);
+  store.addItem(part, { kind: "next_step", recap: "The export works.", ask: null, actions: [] });
+  say(part, "note", "Does it work with an empty file?", 1.2);
+  say(part, "assistant", "No. An empty file loses the data.", 1.4);
   say(lead, "assistant", "Both parts are in.", 2);
   store.addItem(lead, { kind: "next_step", recap: "Both parts are in and tested. The docs are not written.", ask: "Ship it?", actions: ["Ship it", "Wait"] });
   const finder = night("Night finder");
@@ -814,13 +817,25 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   await entry("Night failure").locator("button", { hasText: "Retry" }).click();
   check("a failed turn is tried again from the report", await until(() => store.listMessages(broken).at(-1)!.text.includes("short answer")), store.listMessages(broken).at(-1));
 
-  await page.fill("#report-start", "2020-01-01T00:00");
+  const starts = new Set<string | null>();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/report") starts.add(url.searchParams.get("since"));
+  });
+  await page.locator("#report-start").focus();
+  // With the slashes, since WebKit does not go on to the next part of a date by itself.
+  await page.keyboard.type("11/20/2025", { delay: 60 });
+  const typed = await page.locator("#report-start").inputValue();
+  check("a start time can be typed", typed.startsWith("2025-11-20"), typed);
   await has(".report-entry", "Session 0");
   const all = await run(() => document.querySelectorAll(".report-entry").length);
   check("an earlier start brings in the older sessions", all > 25, all);
+  check("and the report is read from that start, not from what the field held on the way", [...starts].every((since) => Number(since) >= new Date(2025, 10, 20).getTime()), [...starts]);
   await page.locator("#report-away").click();
   await page.waitForFunction(() => document.querySelectorAll(".report-entry").length < 10);
   await entry("Night lead").locator(".report-fold summary").click();
+  const partSays = await entry("Night lead").locator(".report-sub").innerText();
+  check("what a sub-session replied since its recap shows beside it", partSays.includes("The export works.") && partSays.includes("An empty file loses the data."), partSays);
   await entry("Night lead").locator(".report-sub .report-row", { hasText: "Night part" }).click();
   check("a click on a sub-session opens it and closes the report", (await has("#session-title", "Night part")) && (await has("#transcript", "The part is built.")) && (await gone("#report-view")));
 
