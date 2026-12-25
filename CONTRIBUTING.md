@@ -73,7 +73,9 @@ laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep ha
 - **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
   would be a welcome change.
 - **There is no CI, linter or formatter.** Both `bun test` and `bun run flows` have to pass on your Mac before you send anything.
-- **Not covered by any of them:** the Swift code, and the real `claude` and `codex`. Try those by hand and say that you did.
+- **Not covered by any of them:** most of the Swift code, and the real `claude` and `codex`. Try those by hand and say that you
+  did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a change there, also run
+  `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are using for a moment.
 
 ## How the code is written
 
