@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|away]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -289,6 +289,13 @@ async function manage(kit: Kit): Promise<void> {
   await page.keyboard.type("hello");
   await page.keyboard.press("Enter");
   check("what is typed goes into the terminal", await has("#terminal-host .xterm-rows", "typed:hello"));
+  await page.keyboard.type("again");
+  await page.keyboard.press("Control+j");
+  check("Ctrl+J in the terminal is a line feed for the program there", (await has("#terminal-host .xterm-rows", "typed:again")) && (await gone("#report-view")));
+  await page.keyboard.press("Meta+j");
+  const reported = await has("#report-title", "Morning report");
+  await page.keyboard.press("Meta+j");
+  check("⌘J opens the report from the terminal too, and goes back to it", reported && (await gone("#report-view")) && (await has("#terminal-view")));
   await page.click("#terminal-end");
   check("ending the terminal brings the chat back", (await gone("#terminal-view")) && (await has("#transcript")));
   await page.waitForFunction(() => !(document.querySelector("#prompt") as HTMLTextAreaElement).disabled);
@@ -724,7 +731,157 @@ async function news(kit: Kit): Promise<void> {
   check("a click on a notification that starts KerfL opens the session", opened && (await run(() => document.querySelector("#session-title")!.textContent)) === "Small");
 }
 
-const PARTS = { talk, look, manage, early, ahead, news };
+/** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
+async function away({ page, base, store, idOf, check, has, gone, run, open, reload }: Kit): Promise<void> {
+  const HOUR = 3_600_000;
+  const left = Date.now() - 10 * HOUR;
+  const banner = "#away-banner:not([hidden])";
+  const entry = (title: string) => page.locator(".report-entry", { has: page.locator(".report-row .title", { hasText: title }) });
+  const until = async (ok: () => boolean) => {
+    for (let tries = 0; !ok() && tries < 100; tries++) await Bun.sleep(100);
+    return ok();
+  };
+  const post = (path: string, body: object) => fetch(`${base}/api/sessions/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  /** Loads the page as if the user had last touched it `hours` ago, and touches it. */
+  const comeBack = async (hours: number) => {
+    await run((hereAt: number) => localStorage.setItem("kerfl.presence", JSON.stringify({ hereAt, leftAt: null, offered: false })), Date.now() - hours * HOUR);
+    await reload();
+    await has("#transcript .msg");
+    await page.mouse.move(700, 400);
+    await page.mouse.move(710, 410);
+  };
+  const night = (title: string, parentId: string | null = null) =>
+    store.createSession({ title, cwd: join(seedDir, "repo"), vendor: "claude", accountId: "a", model: "opus", effort: "high", access: "auto", parentId, createdAt: left - HOUR }).id;
+  const say = (id: string, role: "user" | "assistant" | "system" | "note", text: string, hours: number, error = false) =>
+    store.appendMessage(id, { role, vendor: role === "assistant" ? "claude" : null, accountId: role === "assistant" ? "a" : null, text, error, createdAt: left + hours * HOUR });
+
+  await has("#transcript", "end-of-Medium");
+  await page.mouse.move(700, 400);
+  await page.waitForTimeout(500);
+  check("nothing is offered on a first visit", await gone(banner));
+
+  const lead = night("Night lead");
+  say(lead, "user", "Build both parts.", -0.5);
+  const part = night("Night part", lead);
+  say(part, "note", "Build one part.", 0.5);
+  say(part, "assistant", "The part is built.", 1);
+  store.addItem(part, { kind: "next_step", recap: "The export works.", ask: null, actions: [] });
+  say(part, "note", "Does it work with an empty file?", 1.2);
+  say(part, "assistant", "No. An empty file loses the data.", 1.4);
+  say(lead, "assistant", "Both parts are in.", 2);
+  store.addItem(lead, { kind: "next_step", recap: "Both parts are in and tested. The docs are not written.", ask: "Ship it?", actions: ["Ship it", "Wait"] });
+  const finder = night("Night finder");
+  say(finder, "user", "Look for dead code.", -0.5);
+  say(finder, "assistant", "There is some.", 1);
+  const proposals = ["Remove the dead code", "Rename the rest"].map((title) => store.addItem(finder, { kind: "proposal", title, prompt: "short", worktree: false, status: "open", childId: null }).id);
+  const broken = night("Night failure");
+  say(broken, "user", "short check", -0.5);
+  say(broken, "system", "Claude failed: the model is not available.", 1, true);
+  const done = night("Night done");
+  say(done, "user", "Tidy up.", -0.5);
+  say(done, "assistant", "First I looked.\n\nAll is **tidy** now.", 3);
+  const cut = night("Night cut", done);
+  say(cut, "note", "Tidy the rest.", 1);
+  store.appendToolCall(done, { callId: null, parentCallId: null, name: "mcp__kerfl__stop_session", summary: cut, result: "Stopped.", ok: true, createdAt: left + 2 * HOUR });
+  say(cut, "system", "Stopped.", 2);
+  const halted = night("Night halted");
+  say(halted, "user", "Look at everything.", -0.5);
+  say(halted, "system", "Stopped.", 0.1);
+
+  await comeBack(1);
+  await page.waitForTimeout(500);
+  check("nor after a short break", await gone(banner));
+  await comeBack(10);
+  check("back after a night, the report is offered with what it holds", await has(banner, "2 need you, 2 stuck, 1 finished"), await page.locator("#away-banner").textContent());
+  await page.locator(banner).locator(".icon-button").click();
+  await reload();
+  await has("#transcript .msg");
+  await page.waitForTimeout(500);
+  check("put away, it stays away", await gone(banner));
+
+  await comeBack(10);
+  await page.locator(banner).getByText("Open the report").click();
+  await has(".report-entry");
+  const shown = await run(() => [...document.querySelectorAll("#report-list h2, #report-list .report-entry > .report-row .title")].map((node) => node.textContent));
+  const wanted = ["Needs you", "Night lead", "Night finder", "Stuck", "Night failure", "Night halted", "Finished", "Night done"];
+  check("the report groups the leads by what the user has to do", JSON.stringify(shown) === JSON.stringify(wanted), shown);
+  check("an entry has the recap, or else the end of the last reply", (await has(".report-entry", "The docs are not written.")) && (await has(".report-entry strong", "tidy")));
+  const halt = entry("Night halted").locator(".report-row");
+  check("a session the user stopped says so, with a dot of its own", (await halt.innerText()).includes("You stopped it before it was done.") && (await halt.locator(".dot.stopped").count()) === 1);
+  const cutRow = entry("Night done").locator(".report-sub .report-row");
+  check("a sub-session its lead stopped is not folded into those done", (await cutRow.innerText()).includes("Its lead stopped it") && (await cutRow.locator(".dot.stopped").count()) === 1 && (await entry("Night done").locator(".report-fold").count()) === 0);
+  check("the offer is gone and the session underneath cannot be clicked", (await gone(banner)) && (await run(() => document.querySelector<HTMLElement>("#main")!.inert)));
+
+  await entry("Night lead").locator("button", { hasText: "Ship it" }).click();
+  check("a button of a wrap-up answers from the report", await until(() => store.listMessages(lead).some((message) => message.role === "user" && message.text === "Ship it")));
+  check("and the entry moves to what is still working", await has('.report-entry[data-group="working"]', "Night lead"));
+
+  await post(`${idOf("Small")}/messages`, { text: "ask which", attachments: [] });
+  check("a question that comes up shows in the open report", await has(".report-entry .approval.asking", "Which colour?"));
+  const answer = entry("Small").locator(".approval .other");
+  await answer.click();
+  await page.keyboard.type("Te");
+  await fetch(`${base}/api/sessions/${idOf("Small")}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Small one" }) });
+  await has(".report-entry .title", "Small one");
+  await page.keyboard.type("al");
+  check("an answer half typed is kept while the report is drawn again", (await answer.inputValue()) === "Teal", await answer.inputValue());
+  await answer.fill("");
+  await entry("Small one").locator(".option", { hasText: "Green" }).click();
+  check("the question is answered from the report", (await until(() => store.listMessages(idOf("Small")).at(-1)!.text === "the colour is Green")) && (await gone(".report-entry .approval")));
+
+  const proposal = (title: string) => page.locator(".report-entry .proposal", { hasText: title });
+  await proposal("Rename the rest").getByText("Dismiss").click();
+  await proposal("Rename the rest").waitFor({ state: "detached" });
+  await proposal("Remove the dead code").getByText("Start").click();
+  const status = (id: number) => (store.getItem(finder, id) as { status: string }).status;
+  check("proposed tasks are started and dismissed from the report", (await until(() => status(proposals[0]!) === "started")) && status(proposals[1]!) === "dismissed", proposals.map(status));
+  await entry("Night failure").locator("button", { hasText: "Retry" }).click();
+  check("a failed turn is tried again from the report", await until(() => store.listMessages(broken).at(-1)!.text.includes("short answer")), store.listMessages(broken).at(-1));
+
+  const starts = new Set<string | null>();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/report") starts.add(url.searchParams.get("since"));
+  });
+  await page.locator("#report-start").focus();
+  // With the slashes, since WebKit does not go on to the next part of a date by itself.
+  await page.keyboard.type("11/20/2025", { delay: 60 });
+  const typed = await page.locator("#report-start").inputValue();
+  check("a start time can be typed", typed.startsWith("2025-11-20"), typed);
+  await has(".report-entry", "Session 0");
+  const all = await run(() => document.querySelectorAll(".report-entry").length);
+  check("an earlier start brings in the older sessions", all > 25, all);
+  check("and the report is read from that start, not from what the field held on the way", [...starts].every((since) => Number(since) >= new Date(2025, 10, 20).getTime()), [...starts]);
+  // Set by the script, so that no event but Enter tells the page of it.
+  await run(() => (document.querySelector<HTMLInputElement>("#report-start")!.value = "2025-10-01T08:00"));
+  await page.locator("#report-start").press("Enter");
+  check("Enter reads the report from the start in the field", await until(() => starts.has(String(new Date(2025, 9, 1, 8).getTime()))), [...starts]);
+  await page.locator("#report-away").click();
+  await page.waitForFunction(() => document.querySelectorAll(".report-entry").length < 10);
+  await entry("Night lead").locator(".report-fold summary").click();
+  const partSays = await entry("Night lead").locator(".report-sub").innerText();
+  check("what a sub-session replied since its recap shows beside it", partSays.includes("The export works.") && partSays.includes("An empty file loses the data."), partSays);
+  await entry("Night lead").locator(".report-sub .report-row", { hasText: "Night part" }).click();
+  check("a click on a sub-session opens it and closes the report", (await has("#session-title", "Night part")) && (await has("#transcript", "The part is built.")) && (await gone("#report-view")));
+
+  await open("Big");
+  await page.mouse.move(700, 400);
+  await page.mouse.wheel(0, -4000);
+  await page.waitForTimeout(500);
+  // Counted from the end, since the room kept above for older messages shrinks once they are drawn.
+  const fromEnd = () => run(() => document.querySelector("#scroll")!.scrollHeight - document.querySelector("#scroll")!.scrollTop);
+  const before = await fromEnd();
+  await page.keyboard.press("Meta+j");
+  const opened = await has("#report-title", "Morning report");
+  await page.keyboard.press("Escape");
+  check("the keys open and close it, and the session is as it was", opened && (await gone("#report-view")) && Math.abs((await fromEnd()) - before) < 2 && !(await run(() => document.querySelector<HTMLElement>("#main")!.inert)), [opened, before, await fromEnd()]);
+
+  await comeBack(10);
+  await page.waitForTimeout(700);
+  check("who sent a message from another window meanwhile was not away", await gone(banner));
+}
+
+const PARTS = { talk, look, manage, early, ahead, news, away };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

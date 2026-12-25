@@ -39,6 +39,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | HTTP and server-sent events | `src/server/index.ts` |
 | Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
+| The morning report: what goes into it and how it is grouped | `src/server/morning-report.ts` |
+| When the user counts as having been away, and the report's wording | `src/web/away.ts`, `src/web/report-words.ts` |
 | When the Mac is kept awake, and what the page says about it | `src/server/awake.ts` |
 | The macOS programs that keep it awake, with the lid closed too, and undoing what they set | `src/server/mac-sleep.ts` |
 | UI | `src/web/` |
@@ -64,7 +66,7 @@ instead of yours, with your real sessions. To go back, quit it and open the app 
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About half a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report. The first run downloads both browsers. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 

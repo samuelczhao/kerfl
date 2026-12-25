@@ -1,14 +1,17 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
 import type { AwakeLine } from "../server/awake.ts";
 import hljs from "highlight.js/lib/common";
-import { clock } from "../server/clock.ts";
+import { clock, duration } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
+import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../server/morning-report.ts";
 import type { Refusal } from "../server/notices.ts";
 import type { Notice } from "../server/store.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
+import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
+import { accountWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
 import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -64,6 +67,7 @@ const ICONS: Record<string, string> = {
   sidebar: '<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M8 4v12"/>',
   panel: '<rect x="3" y="4" width="14" height="12" rx="2.5"/><path d="M12 4v12"/>',
   plus: '<path d="M10 4v12M4 10h12"/>',
+  sunrise: '<path d="M2.5 15.5h15M5.8 12.5a4.2 4.2 0 018.4 0M10 3v3M4 6.5l1.7 1.7M16 6.5l-1.7 1.7"/>',
   search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8-4 1z"/>',
   archive: '<rect x="3" y="4" width="14" height="4" rx="1"/><path d="M4.5 8v7a1 1 0 001 1h9a1 1 0 001-1V8M8.5 11h3"/>',
@@ -81,6 +85,7 @@ const ICONS: Record<string, string> = {
   close: '<path d="M5 5l10 10M15 5L5 15"/>',
   alert: '<circle cx="10" cy="10" r="7"/><path d="M10 6.5v4.2M10 13.4v.1"/>',
   retry: '<path d="M15.5 10a5.5 5.5 0 1 1-1.8-4.1"/><path d="M14 3v3.2h-3.2"/>',
+  check: '<path d="M4.5 10.5l3.5 3.5 7.5-8"/>',
   copy: '<rect x="7" y="7" width="9" height="9" rx="2"/><path d="M4 13V5a1 1 0 011-1h8"/>',
   diff: '<rect x="3" y="3" width="14" height="14" rx="2"/><path d="M10 6v5M7.5 8.5h5M7.5 14h5"/>',
   file: '<path d="M5 3h6l4 4v10H5z"/><path d="M11 3v4h4"/>',
@@ -152,6 +157,13 @@ const deleteDialog = $<HTMLDialogElement>("delete-dialog");
 const deleteCancel = $<HTMLButtonElement>("delete-cancel");
 const deleteConfirm = $<HTMLButtonElement>("delete-confirm");
 const deleteError = $("delete-error");
+const awayBanner = $("away-banner");
+const reportView = $("report-view");
+const reportToggle = $<HTMLButtonElement>("report-toggle");
+const reportStart = $<HTMLInputElement>("report-start");
+const reportSinceLeft = $<HTMLButtonElement>("report-away");
+const reportProblem = $("report-problem");
+const reportList = $("report-list");
 
 let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", awake: null };
 let current: Session | null = null;
@@ -1525,6 +1537,13 @@ function note(text: string): void {
   addNode(el("div", "msg system", text));
 }
 
+/** Says what went wrong with something the user did, where they did it: in the report when that is open, else in the conversation. */
+function tellProblem(error: unknown): void {
+  if (reportView.hidden) return note(errorText(error));
+  reportProblem.textContent = errorText(error);
+  reportProblem.hidden = false;
+}
+
 function renderWorking(): void {
   if (!running || currentRow()?.usageWait) {
     workingEl.remove();
@@ -1583,7 +1602,7 @@ function questionCard(request: ApprovalRequest, questions: AgentQuestion[]): HTM
         else picked.add(option.label);
         button.classList.toggle("picked", picked.has(option.label));
         refresh();
-        if (questions.length === 1 && !question.multiSelect && !other.get(question.question)) void answerApproval(request.id, "allow", { answers: answers() });
+        if (questions.length === 1 && !question.multiSelect && !other.get(question.question)) void answerApproval(request, "allow", { answers: answers() });
       });
       options.append(button);
     }
@@ -1603,10 +1622,10 @@ function questionCard(request: ApprovalRequest, questions: AgentQuestion[]): HTM
     block.append(title, options, own);
     card.append(block);
   }
-  send.addEventListener("click", () => void answerApproval(request.id, "allow", { answers: answers() }));
+  send.addEventListener("click", () => void answerApproval(request, "allow", { answers: answers() }));
   const skip = el("button", "button", "Skip");
   skip.type = "button";
-  skip.addEventListener("click", () => void answerApproval(request.id, "deny"));
+  skip.addEventListener("click", () => void answerApproval(request, "deny"));
   const choices = el("div", "choices");
   choices.append(send, skip);
   card.append(choices);
@@ -1623,10 +1642,10 @@ function planCard(request: ApprovalRequest, plan: string): HTMLElement {
   feedback.placeholder = "What to change (optional)";
   const approve = el("button", "button primary", "Approve plan");
   approve.type = "button";
-  approve.addEventListener("click", () => void answerApproval(request.id, "allow"));
+  approve.addEventListener("click", () => void answerApproval(request, "allow"));
   const keep = el("button", "button", "Keep planning");
   keep.type = "button";
-  keep.addEventListener("click", () => void answerApproval(request.id, "deny", { message: feedback.value }));
+  keep.addEventListener("click", () => void answerApproval(request, "deny", { message: feedback.value }));
   feedback.addEventListener("keydown", (event) => {
     if (event.key === "Enter") keep.click();
   });
@@ -1636,26 +1655,33 @@ function planCard(request: ApprovalRequest, plan: string): HTMLElement {
   return card;
 }
 
+/** What waits for the user's answer, as a card that gives it: a question, a plan, or a step to allow. */
+function approvalCard(request: ApprovalRequest): HTMLElement {
+  if (request.questions) return questionCard(request, request.questions);
+  if (request.plan !== undefined) return planCard(request, request.plan);
+  const card = el("div", "approval");
+  const question = el("p");
+  question.append("Allow ", el("b", undefined, toolTitle(request.tool)), "?");
+  const choices = el("div", "choices");
+  const choice = (label: string, decision: ApprovalDecision, className: string) => {
+    const button = el("button", className, label);
+    button.type = "button";
+    button.addEventListener("click", () => void answerApproval(request, decision));
+    choices.append(button);
+  };
+  choice(request.allowLabel ?? "Allow", "allow", "button primary");
+  if (request.canAlwaysAllow) choice(request.alwaysLabel ?? `Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
+  choice("Deny", "deny", "button");
+  card.append(question, el("pre", undefined, request.detail), choices);
+  return card;
+}
+
 function renderApprovals(): void {
   approvalsEl.hidden = approvals.length === 0;
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
-      if (request.questions) return questionCard(request, request.questions);
-      if (request.plan !== undefined) return planCard(request, request.plan);
-      const card = el("div", "approval");
-      const question = el("p");
-      question.append("Allow ", el("b", undefined, toolTitle(request.tool)), "?");
-      const choices = el("div", "choices");
-      const choice = (label: string, decision: ApprovalDecision, className: string) => {
-        const button = el("button", className, label);
-        button.type = "button";
-        button.addEventListener("click", () => void answerApproval(request.id, decision));
-        choices.append(button);
-      };
-      choice(request.allowLabel ?? "Allow", "allow", "button primary");
-      if (request.canAlwaysAllow) choice(request.alwaysLabel ?? `Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
-      choice("Deny", "deny", "button");
-      card.append(question, el("pre", undefined, request.detail), choices);
+      const card = approvalCard(request);
+      if (request.questions || request.plan !== undefined) return card;
       const mode = current && !request.allowLabel ? ASKING_MODES[current.access] : undefined;
       if (mode) {
         const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
@@ -1675,13 +1701,13 @@ function renderApprovals(): void {
   renderControls();
 }
 
-async function answerApproval(id: string, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
-  if (!current) return;
+async function answerApproval(request: ApprovalRequest, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
   try {
-    await api(`/api/sessions/${current.id}/approvals/${id}`, "POST", { decision, ...extra });
+    await api(`/api/sessions/${request.sessionId}/approvals/${request.id}`, "POST", { decision, ...extra });
   } catch (error) {
-    note(errorText(error));
+    tellProblem(error);
   }
+  if (!reportView.hidden) void readReport();
 }
 
 function showSwitchBanner(detail: string, options: AccountStatus[]): void {
@@ -1913,7 +1939,7 @@ const itemNodes = new Map<number, HTMLElement>();
 function itemNode(item: SessionItem): HTMLElement | null {
   let node: HTMLElement | null = null;
   if (item.kind === "files") node = sentFilesNode(item.files, item.caption);
-  if (item.kind === "proposal") node = proposalNode(item);
+  if (item.kind === "proposal" && current) node = proposalNode(item, current.id);
   if (item.kind === "chapter") {
     node = el("div", "chapter-divider");
     node.append(el("span", undefined, item.title));
@@ -1928,8 +1954,8 @@ function itemNode(item: SessionItem): HTMLElement | null {
 
 const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** A task the agent proposed: the user starts it as a sub-session or dismisses it. */
-function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>): HTMLElement {
+/** A task the agent of `sessionId` proposed: the user starts it as a sub-session or dismisses it. */
+function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>, sessionId: string): HTMLElement {
   const card = el("div", `proposal ${item.status}`);
   const head = el("div", "proposal-head");
   head.append(icon("task"), el("span", "label", "Proposed task"), el("span", "grow title", item.title));
@@ -1939,14 +1965,14 @@ function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>): HTMLEle
   const expired = Date.now() - item.createdAt > PROPOSAL_LIFETIME_MS;
   if (item.status === "open" && !expired) {
     const answer = (action: "start" | "dismiss") => async () => {
-      if (!current) return;
       foot.querySelectorAll("button").forEach((button) => (button.disabled = true));
       try {
-        await api(`/api/sessions/${current.id}/items/${item.id}`, "POST", { action });
+        await api(`/api/sessions/${sessionId}/items/${item.id}`, "POST", { action });
       } catch (error) {
         foot.querySelectorAll("button").forEach((button) => (button.disabled = false));
-        note(errorText(error));
+        tellProblem(error);
       }
+      if (!reportView.hidden) void readReport();
     };
     const start = el("button", "button primary", "Start");
     start.type = "button";
@@ -2099,28 +2125,35 @@ function nextStepBox(): HTMLElement | null {
   box.append(el("p", "recap", step.recap));
   if (step.ask) {
     box.append(el("p", "ask", step.ask));
-    const choices = el("div", "choices");
-    step.actions.forEach((label, index) => {
-      const button = el("button", index === 0 ? "button primary" : "button", label);
-      button.type = "button";
-      button.addEventListener("click", () => void answerNextStep(label, choices));
-      choices.append(button);
-    });
-    if (step.actions.length > 0) box.append(choices);
+    if (step.actions.length > 0) box.append(answerButtons(current.id, step.actions));
   }
   return box;
 }
 
-async function answerNextStep(label: string, choices: HTMLElement): Promise<void> {
-  if (!current) return;
-  choices.querySelectorAll("button").forEach((button) => (button.disabled = true));
-  toBottom();
+/** The answers an agent offers to its question, as buttons that send them to its session. */
+function answerButtons(sessionId: string, labels: string[]): HTMLElement {
+  const choices = el("div", "choices");
+  labels.forEach((label, index) => {
+    const button = el("button", index === 0 ? "button primary" : "button", label);
+    button.type = "button";
+    button.addEventListener("click", () => void answerNextStep(sessionId, label, choices));
+    choices.append(button);
+  });
+  return choices;
+}
+
+/** Sends the user's answer to a session's question; `box` holds what gives answers, which works once. */
+async function answerNextStep(sessionId: string, text: string, box: HTMLElement): Promise<void> {
+  const controls = box.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input");
+  controls.forEach((control) => (control.disabled = true));
+  if (sessionId === current?.id) toBottom();
   try {
-    await api(`/api/sessions/${current.id}/messages`, "POST", { text: label, attachments: [] });
+    await api(`/api/sessions/${sessionId}/messages`, "POST", { text, attachments: [] });
   } catch (error) {
-    choices.querySelectorAll("button").forEach((button) => (button.disabled = false));
-    note(errorText(error));
+    controls.forEach((control) => (control.disabled = false));
+    tellProblem(error);
   }
+  if (!reportView.hidden) void readReport();
 }
 
 /** Redraws what sits under the conversation (the finish line, the review, the to-do list and the end-of-turn box) and the chapters button. */
@@ -3009,6 +3042,7 @@ let openCount = 0;
  */
 async function openSession(id: string, resync = false): Promise<void> {
   const opening = ++openCount;
+  if (!resync) hideReport();
   source?.close();
   const events = new EventSource(`/api/sessions/${id}/events`);
   source = events;
@@ -3113,13 +3147,14 @@ async function refresh(): Promise<void> {
   before.filter((session) => !ids.has(session.id)).forEach(forgetSession);
   notifyChanges(before, app.sessions);
   if (firstVisit && Object.keys(seen).length === 0) app.sessions.forEach((session) => markSeen(session.id));
-  if (current && document.visibilityState === "visible") markSeen(current.id);
+  if (current && document.visibilityState === "visible" && reportView.hidden) markSeen(current.id);
   const mine = app.sessions.find((session) => session.id === current?.id);
   if (mine && current && titleInput.hidden) current = { ...current, title: mine.title };
   renderSessions();
   renderControls();
   renderNotifyBanner();
   renderAwake();
+  readReportSoon();
 }
 
 async function forkCurrent(): Promise<void> {
@@ -3799,6 +3834,11 @@ scroller.addEventListener("scroll", () => {
 jumpButton.addEventListener("click", toBottom);
 $("keys-close").addEventListener("click", () => keysDialog.close());
 
+/** Whether a key goes to a program in a terminal, where Ctrl with a letter has a meaning of its own. */
+function inTerminal(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(".xterm") !== null;
+}
+
 /** Opens the next (1) or previous (-1) session in the sidebar's order. */
 function stepSession(direction: 1 | -1): void {
   const items = [...document.querySelectorAll<HTMLButtonElement>("#session-list .session-item")];
@@ -3826,8 +3866,10 @@ document.addEventListener(
       setPane("no-sidebar", false);
       if (searchInput.hidden) $("search-toggle").click();
       else searchInput.focus();
+    } else if (mod && key === "j" && (event.metaKey || !inTerminal(event.target))) {
+      toggleReport();
     } else if (mod && key === "f" && !event.altKey) {
-      openFind();
+      if (reportView.hidden) openFind();
     } else if (mod && key === "b") {
       setPane("no-sidebar", !appEl.classList.contains("no-sidebar"));
     } else if (mod && event.key === "\\") {
@@ -3895,7 +3937,7 @@ function togglePanel(show?: boolean): void {
 function setPane(className: "no-sidebar" | "no-panel", hidden: boolean): void {
   appEl.classList.toggle(className, hidden);
   localStorage.setItem(`kerfl.${className}`, hidden ? "1" : "");
-  $("show-sidebar").hidden = !appEl.classList.contains("no-sidebar");
+  for (const id of ["show-sidebar", "report-sidebar"]) $(id).hidden = !appEl.classList.contains("no-sidebar");
 }
 const PANE_WIDTHS = {
   sidebar: { min: 200, max: 560, initial: 300 },
@@ -3962,7 +4004,7 @@ window.addEventListener("resize", () => {
 });
 
 $("hide-sidebar").addEventListener("click", () => setPane("no-sidebar", true));
-$("show-sidebar").addEventListener("click", () => setPane("no-sidebar", false));
+for (const id of ["show-sidebar", "report-sidebar"]) $(id).addEventListener("click", () => setPane("no-sidebar", false));
 $("toggle-panel").addEventListener("click", () => togglePanel());
 accountChip.addEventListener("click", () => toggleAccounts());
 document.addEventListener("click", (event) => {
@@ -4189,6 +4231,391 @@ $("new-form").addEventListener("submit", async (event) => {
   }
 });
 
+/* Morning report */
+
+const PRESENCE_KEY = "kerfl.presence";
+/** How often a sign of the user is written down; each one is read again by the page's other windows. */
+const PRESENCE_EVERY_MS = 10_000;
+/** What the report covers when the user opens it before they were ever away. */
+const REPORT_FALLBACK_MS = 12 * 60 * 60 * 1000;
+/** The open report is read again this long after something changed, and at least this often, since it tells times. */
+const REPORT_SETTLE_MS = 2000;
+const REPORT_EVERY_MS = 60_000;
+/** A start time typed or picked counts once the field has not changed for this long, on Enter, or when the user leaves it. */
+const START_SETTLE_MS = 800;
+const GROUP_DOTS: Record<ReportGroup, string> = { needs_you: "amber", stuck: "red", finished: "green", working: "working" };
+
+const presence = () => readPresence(localStorage.getItem(PRESENCE_KEY));
+const keepPresence = (kept: Presence) => localStorage.setItem(PRESENCE_KEY, JSON.stringify(kept));
+
+let presenceNotedAt = 0;
+
+/** Notes that the user is at KerfL, and offers them the report when they were away before. */
+function noteUser(event: Event): void {
+  // The pointer also crosses KerfL on its way between other windows.
+  if (event.type === "pointermove" && !document.hasFocus()) return;
+  const now = Date.now();
+  if (now - presenceNotedAt < PRESENCE_EVERY_MS) return;
+  presenceNotedAt = now;
+  const before = presence();
+  keepPresence(noteHere(before, now));
+  if (isBack(before, now)) void offerReport(true).catch(() => {});
+}
+
+/** Shows a line with what the report on the user's last absence holds, until they open it or put it away. */
+async function offerReport(justBack: boolean): Promise<void> {
+  const read = async (since: number) => api<MorningReport>(`/api/report?since=${since}`);
+  let known = presence();
+  if (!known?.offered || known.leftAt === null) return;
+  let found = await read(known.leftAt);
+  if (justBack) {
+    const start = known.leftAt;
+    known = noteSent(known, found.lastSentAt);
+    keepPresence(known);
+    if (known.offered && known.leftAt !== start) found = await read(known.leftAt!);
+  }
+  const offer = known.offered && found.entries.length > 0 && reportView.hidden;
+  awayBanner.hidden = !offer;
+  if (!offer) return withdrawOffer();
+  const text = el("span", "usage-text");
+  text.append(el("strong", undefined, "While you were away"), `since ${clock(known.leftAt!)}: ${countWords(found.entries.map((entry) => entry.group))}.`);
+  const open = el("button", "button primary", "Open the report");
+  open.type = "button";
+  open.addEventListener("click", () => openReport());
+  const close = iconButton("close", "Not now. The report stays in the sidebar.");
+  close.addEventListener("click", withdrawOffer);
+  awayBanner.replaceChildren(icon("sunrise"), text, open, close);
+}
+
+function withdrawOffer(): void {
+  awayBanner.hidden = true;
+  const known = presence();
+  if (known?.offered) keepPresence({ ...known, offered: false });
+}
+
+let report: MorningReport | null = null;
+let reportSince = 0;
+let reportReads = 0;
+let reportSoon: ReturnType<typeof setTimeout> | undefined;
+let reportTimer: ReturnType<typeof setInterval> | undefined;
+let startSoon: ReturnType<typeof setTimeout> | undefined;
+/** Cards shown in the report, by what they are about. They are kept as it is drawn again, with what the user typed or picked. */
+let reportCards = new Map<string, HTMLElement>();
+/** Leads whose finished sub-sessions the user unfolded. */
+const unfoldedLeads = new Set<string>();
+
+/** Shows the report over the open session, which stays as it is underneath. It starts when the user was last away. */
+function openReport(since = presence()?.leftAt ?? Date.now() - REPORT_FALLBACK_MS): void {
+  withdrawOffer();
+  reportSince = since;
+  reportView.hidden = false;
+  appEl.classList.add("in-report");
+  appEl.classList.remove("panel-over");
+  $("main").inert = panel.inert = true;
+  reportToggle.setAttribute("aria-pressed", "true");
+  reportTimer ??= setInterval(() => void readReport(), REPORT_EVERY_MS);
+  reportView.focus({ preventScroll: true });
+  void readReport();
+}
+
+function hideReport(): void {
+  if (reportView.hidden) return;
+  reportView.hidden = true;
+  appEl.classList.remove("in-report");
+  $("main").inert = panel.inert = false;
+  reportToggle.setAttribute("aria-pressed", "false");
+  clearInterval(reportTimer);
+  clearTimeout(reportSoon);
+  clearTimeout(startSoon);
+  reportTimer = reportSoon = undefined;
+  report = null;
+  reportCards.clear();
+  reportList.replaceChildren();
+  reportProblem.hidden = true;
+}
+
+function toggleReport(): void {
+  if (reportView.hidden) return openReport();
+  hideReport();
+  if (current) markSeen(current.id);
+  if (!terminalPane) promptEl.focus();
+}
+
+/** Reads the open report again in a moment, once for all that changes until then. */
+function readReportSoon(): void {
+  if (reportView.hidden) return;
+  reportSoon ??= setTimeout(() => {
+    reportSoon = undefined;
+    void readReport();
+  }, REPORT_SETTLE_MS);
+}
+
+async function readReport(): Promise<void> {
+  const reading = ++reportReads;
+  try {
+    const latest = await api<MorningReport>(`/api/report?since=${reportSince}`);
+    if (reading !== reportReads || reportView.hidden) return;
+    report = latest;
+    reportProblem.hidden = true;
+  } catch (error) {
+    if (reading === reportReads) tellProblem(error);
+    return;
+  }
+  renderReport();
+  await readReportFolders(reading);
+}
+
+/** Asks git about the folders of the sessions that changed something, one at a time, as it can take a second in a large repository. */
+async function readReportFolders(reading: number): Promise<void> {
+  const rows = report!.entries.flatMap(({ lead, subs }) => [lead, ...subs]).filter((row) => row.ownFolder || row.filesEdited > 0);
+  for (const { id } of rows) {
+    const known = folders.get(id);
+    const read = await api<{ folder: FolderStatus | null }>(`/api/sessions/${id}/folder`).catch(() => null);
+    if (reading !== reportReads || reportView.hidden) return;
+    if (!read) continue;
+    folders.set(id, read.folder);
+    if (folderWords(read.folder) !== folderWords(known ?? null)) renderReport();
+  }
+}
+
+function reportCard(cards: Map<string, HTMLElement>, key: string, draw: () => HTMLElement): HTMLElement {
+  const card = reportCards.get(key) ?? withoutPaths(draw());
+  cards.set(key, card);
+  return card;
+}
+
+/** Turns links to local files into plain text, since a click would look for the file in the session that is open underneath. */
+function withoutPaths(node: HTMLElement): HTMLElement {
+  node.querySelectorAll("a:not([target])").forEach((link) => link.replaceWith(...link.childNodes));
+  return node;
+}
+
+function reportText(text: string): HTMLElement {
+  const node = el("div", "msg report-words");
+  node.append(renderRichText(text));
+  return withoutPaths(node);
+}
+
+/** The question a lead ended on, with its answers as buttons and a box for another one. */
+function reportAsk(id: string, { text, actions }: NonNullable<ReportSession["ask"]>): HTMLElement {
+  const box = el("div", "next-step");
+  if (text) box.append(el("p", "ask", text));
+  if (actions.length > 0) box.append(answerButtons(id, actions));
+  const own = el("input", "other");
+  own.placeholder = actions.length > 0 ? "Something else" : "Your answer";
+  own.setAttribute("aria-label", "Your answer");
+  own.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing && own.value.trim()) void answerNextStep(id, own.value.trim(), box);
+  });
+  box.append(own);
+  return box;
+}
+
+function retryButton(id: string): HTMLElement {
+  const choices = el("div", "choices");
+  const button = el("button", "button", "Retry");
+  button.type = "button";
+  button.dataset.retry = id;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await api(`/api/sessions/${id}/retry`, "POST");
+    } catch (error) {
+      tellProblem(error);
+    }
+    void readReport();
+  });
+  choices.append(button);
+  return choices;
+}
+
+/** What the user can do about a session without opening it. */
+function reportActions(row: ReportSession, cards: Map<string, HTMLElement>): HTMLElement[] {
+  const { id, ask } = row;
+  return [
+    ...row.approvals.map((request) => reportCard(cards, `approval ${request.id}`, () => approvalCard(request))),
+    ...(ask ? [reportCard(cards, `ask ${id} ${JSON.stringify(ask)}`, () => reportAsk(id, ask))] : []),
+    ...row.proposals.map((item) => reportCard(cards, `proposal ${item.id}`, () => proposalNode(item, id))),
+    ...(row.canRetry ? [retryButton(id)] : []),
+  ];
+}
+
+function reportTime(row: ReportSession): string {
+  if (row.group === "working") return row.runningSince === null ? "" : `for ${duration(report!.until - row.runningSince)}`;
+  return row.group === "finished" ? clock(row.at) : `since ${clock(row.at)}`;
+}
+
+/** The line that names a session and says where it stands; a click opens the session. */
+function reportRow(row: ReportSession): HTMLElement {
+  const button = el("button", "report-row");
+  button.type = "button";
+  button.dataset.session = row.id;
+  button.title = "Open this session";
+  const words = el("span", "grow");
+  words.append(el("span", "title", row.title));
+  // That it finished is plain from where it stands and from its dot.
+  if (row.group !== "finished" || row.stopped || row.archived) words.append(el("span", "state", row.state));
+  const waitsForUsage = row.group === "stuck" && app.sessions.some(({ id, usageWait }) => id === row.id && usageWait);
+  const stopIsAll = row.stopped && row.group !== "needs_you";
+  button.append(el("span", `dot ${waitsForUsage ? "waiting_for_usage" : stopIsAll ? "stopped" : GROUP_DOTS[row.group]}`), words, el("span", "time", reportTime(row)));
+  button.addEventListener("click", () => void openSession(row.id));
+  return button;
+}
+
+/** How long the work took, what it changed and where it ran, in one line; null when none of it is known. */
+function reportFacts(row: ReportSession, workedMs: number, filesEdited: number, home: string | null): HTMLElement | null {
+  const accounts = row.accounts.length > 0 ? row.accounts : home === null ? [app.sessions.find(({ id }) => id === row.id)?.accountId ?? ""].filter(Boolean) : [];
+  const facts = [
+    workedMs >= 60_000 ? `worked ${duration(workedMs)}` : "",
+    filesEdited > 0 ? `edited ${filesEdited} ${filesEdited === 1 ? "file" : "files"}` : "",
+    row.ownFolder || row.filesEdited > 0 ? folderWords(folders.get(row.id) ?? null) : "",
+    accounts.length === 1 && accounts[0] === home ? "" : accountWords(accounts.map(accountLabel)),
+  ].filter(Boolean);
+  return facts.length > 0 ? el("p", "facts", capital(facts.join(" · "))) : null;
+}
+
+function reportChecks(row: ReportSession): HTMLElement[] {
+  return row.checks.map(({ text, ok }) => {
+    const line = el("p", `check ${ok ? "ok" : "open"}`);
+    line.append(icon(ok ? "check" : "alert"), el("span", undefined, text));
+    return line;
+  });
+}
+
+const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
+
+/** What a session's agent said: its recap, and the end of its last reply where the recap does not cover that. */
+function reportSaid({ recap, lastWords }: ReportSession): HTMLElement[] {
+  return present([recap ? reportText(recap) : null, recap && lastWords ? el("p", "last-reply", "Its last reply:") : null, lastWords ? reportText(lastWords) : null]);
+}
+
+/** A sub-session under its lead: where it stands, what it left open, and what the user can do about it. */
+function reportSub(row: ReportSession, lead: ReportSession, cards: Map<string, HTMLElement>): HTMLElement {
+  const node = el("div", "report-sub");
+  const said = row.group === "finished" ? reportSaid(row) : [];
+  const home = lead.accounts.at(-1) ?? app.sessions.find(({ id }) => id === lead.id)?.accountId ?? null;
+  node.append(...present([reportRow(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
+  return node;
+}
+
+/** A lead session with what it said, what it left open, what it asks of the user, and its sub-sessions. */
+function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, cards: Map<string, HTMLElement>): HTMLElement {
+  const node = el("article", "report-entry");
+  node.dataset.group = group;
+  node.append(
+    ...present([
+      reportRow(lead),
+      ...reportSaid(lead),
+      ...reportChecks(lead),
+      ...reportActions(lead, cards),
+      reportFacts(lead, workedMs, filesEdited, null),
+    ]),
+  );
+  // One that is done, with nothing left open or put away by its lead since, needs no line of its own.
+  const settled = subs.filter((sub) => sub.group === "finished" && !sub.stopped && (sub.archived || sub.checks.every(({ ok }) => ok)));
+  node.append(...subs.filter((sub) => !settled.includes(sub)).map((sub) => reportSub(sub, lead, cards)));
+  if (settled.length === 0) return node;
+  const fold = el("details", "report-fold");
+  fold.open = unfoldedLeads.has(lead.id);
+  fold.addEventListener("toggle", () => (fold.open ? unfoldedLeads.add(lead.id) : unfoldedLeads.delete(lead.id)));
+  const summary = el("summary");
+  summary.append(icon("chevron"), el("span", "grow", `${settled.length} sub-session${settled.length === 1 ? "" : "s"} done: ${settled.map((sub) => sub.title).join(", ")}`));
+  fold.append(summary, ...settled.map((sub) => reportSub(sub, lead, cards)));
+  node.append(fold);
+  return node;
+}
+
+/** What has waited since before the report's start, as rows that open the session. */
+function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
+  if (earlier.length === 0) return [];
+  const rows = earlier.map((item) => {
+    const row = el("button", "attention-row");
+    row.type = "button";
+    row.dataset.session = item.id;
+    const words = el("span", "grow");
+    words.append(el("span", "title", item.title), el("span", "reason", `${item.state} Since ${when(item.at)}.`));
+    row.append(el("span", "dot"), words);
+    row.addEventListener("click", () => void openSession(item.id));
+    return row;
+  });
+  return [el("h2", undefined, "Waiting since before that"), ...rows];
+}
+
+function renderReport(): void {
+  if (!report) return;
+  const { entries, earlier } = report;
+  const cards = new Map<string, HTMLElement>();
+  const focused = reportList.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+  const groups = (Object.keys(GROUP_TITLES) as ReportGroup[]).flatMap((group) => {
+    const inGroup = entries.filter((entry) => entry.group === group);
+    return inGroup.length > 0 ? [el("h2", undefined, GROUP_TITLES[group]), ...inGroup.map((entry) => reportEntry(entry, cards))] : [];
+  });
+  const nothing = el("p", "empty", "No session did anything in that time. Pick an earlier start to see more.");
+  showRows(reportList, [...(entries.length > 0 ? groups : [nothing]), ...earlierRows(earlier)]);
+  reportCards = cards;
+  // A card that is kept moves into the entry drawn anew, which takes the focus from it.
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  $("report-counts").textContent = countWords(entries.map((entry) => entry.group));
+  if (document.activeElement !== reportStart) showStart();
+  const leftAt = presence()?.leftAt ?? null;
+  reportSinceLeft.hidden = leftAt === null || leftAt === reportSince;
+}
+
+/** Puts the report's start in the field. Never while the user types there: a browser then forgets the digits typed so far. */
+function showStart(): void {
+  reportStart.max = fieldTime(Date.now());
+  reportStart.value = fieldTime(reportSince);
+}
+
+function startReportAt(since: number): void {
+  clearTimeout(startSoon);
+  reportSince = since;
+  showStart();
+  void readReport();
+}
+
+/** Reads the report from the start in the field, unless that is not a whole time yet, or the one it has. */
+function takeStart(): void {
+  clearTimeout(startSoon);
+  if (reportView.hidden || !reportStart.validity.valid || reportStart.value === fieldTime(reportSince)) return;
+  reportSince = new Date(reportStart.value).getTime();
+  void readReport();
+}
+
+reportToggle.addEventListener("click", toggleReport);
+$("report-close").addEventListener("click", toggleReport);
+$("report-range").addEventListener("submit", (event) => event.preventDefault());
+$("report-range").querySelectorAll<HTMLButtonElement>("[data-hours]").forEach((button) => {
+  button.addEventListener("click", () => startReportAt(Date.now() - Number(button.dataset.hours) * 60 * 60 * 1000));
+});
+reportSinceLeft.addEventListener("click", () => startReportAt(presence()?.leftAt ?? reportSince));
+// Each digit typed makes another valid time, such as the year 20 on the way to 2026.
+reportStart.addEventListener("input", () => {
+  clearTimeout(startSoon);
+  startSoon = setTimeout(takeStart, START_SETTLE_MS);
+});
+// Browsers send no form on Enter in a field for a time.
+reportStart.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") takeStart();
+});
+reportStart.addEventListener("blur", () => {
+  takeStart();
+  showStart();
+});
+// Before the page's other listeners, so that Esc closes a menu or a dialog over the report and not both.
+document.addEventListener(
+  "keydown",
+  (event) => {
+    if (event.key !== "Escape" || reportView.hidden || contextMenu || !accountsPopover.hidden || document.querySelector("dialog[open]")) return;
+    if (event.target instanceof HTMLInputElement && event.target !== reportStart && event.target.value) return;
+    event.stopPropagation();
+    toggleReport();
+  },
+  true,
+);
+for (const sign of ["pointermove", "pointerdown", "keydown", "wheel"]) document.addEventListener(sign, noteUser, { capture: true, passive: true });
+addEventListener("focus", noteUser);
+
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 const engineEvents = new EventSource(`/api/events${kerflApp ? "?app=1" : ""}`);
 // Also after the engine restarted, which then knows nothing of it.
@@ -4202,4 +4629,5 @@ engineEvents.onmessage = (message) => {
 void refresh().then(() => {
   const first = app.sessions.find((session) => session.id === clickedSession) ?? app.sessions[0];
   if (first) void openSession(first.id);
+  void offerReport(false).catch(() => {});
 });

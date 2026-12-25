@@ -128,6 +128,8 @@ list more than one account of a vendor: some forbid getting around usage limits.
   you get the report. [Sub-sessions](#sub-sessions)
 - **It tells you when it needs you.** A macOS notification comes when a session ends, asks something or runs out; a click opens
   it. **Needs attention** in the side panel lists the same. [Notifications](#notifications)
+- **It tells you what happened while you were away.** After a night of work one page lists what needs you, what is stuck and
+  what finished, and you can answer from there. [Morning report](#morning-report)
 
 ## Security
 
@@ -275,6 +277,46 @@ not ship a copy. Without the Claude app the page uses the system font.
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
 - **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
   Claude Code gives its newer models no to-do tool of their own.
+
+## Morning report
+
+One page on what every session did while you were away. When you come back, a line above the conversation offers it, such as
+"While you were away since 22:14: 2 need you, 1 stuck, 3 finished." **Morning report** at the top of the sidebar and ⌘ J open
+it at any time; Esc or ⌘ J again goes back to the session, which stays as you left it.
+
+- **Away** means that KerfL saw nothing of you for 3 hours: no pointer, no key, no scrolling, no window brought to the front,
+  and no message sent. The report starts at the last of these. An offer you neither opened nor closed keeps its start, so a
+  short look at 3 in the night does not hide the hours before it. Nothing is offered when nothing happened.
+- **Another start time**: pick one at the top of the report, or **12 hours**, **24 hours** or **3 days**. **Since you left**
+  goes back to your last absence. Before KerfL has seen one, the report starts 12 hours ago.
+- **One entry per lead session**, with its sub-sessions folded under it. The entry stands where its most urgent session does:
+  1. **Needs you**: an approval, a question, a plan, a choice of model, or a proposed task.
+  2. **Stuck**: a failed turn, a finish line not met, a sub-session that is blocked, a session out of usage, with the time it
+     goes on, one that has shown nothing for 30 minutes (60 in the middle of a step), or one you stopped and left at that.
+  3. **Finished**: what is now true and what was not done or checked, in the agent's own words from the box under its last
+     reply. Without one, or when the agent replied again since, you see the end of its last reply.
+  4. **Still working**: on what, and for how long.
+- **A sub-session that was stopped** says so, and also when it was its lead that stopped it, which KerfL cannot tell for a
+  Codex lead. It does not make its lead's entry stuck, since whoever stopped it knows.
+- **Act on it there**: allow or deny, answer a question, press one of the buttons an agent offered or write your own answer,
+  start or dismiss a proposed task, try a failed turn again. A click on a title opens the session.
+- **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its
+  folder.
+- **Waiting since before that**, at the end, names what already waited on you or was stuck before the start time, up to a
+  week back.
+
+The report is put together from what KerfL has recorded. It asks no model, so it costs no usage, and it is only as good as
+what the agents wrote.
+
+What it cannot do:
+
+- The time worked is approximate. It comes from the times of messages and steps, and a gap of over an hour counts as a wait.
+- The number of edited files covers the agent's own editing tools, not what a command in the shell changed. What git says
+  about the folder does include that.
+- Each browser, and the app's window, notices for itself when you were away. Only a message you sent counts in all of them.
+- A question in the last sentence of a reply is recognised by its question mark, so one further up is missed.
+- Archived sessions are left out, but an archived sub-session still shows under its lead. Reviewers are left out too; their
+  result stands with the work they looked at.
 
 ## Notifications
 

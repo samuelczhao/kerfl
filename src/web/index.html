@@ -17,6 +17,7 @@
         <div class="side-actions">
           <button id="new-session" class="side-action" type="button"><span data-icon="plus"></span>New</button>
           <button id="search-toggle" class="side-action" type="button"><span data-icon="search"></span>Search</button>
+          <button id="report-toggle" class="side-action" type="button" title="What every session did while you were away (⌘J)"><span data-icon="sunrise"></span>Morning report</button>
           <button id="claude-app-import" class="side-action" type="button" title="Open the Claude app's sessions here with their whole conversations. Again later to bring over what was said there since."><span data-icon="arrow-down"></span>From Claude app</button>
           <input id="search" type="search" placeholder="Search sessions" aria-label="Search sessions" hidden />
         </div>
@@ -40,6 +41,8 @@
           <button id="chapters" class="icon-button" type="button" title="Chapters" data-icon="chapters" hidden></button>
           <button id="toggle-panel" class="icon-button" type="button" title="Show or hide the side panel" data-icon="panel"></button>
         </header>
+
+        <div id="away-banner" class="notice usage" role="status" hidden></div>
 
         <div id="find-bar" role="search" hidden>
           <input id="find-input" type="text" placeholder="Find in conversation" aria-label="Find in conversation" />
@@ -112,6 +115,30 @@
 
       <aside id="panel" aria-label="Session details"></aside>
 
+      <section id="report-view" aria-labelledby="report-title" tabindex="-1" hidden>
+        <header id="report-bar">
+          <button id="report-sidebar" class="icon-button" type="button" title="Show sidebar" data-icon="sidebar" hidden></button>
+          <h1 id="report-title">Morning report</h1>
+          <span id="report-counts"></span>
+          <span class="spacer"></span>
+          <button id="report-close" class="icon-button" type="button" title="Back to the session (Esc)" data-icon="close"></button>
+        </header>
+        <div id="report-scroll">
+          <div id="report-body" class="column">
+            <form id="report-range">
+              <label for="report-start">What your sessions did since</label>
+              <input id="report-start" type="datetime-local" min="2000-01-01T00:00" required />
+              <button id="report-away" class="link-button" type="button" hidden>Since you left</button>
+              <button class="link-button" type="button" data-hours="12">12 hours</button>
+              <button class="link-button" type="button" data-hours="24">24 hours</button>
+              <button class="link-button" type="button" data-hours="72">3 days</button>
+            </form>
+            <p id="report-problem" role="alert" hidden></p>
+            <div id="report-list"></div>
+          </div>
+        </div>
+      </section>
+
       <div id="sidebar-resizer" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" title="Drag to resize. Double-click to reset." tabindex="0"></div>
       <div id="accounts-popover" class="accounts-popover" role="dialog" aria-label="Accounts" hidden></div>
       <div id="panel-resizer" class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize side panel" title="Drag to resize. Double-click to reset." tabindex="0"></div>
@@ -129,6 +156,7 @@
         <dt>⌘ N</dt><dd>New session</dd>
         <dt>⌘ ⇧ N</dt><dd>New session in a chosen folder or account</dd>
         <dt>⌘ K</dt><dd>Search sessions</dd>
+        <dt>⌘ J</dt><dd>Morning report, or back to the session</dd>
         <dt>⌘ F</dt><dd>Find in this conversation</dd>
         <dt>⌘ ⇧ ] &nbsp;/&nbsp; ⌘ ⇧ [</dt><dd>Next / previous session</dd>
         <dt>⌘ B</dt><dd>Show or hide the sidebar</dd>
