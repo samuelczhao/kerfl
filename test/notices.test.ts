@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writePowerTools } from "../scripts/stand-in.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
@@ -391,7 +392,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
   );
   writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: [{ id: "a", vendor: "claude", configDir: join(home, "a") }] }));
   engine = Bun.spawn([process.execPath, join(import.meta.dir, "../src/server/index.ts")], {
-    env: { ...process.env, PATH: `${join(folder, "bin")}:${process.env.PATH}`, KERFL_HOME: home, PORT: String(port), NODE_ENV: "production" },
+    env: { ...process.env, PATH: `${join(folder, "bin")}:${process.env.PATH}`, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(folder, "power")), PORT: String(port), NODE_ENV: "production" },
     stdout: "ignore",
     stderr: "inherit",
   });
