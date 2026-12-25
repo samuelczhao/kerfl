@@ -3,6 +3,7 @@ import { afterAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { KeepAwake } from "../src/server/awake.ts";
 import { MacSleep, readPower, REFUSED } from "../src/server/mac-sleep.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-mac-sleep-"));
@@ -150,6 +151,54 @@ test("a setting that could not be undone is kept on record until it is", async (
   expect(await after.switchSleepOn()).toBe(true);
   expect(sleepOff()).toBe(false);
   expect(after.leftSleepOff()).toBe(false);
+});
+
+test("what an earlier KerfL left is undone before sleep is switched off anew, so the new switch stays on record", async () => {
+  const { mac, sleepOff, note, write, log } = makeMac();
+  write("sleep", "1");
+  write("sleep-switched-off", "left by an earlier KerfL");
+  const held = mac();
+  const awake = new KeepAwake(held, { keepAwake: true, onBattery: true, batteryFloor: 30 });
+  const work = { working: 1, waitingOnUser: 0, quietTerminals: 0, next: null };
+  const switches = () => log().filter((line) => line.startsWith("pmset -a"));
+  for (let looks = 0; looks < 200 && switches().length < 2; looks++) {
+    awake.look(work);
+    await Bun.sleep(10);
+  }
+  await Bun.sleep(300);
+  expect(switches()).toEqual(["pmset -a disablesleep 0", "pmset -a disablesleep 1"]);
+  expect(sleepOff()).toBe(true);
+  expect(readFileSync(note, "utf8")).toContain("KerfL switched this Mac's sleep off");
+  // A KerfL that starts after this one and its watcher were lost together still knows what to undo.
+  expect(mac().leftSleepOff()).toBe(true);
+
+  awake.release();
+  await until(() => !sleepOff() && !existsSync(note));
+});
+
+test("sleep is not switched off while an undo is under way or has failed", async () => {
+  const { mac, sleepOff, note, write, allowSudo } = makeMac();
+  write("sleep", "1");
+  write("sleep-switched-off", "left by an earlier KerfL");
+  write("no-sudo");
+  const held = mac();
+  const failing = held.switchSleepOn();
+  expect(held.switchSleepOff()).toBeNull();
+  expect(await failing).toBe(false);
+  expect(held.switchSleepOff()).toBeNull();
+  expect(held.leftSleepOff()).toBe(true);
+
+  allowSudo();
+  const undoing = held.switchSleepOn();
+  expect(held.switchSleepOff()).toBeNull();
+  expect(held.leftSleepOff()).toBe(false);
+  expect(await undoing).toBe(true);
+  const holder = held.switchSleepOff()!;
+  await until(sleepOff);
+  expect(existsSync(note)).toBe(true);
+  holder.kill();
+  await holder.exited;
+  expect(sleepOff()).toBe(false);
 });
 
 test("tells sleep that somebody else switched off from its own", async () => {

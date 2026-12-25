@@ -65,6 +65,7 @@ export function readPower(text: string): Omit<Power, "sleepOff"> | null {
  */
 export class MacSleep {
   private watcher: Bun.Subprocess | null = null;
+  private undoing = false;
   private readonly note: string;
 
   constructor(
@@ -85,9 +86,12 @@ export class MacSleep {
     return this.caffeinate("-s");
   }
 
-  /** Switches the Mac's sleep off until the holder is killed, or KerfL is gone or silent. Exits with `REFUSED` when it may not. */
+  /**
+   * Switches the Mac's sleep off until the holder is killed, or KerfL is gone or silent. Exits with `REFUSED` when it may
+   * not. Gives null while an earlier switch is not undone yet: that undo takes away the note, which has to be this one's.
+   */
   switchSleepOff(): Holder | null {
-    if (this.watcher) return null;
+    if (this.watcher || this.undoing || existsSync(this.note)) return null;
     writeFileSync(this.note, `KerfL switched this Mac's sleep off on ${new Date().toISOString()} and switches it on again by itself.\nBy hand: sudo pmset -a disablesleep 0\n`);
     const watcher = this.start(["/bin/bash", "-c", WATCHER, "kerfl-sleep", this.tool("sudo"), this.tool("pmset"), this.tool("ioreg"), this.note, String(this.silenceSeconds)], {
       stdin: "pipe",
@@ -112,17 +116,22 @@ export class MacSleep {
     };
   }
 
-  /** Whether KerfL switched the Mac's sleep off and nothing is left that will switch it on again. */
+  /** Whether KerfL switched the Mac's sleep off and nothing is there that will switch it on again. */
   leftSleepOff(): boolean {
-    return !this.watcher && existsSync(this.note);
+    return !this.watcher && !this.undoing && existsSync(this.note);
   }
 
   /** Switches the Mac's sleep on again after a KerfL that could not. Returns whether that worked. */
   async switchSleepOn(): Promise<boolean> {
-    const run = this.start([this.tool("sudo"), "-n", this.tool("pmset"), "-a", "disablesleep", "0"], { timeout: READ_TIMEOUT_MS });
-    if (!run || (await run.exited) !== 0) return false;
-    rmSync(this.note, { force: true });
-    return true;
+    this.undoing = true;
+    try {
+      const run = this.start([this.tool("sudo"), "-n", this.tool("pmset"), "-a", "disablesleep", "0"], { timeout: READ_TIMEOUT_MS });
+      if (!run || (await run.exited) !== 0) return false;
+      rmSync(this.note, { force: true });
+      return true;
+    } finally {
+      this.undoing = false;
+    }
   }
 
   /** What the Mac runs on, or null when macOS does not say. `sleepOff` is only looked up on battery and when asked for. */
