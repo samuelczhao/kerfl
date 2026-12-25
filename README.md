@@ -98,8 +98,23 @@ Agents send their own through KerfL too, so that you can tell which session one 
 
 These show with KerfL in front too. With the window closed they come from KerfL's window app, which keeps running in the
 Dock. After **Quit KerfL**, the engine shows them through the app's own program, which posts one and exits without a
-window; macOS files it under KerfL all the same, and a click starts KerfL on that session. When macOS does not take one, or
-the engine runs without the app and no page is open, it waits and shows when a window next opens.
+window; macOS files it under KerfL all the same, and a click starts KerfL on that session. When the engine runs without the
+app and no page is open, a notification waits and shows when a window next opens.
+
+**When macOS does not let KerfL notify**, KerfL says so once above the message box, and the engine's log
+(`~/.kerfl/engine.log`) has macOS's reason. Turn notifications on in System Settings → Notifications → KerfL. KerfL keeps what
+agents and scripts sent meanwhile, the last 5 of each session, and shows it when you come back to its window. The agent or
+script is told whether its notification went out or was kept, and why. macOS asks for permission once and then keeps the
+answer under the app's id: in a test with an app signed the way KerfL is, a permission outlived new builds. To see what
+macOS allows:
+
+```sh
+~/Applications/KerfL.app/Contents/MacOS/KerfL --notify-status
+```
+
+This starts nothing. `denied` means that notifications are off in System Settings, and `not determined` that macOS has no
+answer from you yet; KerfL's window asks when it next has something to show. A build from before this flag starts KerfL
+instead, so use it only on a newer one.
 
 - The same message from a session shows once, until the session has not said it for 5 minutes. A session can show 5
   notifications in 5 minutes; the agent or script is told when one is left out.
@@ -355,12 +370,12 @@ never reaches another.
 | Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
-| Notifications from agents and scripts: limits, and who shows them | `src/server/notices.ts` |
+| Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |
 | Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
-| Posting a notification, from the window app or on its own for the engine | `mac/notice.swift` |
+| Posting a notification, from the window app or on its own for the engine, and what macOS allows | `mac/notice.swift` |
 
 KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
 and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.

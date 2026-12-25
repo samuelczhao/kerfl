@@ -3,6 +3,7 @@ import hljs from "highlight.js/lib/common";
 import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
+import type { Refusal } from "../server/notices.ts";
 import type { Notice } from "../server/store.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
@@ -34,6 +35,8 @@ interface AppState {
   home: string;
   /** Where KerfL makes the worktrees of sub-sessions. */
   worktreeRoot: string;
+  /** What macOS says when it does not let KerfL notify, null when it does, and left out until KerfL has heard. */
+  notificationsBlocked?: string | null;
 }
 
 interface SessionDetail {
@@ -106,6 +109,7 @@ const turnFooter = $("turn-footer");
 const chaptersButton = $("chapters");
 const banner = $("banner");
 const usageBanner = $("usage-banner");
+const notifyBanner = $("notify-banner");
 const approvalsEl = $("approvals");
 const titleEl = $("session-title");
 const titleInput = $<HTMLInputElement>("title-input");
@@ -2704,36 +2708,73 @@ interface NotifyOptions {
 }
 
 interface KerflApp {
-  notify(title: string, body: string, session: string, key: string, always: boolean): void;
+  /** Resolves with why macOS did not take it, and with nothing when it did or the app left it out. */
+  notify(title: string, body: string, session: string, key: string, always: boolean): Promise<Refusal | null | undefined>;
+  /** Resolves with macOS's word for whether KerfL may notify. An app from before this page has no such call, and does not say what became of a notification. */
+  notifyStatus?(): Promise<string>;
 }
 
 /** What KerfL's own window offers its page, or undefined in a browser. */
 const kerflApp = (window as { kerflApp?: KerflApp }).kerflApp;
 const canNotify = () => Boolean(kerflApp) || ("Notification" in window && Notification.permission === "granted");
 
-/** A macOS notification through the KerfL app, or the browser's when KerfL is open in a browser and in the background. */
-function notify(title: string, body: string, sessionId: string, { key = null, always = false }: NotifyOptions = {}): void {
-  if (kerflApp) {
-    kerflApp.notify(title, body, sessionId, key ?? "", always);
-    return;
-  }
-  if (!canNotify() || (!always && !document.hidden && document.hasFocus())) return;
+/**
+ * A macOS notification through the KerfL app, or the browser's when KerfL is open in a browser and in the background.
+ * Resolves with why macOS did not take it, or null.
+ */
+async function notify(title: string, body: string, sessionId: string, { key = null, always = false }: NotifyOptions = {}): Promise<Refusal | null> {
+  if (kerflApp) return (await kerflApp.notify(title, body, sessionId, key ?? "", always)) ?? null;
+  if (!canNotify() || (!always && !document.hidden && document.hasFocus())) return null;
   // Without `renotify`, one that takes the place of another comes without a sound or a banner.
   const shown = new Notification(title, { body, tag: key ?? sessionId, ...(key ? { renotify: true } : {}) });
   shown.onclick = () => {
     window.focus();
     void openSession(sessionId);
   };
+  return null;
 }
+
+/** Tells the engine what became of the notification `id`, or without one only whether macOS lets KerfL notify. */
+const reportNotice = (refusal: Refusal | null, id: number | null = null) => api("/api/notices/report", "POST", { id, refusal, inApp: Boolean(kerflApp) });
 
 /**
  * Shows what agents and their scripts want the user to know. The engine gives each notice to one page only. It shows
- * with KerfL in front too, because what a script reports is nowhere else to be seen.
+ * with KerfL in front too, because what a script reports is nowhere else to be seen. An app that does not say what became
+ * of a notice leaves them to the engine.
  */
 async function showNotices(): Promise<void> {
-  if (!canNotify()) return;
+  if (!canNotify() || (kerflApp && !kerflApp.notifyStatus)) return;
   const { notices } = await api<{ notices: Notice[] }>("/api/notices/take", "POST");
-  for (const notice of notices) notify(notice.title, notice.text, notice.sessionId, { key: String(notice.id), always: true });
+  await Promise.all(notices.map(async (notice) => reportNotice(await notify(notice.title, notice.text, notice.sessionId, { key: String(notice.id), always: true }), notice.id)));
+}
+
+/** Asks macOS whether KerfL may notify. When it does again, the engine has what it kept shown. */
+async function checkNotifyStatus(): Promise<void> {
+  const status = await kerflApp?.notifyStatus?.();
+  if (status === "denied") await reportNotice({ reason: status, allowed: false });
+  if (status === "authorized" || status === "provisional") await reportNotice(null);
+}
+
+const NOTIFY_TOLD_KEY = "kerfl.notify-told";
+
+/** Says that macOS does not let KerfL notify, until the user closes it or turns notifications on. */
+function renderNotifyBanner(): void {
+  const blocked = app.notificationsBlocked;
+  if (blocked === null) localStorage.removeItem(NOTIFY_TOLD_KEY);
+  notifyBanner.hidden = !blocked || localStorage.getItem(NOTIFY_TOLD_KEY) !== null;
+  if (notifyBanner.hidden) return;
+  const text = el("span", "usage-text");
+  text.append(
+    el("strong", undefined, "macOS does not let KerfL show notifications."),
+    " Turn them on in System Settings → Notifications → KerfL. What your sessions and their scripts sent you is kept, and shows then.",
+  );
+  const close = iconButton("close", "Don't say this again");
+  close.addEventListener("click", () => {
+    localStorage.setItem(NOTIFY_TOLD_KEY, "1");
+    renderNotifyBanner();
+  });
+  notifyBanner.title = `macOS says: ${blocked}`;
+  notifyBanner.replaceChildren(text, close);
 }
 
 /** What changed in a top-level session that the user would want to hear about when KerfL is not in front. */
@@ -2757,7 +2798,10 @@ function notifyChanges(before: SessionRow[], after: SessionRow[]): void {
     const was = previous.get(session.id);
     const news = was ? newsFor(was, session) : null;
     const shown = news && besideNotice(news, session.activity === "idle", session.notice, Date.now());
-    if (shown) notify(session.title, shown.body, session.id, { key: shown.replaces });
+    if (!shown) continue;
+    void notify(session.title, shown.body, session.id, { key: shown.replaces })
+      .then((refusal) => refusal && reportNotice(refusal))
+      .catch(() => {});
   }
 }
 
@@ -3057,6 +3101,7 @@ async function refresh(): Promise<void> {
   if (mine && current && titleInput.hidden) current = { ...current, title: mine.title };
   renderSessions();
   renderControls();
+  renderNotifyBanner();
 }
 
 async function forkCurrent(): Promise<void> {
@@ -3663,6 +3708,8 @@ function prepareReply(): void {
 }
 addEventListener("focus", () => {
   if (endedUnseen && endedUnseen === current?.id) prepareReply();
+  // The user may come back from turning notifications on.
+  if (app.notificationsBlocked) void checkNotifyStatus().catch(() => {});
 });
 promptEl.addEventListener("pointerdown", () => prepareTurn(false));
 
@@ -4125,7 +4172,10 @@ $("new-form").addEventListener("submit", async (event) => {
 });
 
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-new EventSource(`/api/events${kerflApp ? "?app=1" : ""}`).onmessage = (message) => {
+const engineEvents = new EventSource(`/api/events${kerflApp ? "?app=1" : ""}`);
+// Also after the engine restarted, which then knows nothing of it.
+engineEvents.onopen = () => void checkNotifyStatus().catch(() => {});
+engineEvents.onmessage = (message) => {
   if (message.data === "notices") return void showNotices().catch(() => {});
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => void refresh(), 150);

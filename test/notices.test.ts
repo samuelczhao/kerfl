@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
-import { appProgram, FLOOD_MS, MAX_NOTICES, Notices, postThrough, REPEAT_MS, type PostNotice } from "../src/server/notices.ts";
+import { appProgram, FLOOD_MS, MAX_NOTICES, Notices, postThrough, REPEAT_MS, type PostNotice, type Refusal } from "../src/server/notices.ts";
 import { LEAD_GUIDANCE, sessionGuidance, SUB_GUIDANCE } from "../src/server/roles.ts";
 import { Store, type Notice } from "../src/server/store.ts";
 import { besideNotice, LAST_WORD_MS, SAME_EVENT_MS } from "../src/web/news.ts";
@@ -21,19 +21,32 @@ function script(name: string, text: string): string {
 
 function setup(post: PostNotice | null = null, windowMs = 20) {
   const store = new Store(":memory:");
-  const notices = new Notices(store, post, windowMs);
+  const changes = { count: 0 };
+  const notices = new Notices(store, post, () => changes.count++, windowMs);
   const newSession = (title: string) => store.createSession({ title, cwd: "/tmp", vendor: "claude", accountId: "a", model: null, access: "full" }).id;
-  return { store, notices, newSession, id: newSession("Ship the release") };
+  return { store, notices, changes, newSession, id: newSession("Ship the release") };
 }
 
-/** Collects what is shown without a window. */
-function poster(works = true) {
+const DENIED: Refusal = { reason: "denied", allowed: false };
+const SENT = "KerfL sent it to the user as a notification.";
+
+/** Shows notices without a window, unless `mac.refusal` says why macOS does not take them. */
+function poster(refusal: Refusal | null = null) {
+  const mac = { refusal, tries: 0 };
   const shown: Notice[] = [];
   const post: PostNotice = async (notice) => {
-    if (works) shown.push(notice);
-    return works;
+    mac.tries++;
+    if (!mac.refusal) shown.push(notice);
+    return mac.refusal;
   };
-  return { shown, post, texts: () => shown.map((notice) => notice.text) };
+  return { mac, shown, post, texts: () => shown.map((notice) => notice.text) };
+}
+
+/** Takes the waiting notices and reports on them, as a page does; `refusal` is what macOS says to each. */
+function takeAndReport(notices: Notices, refusal: Refusal | null = null, inApp = true): Notice[] {
+  const taken = notices.take();
+  for (const notice of taken) notices.report(notice.id, refusal, inApp);
+  return taken;
 }
 
 const said = (list: Notice[]) => list.map((notice) => `${notice.title}: ${notice.text}`);
@@ -42,31 +55,32 @@ test("the notify tool shows the message under the session's title", async () => 
   const { store, notices, id } = setup();
   const engine = new Engine(store, { accounts: [{ id: "a", vendor: "claude" }] } as any, {}, { notices });
   const call = async (args: object) => ((await handleMcp(engine, store, id, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "notify", arguments: args } })) as any).result;
-  notices.listen(true, () => {});
-  expect(await call({ message: " Staging is up. " })).toEqual({ content: [{ type: "text", text: "KerfL shows it to the user." }] });
-  expect(said(notices.take())).toEqual(["Ship the release: Staging is up."]);
+  const taken: Notice[] = [];
+  notices.listen(true, () => taken.push(...takeAndReport(notices)));
+  expect(await call({ message: " Staging is up. " })).toEqual({ content: [{ type: "text", text: SENT }] });
+  expect(said(taken)).toEqual(["Ship the release: Staging is up."]);
   expect((await call({ message: "  " })).isError).toBe(true);
   expect((await call({})).isError).toBe(true);
   const listed = (await handleMcp(engine, store, id, { jsonrpc: "2.0", id: 2, method: "tools/list" })) as any;
   expect(listed.result.tools.map((tool: { name: string }) => tool.name)).toContain("notify");
 });
 
-test("the same message again within a short time shows once, for that session, until it has paused", () => {
+test("the same message again within a short time shows once, for that session, until it has paused", async () => {
   const { notices, id, newSession } = setup();
   const other = newSession("Other");
   notices.add(id, "Still waiting", "script", 0);
-  for (let at = 60_000; at <= 3 * REPEAT_MS; at += 60_000) expect(notices.add(id, "Still waiting", "script", at)).toContain("Not shown again");
+  for (let at = 60_000; at <= 3 * REPEAT_MS; at += 60_000) expect(await notices.add(id, "Still waiting", "script", at)).toContain("Left out");
   notices.add(other, "Still waiting", "script", 1000);
-  expect(said(notices.take())).toEqual(["Ship the release: Still waiting", "Other: Still waiting"]);
+  expect(said(takeAndReport(notices))).toEqual(["Ship the release: Still waiting", "Other: Still waiting"]);
   notices.add(id, "Still waiting", "script", 4 * REPEAT_MS);
   expect(said(notices.take())).toEqual(["Ship the release: Still waiting"]);
 });
 
-test("a session that sends many different messages is held to a few", () => {
+test("a session that sends many different messages is held to a few", async () => {
   const { notices, id } = setup();
   for (let n = 0; n < MAX_NOTICES; n++) notices.add(id, `Step ${n}`, "script", n);
-  expect(() => notices.add(id, "One more", "script", 100)).toThrow(`already showed ${MAX_NOTICES} notifications`);
-  expect(notices.take()).toHaveLength(MAX_NOTICES);
+  await expect(notices.add(id, "One more", "script", 100)).rejects.toThrow(`already sent ${MAX_NOTICES} notifications`);
+  expect(takeAndReport(notices)).toHaveLength(MAX_NOTICES);
   notices.add(id, "One more", "script", FLOOD_MS + 10);
   expect(notices.take().map((notice) => notice.text)).toEqual(["One more"]);
 });
@@ -86,8 +100,8 @@ test("with the window open its page shows a notice, and nothing else does", asyn
   const taken: Notice[] = [];
   let browser = 0;
   notices.listen(false, () => browser++);
-  const close = notices.listen(true, () => taken.push(...notices.take()));
-  notices.add(id, "Built", "agent");
+  const close = notices.listen(true, () => taken.push(...takeAndReport(notices)));
+  expect(await notices.add(id, "Built", "agent")).toBe(SENT);
   await Bun.sleep(60);
   expect([taken.length, shown.length, browser]).toEqual([1, 0, 0]);
   close();
@@ -100,44 +114,131 @@ test("a window that does not fetch a notice in time does not lose it", async () 
   const { texts, post } = poster();
   const { notices, id } = setup(post);
   notices.listen(true, () => {});
-  notices.add(id, "Built", "agent");
+  const answer = notices.add(id, "Built", "agent");
   expect(texts()).toEqual([]);
-  await Bun.sleep(60);
+  expect(await answer).toBe(SENT);
   expect(texts()).toEqual(["Built"]);
   expect(notices.take()).toEqual([]);
 });
 
 test("a notice nothing can show now waits for the next window, also over a restart", async () => {
-  const { post } = poster(false);
+  const { post } = poster(DENIED);
   const { store, notices, id } = setup(post);
-  notices.add(id, "Torn down", "script");
-  await Bun.sleep(5);
+  expect(await notices.add(id, "Torn down", "script")).toContain("Kept");
   const restarted = new Notices(store, null);
-  expect(restarted.add(id, "And cleaned up", "script")).toContain("Kept");
+  expect(await restarted.add(id, "And cleaned up", "script")).toContain("Kept");
   const taken: Notice[] = [];
-  restarted.listen(true, () => taken.push(...restarted.take()));
+  restarted.listen(true, () => taken.push(...takeAndReport(restarted)));
   expect(said(taken)).toEqual(["Ship the release: Torn down", "Ship the release: And cleaned up"]);
   let nudged = 0;
   restarted.listen(true, () => nudged++);
   expect(nudged).toBe(0);
 });
 
-test("a deleted session's waiting notices go with it", () => {
+test("a deleted session's waiting notices go with it", async () => {
   const { store, notices, id } = setup();
   notices.add(id, "Torn down", "script");
   store.deleteSessions([id]);
-  expect(store.hasNotices()).toBe(false);
-  expect(() => notices.add(id, "Again", "script")).toThrow();
+  expect(store.listNotices()).toEqual([]);
+  await expect(notices.add(id, "Again", "script")).rejects.toThrow();
 });
 
-test("the app's program is called with the notice, and its exit says whether it was shown", async () => {
+test("a notice macOS refuses is kept, whoever tried to show it, and its sender is told why", async () => {
+  const { mac, post, texts } = poster(DENIED);
+  const { store, notices, changes, id } = setup(post);
+  expect(notices.blocked).toBeUndefined();
+  const refused = await notices.add(id, "Without the window", "script");
+  expect(refused).toContain("not shown");
+  expect(refused).toContain("(denied)");
+  expect(refused).toContain("System Settings → Notifications → KerfL");
+  expect([notices.blocked, changes.count]).toEqual(["denied", 1]);
+
+  const close = notices.listen(true, () => takeAndReport(notices, DENIED));
+  expect(await notices.add(id, "In the window", "agent")).toBe(refused);
+  close();
+  expect(changes.count).toBe(1);
+  expect(store.listNotices().map((notice) => notice.text)).toEqual(["Without the window", "In the window"]);
+  expect(texts()).toEqual([]);
+
+  mac.tries = 0;
+  await notices.add(id, "Still refused", "script");
+  expect(mac.tries).toBe(1);
+  mac.refusal = null;
+  expect(await notices.add(id, "Allowed again", "script")).toBe(SENT);
+  expect(texts()).toEqual(["Without the window", "In the window", "Still refused", "Allowed again"]);
+  expect([notices.blocked, changes.count, store.listNotices().length]).toEqual([null, 2, 0]);
+});
+
+test("what was kept shows in the window as soon as macOS lets KerfL notify again", async () => {
+  const { notices, id } = setup(poster(DENIED).post);
+  const mac: { refusal: Refusal | null } = { refusal: DENIED };
+  const taken: Notice[] = [];
+  notices.listen(true, () => taken.push(...takeAndReport(notices, mac.refusal)));
+  await notices.add(id, "One", "script");
+  await notices.add(id, "Two", "script");
+  taken.length = 0;
+  notices.report(null, DENIED);
+  expect(taken).toEqual([]);
+  mac.refusal = null;
+  notices.report(null, null);
+  expect(said(taken)).toEqual(["Ship the release: One", "Ship the release: Two"]);
+  expect(notices.take()).toEqual([]);
+});
+
+test("a refusal of one notice says nothing of the others, nor of whether KerfL may notify", async () => {
+  const shown: string[] = [];
+  const { store, notices, id } = setup(async ({ text }) => (text === "Odd" ? { reason: "no room", allowed: true } : (shown.push(text), null)));
+  const refused = await notices.add(id, "Odd", "script");
+  expect(refused).toContain("(no room)");
+  expect(refused).not.toContain("System Settings");
+  expect(notices.blocked).toBeUndefined();
+  expect(await notices.add(id, "Even", "script")).toBe(SENT);
+  expect([shown, store.listNotices().map((notice) => notice.text), notices.blocked]).toEqual([["Even"], ["Odd"], null]);
+  notices.report(null, DENIED);
+  notices.report(null, { reason: "no room", allowed: true });
+  expect(notices.blocked).toBe("denied");
+});
+
+test("a window that takes a notice and is gone before it says what became of it does not lose it", async () => {
+  const { shown, post } = poster();
+  const { store, notices, id } = setup(post);
+  let taken = 0;
+  notices.listen(true, () => (taken += notices.take().length));
+  const answer = notices.add(id, "Built", "agent");
+  expect(taken).toBe(1);
+  expect(store.listNotices()).toHaveLength(1);
+  expect(await answer).toBe(SENT);
+  expect([shown.length, store.listNotices().length]).toEqual([1, 0]);
+});
+
+test("without the app, a page that cannot show a notice gets it once, and the sender is not kept waiting", async () => {
+  const { store, notices, changes, id } = setup();
+  let nudged = 0;
+  const close = notices.listen(false, () => {
+    nudged++;
+    notices.take();
+  });
+  expect(await notices.add(id, "Built", "agent")).toContain("nothing has shown it yet");
+  expect([nudged, store.listNotices().length]).toEqual([1, 1]);
+  close();
+  notices.listen(false, () => takeAndReport(notices, null, false));
+  expect(store.listNotices()).toEqual([]);
+  // A browser's own permission says nothing about KerfL's.
+  expect([notices.blocked, changes.count]).toEqual([undefined, 0]);
+});
+
+test("the app's program is called with the notice, and says whether and why macOS did not take it", async () => {
   const out = join(folder, "posted");
   const notice: Notice = { id: 7, sessionId: "s-1", title: 'Say "hi"', text: "it's $HOME; done", at: 0 };
-  expect(await postThrough(script("KerfL-ok", `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\n`))(notice)).toBe(true);
+  expect(await postThrough(script("KerfL-ok", `#!/bin/sh\nprintf '%s\\n' "$@" > '${out}'\n`))(notice)).toBeNull();
   const [flag, json] = readFileSync(out, "utf8").trim().split("\n");
   expect(flag).toBe("--notify");
   expect(JSON.parse(json!)).toEqual({ id: "7", title: 'Say "hi"', body: "it's $HOME; done", session: "s-1" });
-  expect(await postThrough(script("KerfL-refused", "#!/bin/sh\nexit 1\n"))(notice)).toBe(false);
+  const says = (name: string, lines: string) => postThrough(script(`KerfL-${name}`, `#!/bin/sh\n${lines}\n`), 300)(notice);
+  expect(await says("denied", "echo noise from macOS >&2; echo denied >&2; exit 1")).toEqual(DENIED);
+  expect(await says("odd", "echo no room >&2; exit 2")).toEqual({ reason: "no room", allowed: true });
+  expect(await says("silent", "exit 3")).toEqual({ reason: "KerfL's program ended with 3", allowed: true });
+  expect(await says("stuck", "exec sleep 5")).toEqual({ reason: "KerfL's program did not answer (SIGTERM)", allowed: true });
 });
 
 test("only the app the engine is part of is used, never one installed elsewhere", () => {
@@ -307,7 +408,12 @@ afterAll(async () => {
 });
 
 const post = (path: string, payload: unknown = {}) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
-const take = async () => ((await (await post("/api/notices/take")).json()) as { notices: Notice[] }).notices;
+/** Takes the waiting notices and says that they were shown, as a page in a browser does. */
+async function take(): Promise<Notice[]> {
+  const { notices } = (await (await post("/api/notices/take")).json()) as { notices: Notice[] };
+  for (const { id } of notices) await post("/api/notices/report", { id });
+  return notices;
+}
 async function newSession(title: string): Promise<string> {
   const { id } = (await (await post("/api/sessions", { cwd: folder })).json()) as { id: string };
   await fetch(`${base}/api/sessions/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title }) });
@@ -362,4 +468,21 @@ test("the state says what a session sent last, and only scripts on this Mac can 
   expect((await row()).notice).toBeNull();
   expect((await send("Up")).status).toBe(200);
   expect((await row()).notice).toMatchObject({ text: "Up", lastWord: false });
+});
+
+test("a page reports that macOS refused a notification, and every page can read that KerfL may not notify", async () => {
+  const id = await newSession("Refused");
+  const blocked = async () => ((await (await fetch(`${base}/api/state`)).json()) as { notificationsBlocked?: string | null }).notificationsBlocked;
+  expect(await blocked()).toBeUndefined();
+  await take();
+  await fetch(`${base}/api/sessions/${id}/notify`, { method: "POST", body: "Kept" });
+  const { notices } = (await (await post("/api/notices/take")).json()) as { notices: Notice[] };
+  const report = async (payload: unknown) => (await post("/api/notices/report", payload)).status;
+  expect(await report({ id: "7" })).toBe(400);
+  expect(await report({ id: notices[0]!.id, refusal: { allowed: false } })).toBe(400);
+  expect(await report({ id: notices[0]!.id, refusal: DENIED, inApp: true })).toBe(200);
+  expect(await blocked()).toBe("denied");
+  expect(await report({ inApp: true })).toBe(200);
+  expect(await blocked()).toBeNull();
+  expect(said(await take())).toEqual(["Refused: Kept"]);
 });

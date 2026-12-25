@@ -412,7 +412,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   }
   if (name === "notify") {
     if (!engine.notices) throw new Error("Notifications are not available in this KerfL.");
-    return text(engine.notices.add(sessionId, typeof args.message === "string" ? args.message : "", "agent"));
+    return text(await engine.notices.add(sessionId, typeof args.message === "string" ? args.message : "", "agent"));
   }
   if (name === "stop_session") {
     return text(engine.stopChild(sessionId, String(args.session ?? "")) ? "Stopped." : "It was not working.");
