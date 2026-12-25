@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writePowerTools } from "../scripts/stand-in.ts";
 
 /** Routes that answer every method the same way, and only hand out a file. */
 const READ_ONLY = ["/api/attachments/:file", "/fonts/:name"];
@@ -53,7 +54,7 @@ beforeAll(async () => {
   const port = freePort();
   base = `http://127.0.0.1:${port}`;
   server = Bun.spawn([process.execPath, "--preload", join(home, "note-routes.ts"), join(import.meta.dir, "../src/server/index.ts")], {
-    env: { ...process.env, HOME: home, KERFL_HOME: home, PORT: String(port), PATH: `${join(home, "bin")}:${process.env.PATH}`, NODE_ENV: "production" },
+    env: { ...process.env, HOME: home, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), PATH: `${join(home, "bin")}:${process.env.PATH}`, NODE_ENV: "production" },
     stdout: "ignore",
     stderr: "ignore",
   });

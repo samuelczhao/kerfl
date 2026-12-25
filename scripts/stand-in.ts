@@ -202,6 +202,21 @@ export async function buildEngine(root: string, folder: string): Promise<string>
   return engine;
 }
 
+/** macOS's power programs, so that no check touches the sleep of the Mac it runs on. This Mac is always on AC power. */
+const FAKE_POWER_TOOLS = {
+  caffeinate: "exec tail -f /dev/null",
+  pmset: `echo "Now drawing from 'AC Power'"; echo " -InternalBattery-0 (id=1)	80%; charging; 1:00 remaining present: true"`,
+  ioreg: "exit 0",
+  sudo: "exit 1",
+};
+
+/** Writes stand-ins for macOS's power programs into `folder`, for an engine that gets it as KERFL_POWER_TOOLS. */
+export function writePowerTools(folder: string): string {
+  mkdirSync(folder, { recursive: true });
+  for (const [name, script] of Object.entries(FAKE_POWER_TOOLS)) writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return folder;
+}
+
 /** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
 export async function startEngine(binary: string, home: string) {
   seed();
@@ -218,7 +233,7 @@ export async function startEngine(binary: string, home: string) {
   const base = `http://127.0.0.1:${port}`;
   const run = async () => {
     const engine = Bun.spawn([binary], {
-      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, KERFL_HOME: home, PORT: String(port), NODE_ENV: "production" },
+      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
       stdout: "ignore",
       stderr: "inherit",
     });
