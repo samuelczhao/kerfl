@@ -57,6 +57,8 @@ const USAGE_CHECK_TIMEOUT_MS = 90 * 1000;
 const MAX_DEPTH = 3;
 const COMMAND_LIST_TTL_MS = 10 * 60 * 1000;
 const COMMAND_LIST_TIMEOUT_MS = 30 * 1000;
+/** What a conversation says where its turn was stopped, by the user or by the session's lead. */
+export const STOPPED = "Stopped.";
 /** How long a proposed task can still be started. */
 export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
@@ -1899,7 +1901,7 @@ export class Engine {
         }
         if (controller.signal.aborted) {
           this.keepUnseen(sessionId, cutOff.unread);
-          this.system(sessionId, "Stopped.");
+          this.system(sessionId, STOPPED);
           end = "stopped";
           break;
         }
@@ -1974,7 +1976,7 @@ export class Engine {
     if (missing === null && line.condition) {
       const verdict = await this.judgeFinish(session, line.condition, signal);
       if (signal.aborted) {
-        this.system(sessionId, "Stopped.");
+        this.system(sessionId, STOPPED);
         return "stopped";
       }
       if (!verdict) {
@@ -2093,7 +2095,7 @@ export class Engine {
     review = this.store.requireSession(sessionId).review!;
     if (signal.aborted) {
       this.setReview(sessionId, { ...review, state: review.rounds > 0 ? "fixing" : "waiting" });
-      this.system(sessionId, "Stopped.");
+      this.system(sessionId, STOPPED);
       return "stopped";
     }
     if ("failure" in looked) {
@@ -2421,7 +2423,7 @@ export class Engine {
     const outcome = result.outcome;
     if (outcome.status === "ok") return { end: "ok" };
     if (outcome.status === "stopped") {
-      this.system(sessionId, "Stopped.");
+      this.system(sessionId, STOPPED);
       return { end: "stopped" };
     }
     const offline = outcome.status === "error" && UNREACHABLE_TEXT.test(outcome.detail);

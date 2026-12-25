@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ApprovalRequest } from "../src/server/engine.ts";
+import { STOPPED, type ApprovalRequest } from "../src/server/engine.ts";
 import { EARLIER_MS, LONGEST_STEP_MS, morningReport, type ReportEngine } from "../src/server/morning-report.ts";
 import { Store } from "../src/server/store.ts";
 import type { FinishLine, MessageRole, Review, SessionItemBody } from "../src/server/types.ts";
@@ -254,6 +254,49 @@ test("an entry with a sub-session at work is not finished, and one it archived c
   const [entry] = report().entries;
   expect(entry!.group).toBe("working");
   expect(entry!.subs.map((sub) => [sub.title, sub.archived])).toEqual([["Failed one", true], ["Busy one", false]]);
+});
+
+test("a session the user stopped is stuck, not finished, until something is said in it", () => {
+  const { live, session, say, report } = night();
+  const id = session("Cut off");
+  say(id, "user", "Build it.", LEFT + MINUTE);
+  say(id, "assistant", "Should this", LEFT + 2 * MINUTE);
+  say(id, "assistant", "be a button?", LEFT + 3 * MINUTE);
+  say(id, "system", STOPPED, LEFT + 4 * MINUTE);
+  expect(report().entries[0]).toMatchObject({ group: "stuck", lead: { state: "You stopped it before it was done.", stopped: true, at: LEFT + 4 * MINUTE, ask: null } });
+
+  live.set(id, { terminal: true });
+  expect(report().entries[0]).toMatchObject({ group: "working", lead: { stopped: false } });
+  live.delete(id);
+
+  say(id, "user", "Go on.", LEFT + HOUR);
+  say(id, "assistant", "It is built.", LEFT + 2 * HOUR);
+  expect(report().entries[0]).toMatchObject({ group: "finished", lead: { state: "Finished.", stopped: false } });
+});
+
+test("a sub-session that was stopped says so and by whom, and leaves its lead's entry where it is", () => {
+  const { store, session, say, step, answered, report } = night();
+  const lead = answered("Lead", "One part was enough.", LEFT + 3 * HOUR);
+  const byLead = session("Other part", lead);
+  const byUser = session("Third part", lead);
+  for (const id of [byLead, byUser]) say(id, "note", "Build it.", LEFT + MINUTE);
+  step(lead, "mcp__kerfl__stop_session", byLead, LEFT + HOUR);
+  say(byLead, "system", STOPPED, LEFT + HOUR + 2000);
+  say(byUser, "system", STOPPED, LEFT + HOUR + 3000);
+  const states = () => Object.fromEntries(report().entries[0]!.subs.map((sub) => [sub.title, sub.state]));
+  expect(report().entries[0]).toMatchObject({ group: "finished", subs: [{ group: "finished", stopped: true }, { group: "finished", stopped: true }] });
+  expect(states()).toEqual({ "Other part": "Its lead stopped it before it was done.", "Third part": "Stopped before it was done." });
+
+  store.setArchived([byLead], LEFT + 2 * HOUR);
+  expect(states()["Other part"]).toBe("Its lead stopped it before it was done. Archived since.");
+});
+
+test("a session stopped before the start does not count as waiting", () => {
+  const { session, say, report } = night();
+  const id = session("Left alone");
+  say(id, "user", "Build it.", LEFT - 2 * HOUR);
+  say(id, "system", STOPPED, LEFT - HOUR);
+  expect(report()).toMatchObject({ entries: [], earlier: [] });
 });
 
 test("sub-sessions of sub-sessions roll up under the lead, and a reviewer's session is left out", () => {

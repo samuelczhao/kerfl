@@ -291,10 +291,12 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
 - **One entry per lead session**, with its sub-sessions folded under it. The entry stands where its most urgent session does:
   1. **Needs you**: an approval, a question, a plan, a choice of model, or a proposed task.
   2. **Stuck**: a failed turn, a finish line not met, a sub-session that is blocked, a session out of usage, with the time it
-     goes on, or one that has shown nothing for 30 minutes (60 in the middle of a step).
+     goes on, one that has shown nothing for 30 minutes (60 in the middle of a step), or one you stopped and left at that.
   3. **Finished**: what is now true and what was not done or checked, in the agent's own words from the box under its last
      reply. Without one, or when the agent replied again since, you see the end of its last reply.
   4. **Still working**: on what, and for how long.
+- **A sub-session that was stopped** says so, and also when it was its lead that stopped it, which KerfL cannot tell for a
+  Codex lead. It does not make its lead's entry stuck, since whoever stopped it knows.
 - **Act on it there**: allow or deny, answer a question, press one of the buttons an agent offered or write your own answer,
   start or dismiss a proposed task, try a failed turn again. A click on a title opens the session.
 - **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its

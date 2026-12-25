@@ -3816,6 +3816,11 @@ scroller.addEventListener("scroll", () => {
 jumpButton.addEventListener("click", toBottom);
 $("keys-close").addEventListener("click", () => keysDialog.close());
 
+/** Whether a key goes to a program in a terminal, where Ctrl with a letter has a meaning of its own. */
+function inTerminal(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(".xterm") !== null;
+}
+
 /** Opens the next (1) or previous (-1) session in the sidebar's order. */
 function stepSession(direction: 1 | -1): void {
   const items = [...document.querySelectorAll<HTMLButtonElement>("#session-list .session-item")];
@@ -3843,7 +3848,7 @@ document.addEventListener(
       setPane("no-sidebar", false);
       if (searchInput.hidden) $("search-toggle").click();
       else searchInput.focus();
-    } else if (mod && key === "j") {
+    } else if (mod && key === "j" && (event.metaKey || !inTerminal(event.target))) {
       toggleReport();
     } else if (mod && key === "f" && !event.altKey) {
       if (reportView.hidden) openFind();
@@ -4218,7 +4223,7 @@ const REPORT_FALLBACK_MS = 12 * 60 * 60 * 1000;
 /** The open report is read again this long after something changed, and at least this often, since it tells times. */
 const REPORT_SETTLE_MS = 2000;
 const REPORT_EVERY_MS = 60_000;
-/** A start time typed or picked counts once the field has not changed for this long, or when the user leaves it. */
+/** A start time typed or picked counts once the field has not changed for this long, on Enter, or when the user leaves it. */
 const START_SETTLE_MS = 800;
 const GROUP_DOTS: Record<ReportGroup, string> = { needs_you: "amber", stuck: "red", finished: "green", working: "working" };
 
@@ -4431,9 +4436,10 @@ function reportRow(row: ReportSession): HTMLElement {
   const words = el("span", "grow");
   words.append(el("span", "title", row.title));
   // That it finished is plain from where it stands and from its dot.
-  if (row.group !== "finished" || row.archived) words.append(el("span", "state", row.state));
+  if (row.group !== "finished" || row.stopped || row.archived) words.append(el("span", "state", row.state));
   const waitsForUsage = row.group === "stuck" && app.sessions.some(({ id, usageWait }) => id === row.id && usageWait);
-  button.append(el("span", `dot ${waitsForUsage ? "waiting_for_usage" : GROUP_DOTS[row.group]}`), words, el("span", "time", reportTime(row)));
+  const stopIsAll = row.stopped && row.group !== "needs_you";
+  button.append(el("span", `dot ${waitsForUsage ? "waiting_for_usage" : stopIsAll ? "stopped" : GROUP_DOTS[row.group]}`), words, el("span", "time", reportTime(row)));
   button.addEventListener("click", () => void openSession(row.id));
   return button;
 }
@@ -4487,8 +4493,8 @@ function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, 
       reportFacts(lead, workedMs, filesEdited, null),
     ]),
   );
-  // One that is done, with nothing left open, needs no line of its own.
-  const settled = subs.filter((sub) => sub.archived || (sub.group === "finished" && sub.checks.every(({ ok }) => ok)));
+  // One that is done, with nothing left open or put away by its lead since, needs no line of its own.
+  const settled = subs.filter((sub) => sub.group === "finished" && !sub.stopped && (sub.archived || sub.checks.every(({ ok }) => ok)));
   node.append(...subs.filter((sub) => !settled.includes(sub)).map((sub) => reportSub(sub, lead, cards)));
   if (settled.length === 0) return node;
   const fold = el("details", "report-fold");
@@ -4560,10 +4566,7 @@ function takeStart(): void {
 
 reportToggle.addEventListener("click", toggleReport);
 $("report-close").addEventListener("click", toggleReport);
-$("report-range").addEventListener("submit", (event) => {
-  event.preventDefault();
-  takeStart();
-});
+$("report-range").addEventListener("submit", (event) => event.preventDefault());
 $("report-range").querySelectorAll<HTMLButtonElement>("[data-hours]").forEach((button) => {
   button.addEventListener("click", () => startReportAt(Date.now() - Number(button.dataset.hours) * 60 * 60 * 1000));
 });
@@ -4572,6 +4575,10 @@ reportSinceLeft.addEventListener("click", () => startReportAt(presence()?.leftAt
 reportStart.addEventListener("input", () => {
   clearTimeout(startSoon);
   startSoon = setTimeout(takeStart, START_SETTLE_MS);
+});
+// Browsers send no form on Enter in a field for a time.
+reportStart.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") takeStart();
 });
 reportStart.addEventListener("blur", () => {
   takeStart();

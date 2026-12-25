@@ -442,6 +442,11 @@ body.resizing #panel {
   background: none;
 }
 
+.dot.stopped {
+  border: 1.5px solid var(--faint);
+  background: none;
+}
+
 .dot.failed,
 .dot.red {
   background: var(--red);
@@ -1947,6 +1952,23 @@ dialog select {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg);
+  color: var(--text);
+}
+
+/* WebKit gives its ring, in its own blue, to the part of the time that has the focus and none to the field. */
+#report-range input:focus,
+.report-entry .approval .other:focus {
+  outline: 2px solid var(--blue);
+}
+
+#report-start::-webkit-datetime-edit-month-field:focus,
+#report-start::-webkit-datetime-edit-day-field:focus,
+#report-start::-webkit-datetime-edit-year-field:focus,
+#report-start::-webkit-datetime-edit-hour-field:focus,
+#report-start::-webkit-datetime-edit-minute-field:focus,
+#report-start::-webkit-datetime-edit-ampm-field:focus {
+  outline: none;
+  background: var(--selected);
   color: var(--text);
 }
 

@@ -1,5 +1,5 @@
 import { clock, duration } from "./clock.ts";
-import { EDIT_TOOLS, PROPOSAL_LIFETIME_MS, type ApprovalRequest, type Engine } from "./engine.ts";
+import { EDIT_TOOLS, PROPOSAL_LIFETIME_MS, STOPPED, type ApprovalRequest, type Engine } from "./engine.ts";
 import { finishLineStatus, saysBlocked } from "./finish-line.ts";
 import { keepEnd } from "./reports.ts";
 import { reviewStatus } from "./review.ts";
@@ -18,6 +18,8 @@ const PRECEDENCE: ReportGroup[] = ["needs_you", "stuck", "working", "finished"];
 export const EARLIER_MS = 7 * 24 * 60 * 60 * 1000;
 /** A longer gap between two signs of work is taken for a wait, on usage or on the user, and not counted as work. */
 export const LONGEST_STEP_MS = 60 * 60 * 1000;
+/** How far before a sub-session's stop its lead's call for it may lie, since an agent takes a moment to end. */
+const STOP_TAKES_MS = 60 * 1000;
 const LAST_WORDS_CHARS = 500;
 const REASON_CHARS = 300;
 const UNDONE_NAMED = 3;
@@ -45,6 +47,8 @@ export interface ReportSession {
   proposals: Proposal[];
   /** Whether its last turn failed and can be tried again. */
   canRetry: boolean;
+  /** Whether its last turn was stopped, by the user or by its lead, and nothing was said since. */
+  stopped: boolean;
   /** Where its finish line, its review and its to-do list stand; `ok` is false for what is not done or not checked. */
   checks: { text: string; ok: boolean }[];
   /** When its running turn started, in ms, or null while it is idle. */
@@ -157,6 +161,21 @@ function undone(todos: TodoItem[]): string {
   return `${left.length} of ${todos.length} steps not done: ${named.join("; ")}${left.length > named.length ? "; …" : "."}`;
 }
 
+/**
+ * The stop that is the last thing in a session's conversation after message `seq`, with who did it in words; null when
+ * there is none. A lead's call to stop its sub-session is among the lead's steps. Some agents' steps do not say which
+ * session a call was for, and then nobody is named.
+ */
+function lastStop(store: Store, { id, parentId }: Session, seq: number): { at: number; text: string } | null {
+  const stop = store.messagesAfter(id, seq).findLast(({ role, text }) => role === "system" && text === STOPPED);
+  if (!stop) return null;
+  const at = stop.createdAt;
+  const calls = parentId ? store.stepsSince(parentId, at - STOP_TAKES_MS) : [];
+  const byLead = calls.some((call) => call.createdAt <= at && call.name.endsWith("stop_session") && call.summary.includes(id));
+  const text = byLead ? "Its lead stopped it before it was done." : parentId ? "Stopped before it was done." : "You stopped it before it was done.";
+  return { at, text };
+}
+
 /** Reads what a session did since `since` and where it stands at `now`. */
 function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: boolean, since: number, now: number): Look {
   const { id } = session;
@@ -183,10 +202,13 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   const replyIsNewer = !step || sinceStep.slice(1).some(({ role }) => role === "assistant");
   const proposals = items.filter((item): item is Proposal => item.kind === "proposal" && item.status === "open" && now - item.createdAt < PROPOSAL_LIFETIME_MS);
   const failed = idle && (Boolean(last?.error) || engine.activity(id) === "failed");
+  const cutOff = idle && !failed ? lastStop(store, session, Math.max(asked, reply?.seq ?? 0)) : null;
+  // In a terminal it may have gone on since; the conversation has that only once the terminal is closed.
+  const stop = engine.hasTerminal(id) ? null : cutOff;
   // A sub-session's questions go to its lead with its report, so only a lead's are for the user.
   let ask: ReportSession["ask"] = null;
   if (isLead && idle && step?.ask) ask = { text: step.ask, actions: step.actions };
-  else if (isLead && idle && !failed && reply && reply.seq > asked && /\?[\s*_)"”]*$/.test(reply.text)) ask = { text: null, actions: [] };
+  else if (isLead && idle && !failed && !cutOff && reply && reply.seq > asked && /\?[\s*_)"”]*$/.test(reply.text)) ask = { text: null, actions: [] };
   const lastAt = Math.max(session.createdAt, last?.createdAt ?? 0);
 
   const standings: Standing[] = [];
@@ -205,6 +227,9 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   }
 
   if (failed) stands("stuck", 0, `Its last turn failed.${last?.error ? ` ${truncate(last.text, REASON_CHARS)}` : ""}`, engine.failedAt(id) ?? lastAt);
+  else if (stop && isLead) stands("stuck", 4, stop.text, stop.at);
+  // Whoever stopped a sub-session knows, so it does not make the lead's entry stuck.
+  else if (stop) stands("finished", 0, stop.text, stop.at);
   else if (idle && session.finishLine?.state === "gave_up") stands("stuck", 1, "Stopped short of its finish line.", lastAt);
   else if (idle && !isLead && reply && reply.seq > asked && saysBlocked(reply.text)) stands("stuck", 1, blockedOn(reply.text), reply.createdAt);
   if (quietFor !== null) {
@@ -222,7 +247,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
     if (engine.hasTerminal(id)) stands("working", 1, "Open in the terminal. What is said there comes into the chat once the terminal is closed.", lastAt, true);
     if (wakeUp) stands("working", 2, `Wakes itself at ${clock(wakeUp.at, now)}: ${truncate(wakeUp.note, REASON_CHARS)}`, wakeUp.createdAt, true);
   }
-  if (standings.length === 0) stands("finished", 0, session.archivedAt ? "Finished, and archived." : "Finished.", lastAt);
+  if (standings.length === 0) stands("finished", 0, "Finished.", lastAt);
   standings.sort((a, b) => PRECEDENCE.indexOf(a.group) - PRECEDENCE.indexOf(b.group) || a.rank - b.rank);
   const top = standings[0]!;
 
@@ -239,7 +264,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
     id,
     title: session.title,
     group: top.group,
-    state: standings.map((standing) => standing.text).join(" "),
+    state: [...standings.map((standing) => standing.text), ...(session.archivedAt ? ["Archived since."] : [])].join(" "),
     at: top.at,
     recap: step?.recap ?? null,
     lastWords: reply && (replyIsNewer || ask?.text === null) ? closingWords(reply.text) || null : null,
@@ -247,6 +272,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
     ask,
     proposals,
     canRetry: failed,
+    stopped: stop !== null,
     checks,
     runningSince,
     workedMs: covered(spans),
@@ -297,7 +323,8 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     const { standing: top, look: first } = counted[0]!;
 
     if (![lead, ...subs].some((look) => look.active)) {
-      const waits = top.group === "needs_you" || top.group === "stuck";
+      // Whoever stopped a session and left it at that for a whole absence does not wait for it.
+      const waits = top.group === "needs_you" || (top.group === "stuck" && !first.report.stopped);
       if (waits && now - top.at < EARLIER_MS) earlier.push({ id: first.session.id, title: session.title, state: first.report.state, at: top.at });
       continue;
     }

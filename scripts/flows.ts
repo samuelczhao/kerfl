@@ -286,6 +286,13 @@ async function manage(kit: Kit): Promise<void> {
   await page.keyboard.type("hello");
   await page.keyboard.press("Enter");
   check("what is typed goes into the terminal", await has("#terminal-host .xterm-rows", "typed:hello"));
+  await page.keyboard.type("again");
+  await page.keyboard.press("Control+j");
+  check("Ctrl+J in the terminal is a line feed for the program there", (await has("#terminal-host .xterm-rows", "typed:again")) && (await gone("#report-view")));
+  await page.keyboard.press("Meta+j");
+  const reported = await has("#report-title", "Morning report");
+  await page.keyboard.press("Meta+j");
+  check("⌘J opens the report from the terminal too, and goes back to it", reported && (await gone("#report-view")) && (await has("#terminal-view")));
   await page.click("#terminal-end");
   check("ending the terminal brings the chat back", (await gone("#terminal-view")) && (await has("#transcript")));
   await page.waitForFunction(() => !(document.querySelector("#prompt") as HTMLTextAreaElement).disabled);
@@ -770,12 +777,19 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   const done = night("Night done");
   say(done, "user", "Tidy up.", -0.5);
   say(done, "assistant", "First I looked.\n\nAll is **tidy** now.", 3);
+  const cut = night("Night cut", done);
+  say(cut, "note", "Tidy the rest.", 1);
+  store.appendToolCall(done, { callId: null, parentCallId: null, name: "mcp__kerfl__stop_session", summary: cut, result: "Stopped.", ok: true, createdAt: left + 2 * HOUR });
+  say(cut, "system", "Stopped.", 2);
+  const halted = night("Night halted");
+  say(halted, "user", "Look at everything.", -0.5);
+  say(halted, "system", "Stopped.", 0.1);
 
   await comeBack(1);
   await page.waitForTimeout(500);
   check("nor after a short break", await gone(banner));
   await comeBack(10);
-  check("back after a night, the report is offered with what it holds", await has(banner, "2 need you, 1 stuck, 1 finished"), await page.locator("#away-banner").textContent());
+  check("back after a night, the report is offered with what it holds", await has(banner, "2 need you, 2 stuck, 1 finished"), await page.locator("#away-banner").textContent());
   await page.locator(banner).locator(".icon-button").click();
   await reload();
   await has("#transcript .msg");
@@ -786,9 +800,13 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   await page.locator(banner).getByText("Open the report").click();
   await has(".report-entry");
   const shown = await run(() => [...document.querySelectorAll("#report-list h2, #report-list .report-entry > .report-row .title")].map((node) => node.textContent));
-  const wanted = ["Needs you", "Night lead", "Night finder", "Stuck", "Night failure", "Finished", "Night done"];
+  const wanted = ["Needs you", "Night lead", "Night finder", "Stuck", "Night failure", "Night halted", "Finished", "Night done"];
   check("the report groups the leads by what the user has to do", JSON.stringify(shown) === JSON.stringify(wanted), shown);
   check("an entry has the recap, or else the end of the last reply", (await has(".report-entry", "The docs are not written.")) && (await has(".report-entry strong", "tidy")));
+  const halt = entry("Night halted").locator(".report-row");
+  check("a session the user stopped says so, with a dot of its own", (await halt.innerText()).includes("You stopped it before it was done.") && (await halt.locator(".dot.stopped").count()) === 1);
+  const cutRow = entry("Night done").locator(".report-sub .report-row");
+  check("a sub-session its lead stopped is not folded into those done", (await cutRow.innerText()).includes("Its lead stopped it") && (await cutRow.locator(".dot.stopped").count()) === 1 && (await entry("Night done").locator(".report-fold").count()) === 0);
   check("the offer is gone and the session underneath cannot be clicked", (await gone(banner)) && (await run(() => document.querySelector<HTMLElement>("#main")!.inert)));
 
   await entry("Night lead").locator("button", { hasText: "Ship it" }).click();
@@ -831,6 +849,10 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   const all = await run(() => document.querySelectorAll(".report-entry").length);
   check("an earlier start brings in the older sessions", all > 25, all);
   check("and the report is read from that start, not from what the field held on the way", [...starts].every((since) => Number(since) >= new Date(2025, 10, 20).getTime()), [...starts]);
+  // Set by the script, so that no event but Enter tells the page of it.
+  await run(() => (document.querySelector<HTMLInputElement>("#report-start")!.value = "2025-10-01T08:00"));
+  await page.locator("#report-start").press("Enter");
+  check("Enter reads the report from the start in the field", await until(() => starts.has(String(new Date(2025, 9, 1, 8).getTime()))), [...starts]);
   await page.locator("#report-away").click();
   await page.waitForFunction(() => document.querySelectorAll(".report-entry").length < 10);
   await entry("Night lead").locator(".report-fold summary").click();
