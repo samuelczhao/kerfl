@@ -11,8 +11,8 @@ vendor's CLI. One conversation can move between accounts and between vendors wit
 and is under the [MIT licence](LICENSE); [NOTICE](NOTICE) covers what comes from others. It is not made or endorsed by
 Anthropic or OpenAI.
 
-New here? Read [What you need](#what-you-need), [Install](#install), [Your first session](#your-first-session) and
-[Security](#security). To change something, start at [Working on KerfL](#working-on-kerfl). The rest is reference.
+[Install](#install) · [Use it](#use-it) · [Security](#security) · [Where it breaks](#where-it-breaks) ·
+[Contribute](CONTRIBUTING.md) · [Reference](#reference)
 
 ## What you need
 
@@ -30,25 +30,50 @@ either can break it.
 
 ## Install
 
-```bash
-git clone https://github.com/samuelczhao/kerfl.git
-cd kerfl
-bun install
-bun start
-```
+1. **Check that the tools are there.** Each line prints a version; you need one of the last two.
 
-Open http://127.0.0.1:4455. This runs KerfL from the folder until you press Ctrl-C, which is a good way to look around.
-`No accounts in …/config.json` means that KerfL found neither `~/.claude` nor `~/.codex`: sign in to an agent, delete that
-file and start again.
+   ```bash
+   git --version && swiftc --version && bun --version
+   claude --version
+   codex --version
+   ```
 
-To keep it, stop that one and build the Mac app:
+2. **Get KerfL.** It has three small packages to install.
 
-```bash
-bun run app
-```
+   ```bash
+   git clone https://github.com/samuelczhao/kerfl.git
+   cd kerfl
+   bun install
+   ```
 
-It installs `KerfL.app` in `~/Applications`. Opening it also sets up the engine, a background service that starts when you
-log in and keeps running after you quit the window. See [Mac app](#mac-app).
+3. **Try it from the folder.**
+
+   ```bash
+   bun start
+   ```
+
+   It prints `KerfL is running at http://127.0.0.1:4455/`. Open that address. You see **New**, **Search** and **From Claude
+   app** at the top left, **Accounts** at the bottom left, and "No session open" in the middle. Click **Accounts**: it lists every
+   login KerfL found, with its email. Send a message to see that it works ([Use it](#use-it) says how), then stop KerfL with
+   Ctrl-C. Your sessions stay.
+
+4. **Build the Mac app** when you want to keep it.
+
+   ```bash
+   bun run app
+   open ~/Applications/KerfL.app
+   ```
+
+   The build takes under a minute and ends with `Installed … KerfL.app`; its warnings about `highlight` are harmless. The app shows the same page in a window of its own and
+   asks to send notifications. It also sets up the engine, a background service that starts when you log in and keeps
+   running after you quit the window; see [Mac app](#mac-app).
+
+| If you see | Then |
+|---|---|
+| `No accounts in …/config.json` | KerfL found neither `~/.claude` nor `~/.codex`. Sign in to an agent, delete that file and start again. |
+| `Another KerfL is already running on port 4455` | The app's engine or another `bun start` is running. Use that one, or stop it first. |
+| `not logged in` beside an account | Run `claude` or `codex` in a terminal and sign in, then press **Check usage** under **Accounts**. |
+| **KerfL could not start** in the app | Choose **Open Engine Log** in the KerfL menu. The engine starts through your login shell, so `claude` and `codex` have to work in a new Terminal window. |
 
 - **Update:** `git pull && bun install && bun run app`, then **Restart Engine** in the KerfL menu while no session is working.
 - **Remove:** choose **Quit KerfL and Stop Engine** (⌥⌘Q), then run the lines below. Your sessions are in `~/.kerfl`; delete
@@ -60,7 +85,9 @@ log in and keeps running after you quit the window. See [Mac app](#mac-app).
   rm -r ~/Applications/KerfL.app
   ```
 
-## Your first session
+## Use it
+
+### Your first session
 
 1. Shift-click **New** (in the app also ⌘ ⇧ N) and pick a project folder. A plain click starts in your home folder instead.
 2. Look at the menus under the message box before you send anything. They set the account, model, effort and what the agent
@@ -68,10 +95,37 @@ log in and keeps running after you quit the window. See [Mac app](#mac-app).
    quickly, and in **Auto**, which asks little. **Opus**, **High** and **Ask first** are a calmer start.
 3. Write what you want and press Enter. You can keep typing while it works: Claude gets the message at once, Codex when
    its turn ends. Esc stops the turn.
-4. When the agent needs a yes, a card with **Allow** and **Deny** shows above the message box.
+4. When the agent needs a yes, a card with **Allow**, **Always allow** and **Deny** shows above the message box. If none ever
+   comes, your Claude settings may allow the tool already; see [Security](#security).
 5. Read what it changed in the **Changes** tab of the side panel (⌘ \).
 
 ⌘ / lists the keyboard shortcuts, and `/` in the message box lists the commands.
+
+### Add another account
+
+An account is a login folder. This makes a second Claude login and signs in to it:
+
+```bash
+CLAUDE_CONFIG_DIR=~/.claude-b claude      # then type /login
+```
+
+Then add it to `~/.kerfl/config.json` and restart KerfL (**Restart Engine** in the app). [Accounts](#accounts) shows the file,
+and how to use an API key. The order in the file is the order in which accounts are used. Read your vendors' terms before you
+list more than one account of a vendor: some forbid getting around usage limits.
+
+### What makes it different
+
+- **It changes accounts for you.** When a Claude login runs out of usage in the middle of something, the session carries on
+  under the next one. With none left it waits for the reset and then goes on by itself.
+  [Moving a conversation](#moving-a-conversation), [Usage](#usage)
+- **It changes vendors when you say so.** Pick a Codex account in a Claude session, or the other way round, and the new agent
+  is told what was said so far. [Moving a conversation](#moving-a-conversation)
+- **Agents start sessions of their own.** Ask for something large and the agent splits it into sub-sessions. They show in the
+  sidebar under the session that started them, where you can open and steer each one. [Sub-sessions](#sub-sessions)
+- **A second agent checks the work.** Ask for a review, and a fresh agent that cannot change the work looks it over before
+  you get the report. [Sub-sessions](#sub-sessions)
+- **It tells you when it needs you.** A macOS notification comes when a session ends, asks something or runs out; a click opens
+  it. **Needs attention** in the side panel lists the same. [Notifications](#notifications)
 
 ## Security
 
@@ -101,7 +155,43 @@ advice:
 | **In Auto, `sed` and `cp` that only read are given real paths**, so that Claude Code does not ask about them (see [Approvals](#approvals)). | It does nothing unless your account folders are linked to each other. To take it out, remove `hooks` from `turnSettings` in `src/server/drivers/claude.ts`. |
 | **Claude may use your Chrome**, if you installed the Claude in Chrome extension. | Remove `"--chrome"` in `src/server/drivers/claude.ts`. |
 
-KerfL runs Claude Code with your own Claude settings, so your `permissions.deny` rules hold for Claude sessions here too.
+**Your own Claude settings count too,** in `~/.claude/settings.json` or a project's `.claude/settings.json`. A tool under
+`permissions.allow` runs without a card, even in **Ask first**. A rule under `permissions.ask` brings the card back, and one
+under `permissions.deny` keeps the agent from the tool at every level, Full access included.
+
+## Where it breaks
+
+KerfL works every day on the Mac it was made on. Elsewhere, expect this:
+
+- **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print.
+- **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
+- **Closing the lid stops the work.** KerfL keeps an idle Mac awake, not a closed laptop. A turn that sleep or a lost network
+  cut off carries on afterwards.
+- **Codex can do less than Claude.** It cannot ask you anything in the middle of a turn, so in **Ask first** it only reads. It
+  takes your next message only when its turn ends. What you say in its terminal view does not come back into the chat.
+- **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
+- **New accounts are not picked up.** KerfL looks for logins only the first time it starts; after that you edit `config.json`.
+- **macOS may ask again** for the microphone and speech recognition after a rebuild, because each build is signed afresh.
+- **Archived sessions keep their worktrees** under `~/.kerfl/worktrees`, which takes up space. Deleting a session removes them.
+- **Nothing updates KerfL,** and nothing tells you that there is a new version.
+
+Not built yet:
+
+- Showing in the chat what is said in the terminal before it ends.
+- Gemini CLI and OpenCode drivers.
+- Approvals for Codex by you. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
+- A stricter level that asks even for tools your Claude settings always allow.
+- Comments on the lines of a diff.
+- Sending a message into a running Codex turn; only Claude takes one.
+- Removing a sub-session's worktree when it is archived; only deleting the session does that.
+- Waiting for a usage reset in the terminal; only chat turns wait.
+
+## Contributing
+
+Fixes and ideas are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has a map of the code, how to run a copy beside the KerfL you use,
+the checks, the conventions, and how to send a change.
+
+# Reference
 
 ## Moving a conversation
 
@@ -438,84 +528,3 @@ accounts are tried in.
 
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
-
-## How it works
-
-| Piece | File |
-|---|---|
-| Turn loop and the switching rules | `src/server/engine.ts` |
-| Catch-up text for an agent that missed part of the conversation | `src/server/handoff.ts` |
-| Claude Code driver (`claude -p`, stream-json) | `src/server/drivers/claude.ts` |
-| Starting `claude` before the next message is sent | `src/server/early.ts` |
-| Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
-| Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
-| Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
-| Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
-| A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
-| The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
-| Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
-| Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
-| HTTP and server-sent events | `src/server/index.ts` |
-| Notifications from agents and scripts: limits, and who shows them | `src/server/notices.ts` |
-| Keeping one event from giving two notifications | `src/web/news.ts` |
-| Keeping the Mac awake while there is work | `src/server/awake.ts` |
-| UI | `src/web/` |
-| Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
-| Posting a notification, from the window app or on its own for the engine | `mac/notice.swift` |
-
-KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
-and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.
-
-## Working on KerfL
-
-Changes are welcome. The table above says where things are; `src/server/engine.ts` is the heart of the server and
-`src/web/app.ts` is the whole page, without a framework.
-
-**Run your copy** beside the KerfL you use, with a port and data of its own. It reloads when you save:
-
-```bash
-PORT=4466 KERFL_HOME=/tmp/kerfl-dev bun dev
-```
-
-It finds your real agent logins, so turns there use your real plan.
-
-**Check it.** None of these needs an account or uses a plan:
-
-| Command | What it does |
-|---|---|
-| `bun test` | The unit tests, in about half a minute. |
-| `bun run flows` | Uses the page as a person would, in WebKit and Chromium. The first run downloads both browsers. |
-| `bun scripts/perf.ts` | Measures how quick the page and the engine are. |
-| `bun scripts/screenshot.ts` | Draws the picture at the top of this page again. |
-
-On a laptop, run them as `caffeinate -s -i bun test`: a Mac that falls asleep halfway makes tests fail.
-
-**Send it.**
-
-1. For anything larger than a fix, open an issue first, so that you do not build something that will not be merged.
-2. Fork the repository and work on a branch. Keep to one change per pull request.
-3. Add a test for what you changed. Use made-up data only: no real conversations, names or paths, in screenshots either.
-4. Run `bun test` and `bun run flows`; both have to pass. No server checks this for you.
-5. Open the pull request against `main` and say what was wrong or missing and how it works now. Commit subjects start with
-   `feat:`, `fix:`, `docs:` or `test:`.
-
-What you send is published under the MIT licence. This is one person's spare-time project, so an answer can take a while.
-
-**Rough edges** to know about:
-
-- Only macOS is tried. `bun start` may work on Linux, but nobody has checked.
-- There is no type check: the type packages are not installed, so `tsc` reports errors that are not real.
-- Each build is signed afresh on your Mac, so macOS may ask for the microphone and speech recognition again.
-- KerfL finds account folders named `~/.claude-b`, `-c` and `-d` by itself; add others to `config.json` by hand.
-- Nothing updates KerfL, and nothing tells you that there is a new version.
-
-## Not built yet
-
-- Showing in the chat what is said in the terminal before it ends.
-- Gemini CLI and OpenCode drivers.
-- Approvals for Codex by you. `codex exec` cannot ask mid-turn, so "ask" runs Codex read-only.
-- A stricter level that asks even for tools your Claude settings always allow.
-- Comments on the lines of a diff.
-- Sending a message into a running Codex turn; only Claude takes one.
-- Removing a sub-session's worktree when it is archived; only deleting the session does that.
-- Waiting for a usage reset in the terminal; only chat turns wait.
