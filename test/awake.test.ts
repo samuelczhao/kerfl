@@ -125,6 +125,56 @@ test("a wake-up or a usage reset keeps a closed Mac awake only in the hour befor
   expect(usage.awake.line!.why).toBe("usage is back at 22:30");
 });
 
+test("during a long wait the page follows the Mac being unplugged and plugged in again", async () => {
+  for (const what of ["wake-up", "usage"] as const) {
+    const { awake, look, state } = setup();
+    const wait: Work = { ...NOTHING, next: { at: START + 10 * 60 * MINUTE, what } };
+    await look(wait);
+    expect(awake.line!.lid).toBe("With the lid closed it sleeps until shortly before that.");
+
+    state.power = ON_BATTERY;
+    await look(wait, 1);
+    expect(awake.line!.lid).toBe("On battery, it sleeps through that with the lid closed, until you plug it in or open it.");
+    await look(wait, 6 * 60);
+    expect(awake.line!.lid).toBe("On battery, it sleeps through that with the lid closed, until you plug it in or open it.");
+
+    state.power = ON_AC;
+    await look(wait, 1);
+    expect(awake.line!.lid).toBe("With the lid closed it sleeps until shortly before that.");
+
+    state.power = null;
+    await look(wait, 1);
+    expect(awake.line!.lid).toBeNull();
+  }
+});
+
+test("on battery the page says that a closed Mac sleeps through what comes next, and never promises more than it can", async () => {
+  const later: Work = { ...NOTHING, next: { at: START + 5 * 60 * MINUTE, what: "usage" } };
+  const soon: Work = { ...NOTHING, next: { at: START + 30 * MINUTE, what: "usage" } };
+  const asleep = "it sleeps through that with the lid closed, until you plug it in or open it.";
+  const off = setup(ON_BATTERY);
+  for (const wait of [later, soon]) {
+    await off.look(wait);
+    expect(off.awake.line!.lid).toBe(`On battery, ${asleep}`);
+  }
+
+  const allowed = setup(ON_BATTERY, { onBattery: true, batteryFloor: 40 });
+  await allowed.look(later);
+  expect(allowed.held().battery).toBe(false);
+  expect(allowed.awake.line!.lid).toBe("On battery it may sleep through that with the lid closed.");
+  await allowed.look(soon);
+  expect(allowed.awake.line!.lid).toBe("You can close the lid until the battery is below 40%.");
+  allowed.state.power = { ...ON_BATTERY, battery: 39 };
+  for (const wait of [soon, later]) {
+    await allowed.look(wait, 1);
+    expect(allowed.awake.line!.lid).toBe(`The battery is below 40%, so ${asleep}`);
+  }
+
+  const never = setup(ON_BATTERY, { keepAwake: false });
+  await never.look(later);
+  expect(never.awake.line!.lid).toBe("It still sleeps when you close the lid.");
+});
+
 test("a session that waits for the user, or a terminal nobody uses, keeps only an open Mac awake", async () => {
   for (const [work, why] of [
     [{ ...NOTHING, waitingOnUser: 1 }, "a session waits for you"],
@@ -188,7 +238,7 @@ test("when macOS refuses the switch, KerfL says so and does not try again for a 
   await Bun.sleep(0);
   await look(WORKING, 1);
   expect(battery.started).toHaveLength(1);
-  expect(awake.line!.lid).toBe("Closing the lid stops the work: on battery KerfL needs sudo without a password for pmset.");
+  expect(awake.line!.lid).toBe("On battery KerfL needs sudo without a password for pmset, so for now closing the lid stops the work.");
   await look(WORKING, 10);
   expect(battery.started).toHaveLength(2);
 });

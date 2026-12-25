@@ -34,6 +34,7 @@ const DUE_SOON_MS = 60 * 60_000;
  * follow by itself: a lead takes up a report, a finish line is judged.
  */
 const LINGER_MS = 2 * 60_000;
+/** How old a reading of the Mac's power may get while the page says what closing the lid does. */
 const POWER_READ_MS = 30_000;
 /** How long KerfL waits before it tries again what macOS refused. */
 const REFUSED_RETRY_MS = 10 * 60_000;
@@ -120,7 +121,7 @@ export class KeepAwake {
     // Without a fresh reading the sleep switch stays as it is: the Mac may have been plugged in or out since.
     const isStale = now - this.readAt >= POWER_READ_MS;
     if (!this.isNeededClosed(now) || !isStale) this.battery.set(this.wantsSwitch(now));
-    if (isStale && (this.isNeededClosed(now) || (this.isNeeded(now) && !this.power))) void this.readPower();
+    if (isStale && this.isNeeded(now)) void this.readPower();
     if (!this.battery.on && this.mac.leftSleepOff() && now - this.undoneAt >= REFUSED_RETRY_MS) void this.undo();
     this.show();
   }
@@ -188,15 +189,17 @@ export class KeepAwake {
   private aboutLid(now: number): string | null {
     const { power, settings } = this;
     if (!power || power.battery === null) return null;
+    const isWaiting = !this.work.working && this.work.next !== null;
     // Not `isNeededClosed`: in the last minutes after the work the lid is about to count again.
-    if (this.neededClosedAt !== now) {
-      const isLater = settings.keepAwake && power.onAc && !this.work.working && this.work.next;
-      return isLater ? "With the lid closed it sleeps until shortly before that." : "It still sleeps when you close the lid.";
-    }
-    if (power.onAc) return "You can close the lid.";
-    if (this.battery.on || power.sleepOff) return `You can close the lid until the battery is below ${settings.batteryFloor}%.`;
-    if (settings.onBattery && power.battery < settings.batteryFloor) return `The battery is below ${settings.batteryFloor}%, so closing the lid stops the work.`;
-    if (settings.onBattery && now - this.refusedAt < REFUSED_RETRY_MS) return "Closing the lid stops the work: on battery KerfL needs sudo without a password for pmset.";
-    return "On battery, closing the lid stops the work.";
+    const isNow = this.neededClosedAt === now;
+    if (!isNow && !(isWaiting && settings.keepAwake)) return "It still sleeps when you close the lid.";
+    if (power.onAc) return isNow ? "You can close the lid." : "With the lid closed it sleeps until shortly before that.";
+    if (isNow && (this.battery.on || power.sleepOff)) return `You can close the lid until the battery is below ${settings.batteryFloor}%.`;
+    const loss = isWaiting ? "it sleeps through that with the lid closed, until you plug it in or open it" : "closing the lid stops the work";
+    if (settings.onBattery && power.battery < settings.batteryFloor) return `The battery is below ${settings.batteryFloor}%, so ${loss}.`;
+    if (settings.onBattery && now - this.refusedAt < REFUSED_RETRY_MS) return `On battery KerfL needs sudo without a password for pmset, so for now ${loss}.`;
+    // On battery a closed Mac wakes for about 2 seconds at a time, which may be too short for KerfL to take hold.
+    if (settings.onBattery && !isNow) return "On battery it may sleep through that with the lid closed.";
+    return `On battery, ${loss}.`;
   }
 }

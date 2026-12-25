@@ -168,7 +168,8 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print.
 - **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
 - **On battery, closing the lid stops the work.** Plugged in, a closed laptop goes on working and runs warmer; on battery it
-  sleeps unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost network cut off carries on afterwards.
+  sleeps, through wake-ups and usage resets too, unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost
+  network cut off carries on afterwards.
 - **Codex can do less than Claude.** It cannot ask you anything in the middle of a turn, so in **Ask first** it only reads. It
   takes your next message only when its turn ends. What you say in its terminal view does not come back into the chat.
 - **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
@@ -516,7 +517,8 @@ sidebar says when KerfL keeps the Mac awake, why, and what closing the lid does 
   before a wake-up or a usage reset. A session that waits for your answer does not count, nor does a terminal nobody uses.
 - **When it ends,** KerfL lets go after 2 minutes, and a closed Mac then sleeps at once.
 - **A wake-up or reset further away** lets a closed Mac sleep first. macOS wakes a closed Mac that is plugged in for some
-  seconds about every 15 minutes, and KerfL takes hold in the first of those that falls in the last hour.
+  seconds about every 15 minutes, and KerfL takes hold in the first of those that falls in the last hour. So leave it plugged in:
+  on battery a closed Mac sleeps through the wake-up or reset, and the work starts when you plug it in or open it.
 - **It runs warmer.** A closed laptop that works gets rid of its heat less well, so leave it on a hard surface and not in a bag.
   macOS still puts it to sleep when it gets too hot.
 - **Sleep in the Apple menu** only turns the screen off while KerfL works. The Mac sleeps when the work is done.
