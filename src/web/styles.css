@@ -193,6 +193,7 @@ svg {
 }
 
 #app.no-sidebar #sidebar-resizer,
+#app.in-report #panel-resizer,
 #app.no-panel #panel-resizer {
   display: none;
 }
@@ -301,6 +302,10 @@ body.resizing #panel {
   background: var(--hover);
 }
 
+.side-action[aria-pressed="true"] {
+  background: var(--selected);
+}
+
 #search {
   margin: 4px 2px 0;
   padding: 7px 10px;
@@ -381,6 +386,10 @@ body.resizing #panel {
   background: var(--selected);
 }
 
+#app.in-report .session-item[aria-current="true"]:not(:hover) {
+  background: none;
+}
+
 .session-item .title {
   flex: 1;
   min-width: 0;
@@ -426,6 +435,10 @@ body.resizing #panel {
 
 .dot.blue {
   background: var(--blue);
+}
+
+.dot.green {
+  background: var(--green);
 }
 
 @keyframes pulse {
@@ -1847,6 +1860,270 @@ dialog select {
     background: var(--bg);
     box-shadow: var(--shadow);
   }
+}
+
+/* Morning report: over the open session, whose scroll position and terminal stay as they are underneath */
+
+#report-view {
+  grid-column: 2 / -1;
+  grid-row: 1;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  outline: none;
+}
+
+#app.in-report #find-bar {
+  visibility: hidden;
+}
+
+#report-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 52px;
+  padding: 0 14px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+#report-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+#report-counts {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#report-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+#report-body {
+  padding-top: 18px;
+  padding-bottom: 40px;
+}
+
+#report-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+#report-range input {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#report-problem {
+  margin: 14px 0 0;
+  color: var(--red);
+}
+
+#report-list h2 {
+  margin: 26px 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#report-list > .empty {
+  margin: 40px 0;
+  color: var(--muted);
+  text-align: center;
+}
+
+.report-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+}
+
+.report-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  width: calc(100% + 16px);
+  margin: -4px -8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+}
+
+.report-row:hover {
+  background: var(--hover);
+}
+
+.report-row .dot {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+
+.report-row .grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.report-row .title,
+.report-row .state {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.report-row .title {
+  font-weight: 500;
+}
+
+.report-row .state,
+.report-row .time {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.report-row .time {
+  flex: none;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* All that belongs to a session lines up with its name, past the dot. */
+.report-entry > :not(.report-row, .report-sub, .report-fold),
+.report-sub > :not(.report-row) {
+  margin-left: 17px;
+}
+
+.report-words {
+  font-size: 14.5px;
+}
+
+.report-entry .since-then,
+.report-entry .facts,
+.report-entry .check {
+  margin-top: 0;
+  margin-bottom: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.report-entry .check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+
+.report-entry .check svg {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  color: var(--green);
+}
+
+.report-entry .check.open {
+  color: var(--text);
+}
+
+.report-entry .check.open svg {
+  color: var(--amber);
+}
+
+.report-entry .approval,
+.report-entry .proposal {
+  box-shadow: none;
+}
+
+.report-entry .next-step .ask {
+  margin-top: 0;
+}
+
+.report-entry .next-step .other {
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.report-entry .next-step .other:first-child {
+  margin-top: 0;
+}
+
+.report-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-left: 17px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.report-fold {
+  margin-left: 17px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.report-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.report-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.report-fold > summary svg {
+  width: 13px;
+  height: 13px;
+}
+
+.report-fold[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.report-fold > summary .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-fold .report-sub {
+  margin: 10px 0 0;
+  color: var(--text);
+}
+
+#away-banner {
+  flex: none;
+  margin: 10px 20px 0;
 }
 
 /* Terminal */

@@ -285,17 +285,21 @@ export class Store {
   }
 
   listMessages(sessionId: string): Message[] {
-    const rows = this.db.query("SELECT * FROM messages WHERE session_id = ? ORDER BY seq").all(sessionId) as Record<string, any>[];
-    return rows.map((row) => ({
-      seq: row.seq,
-      role: row.role,
-      vendor: row.vendor,
-      accountId: row.account_id,
-      text: row.text,
-      ...(row.attachments ? { attachments: JSON.parse(row.attachments) as Attachment[] } : {}),
-      ...(row.error ? { error: true as const } : {}),
-      createdAt: row.created_at,
-    }));
+    return (this.db.query("SELECT * FROM messages WHERE session_id = ? ORDER BY seq").all(sessionId) as Record<string, any>[]).map(toMessage);
+  }
+
+  /** The session's messages from `since`, in ms, on, oldest first. */
+  messagesSince(sessionId: string, since: number): Message[] {
+    const rows = this.db.query("SELECT * FROM messages WHERE session_id = ? AND created_at >= ? ORDER BY seq").all(sessionId, since) as Record<string, any>[];
+    return rows.map(toMessage);
+  }
+
+  /** The session's newest message, or its newest one in `role`; null when there is none. */
+  lastMessage(sessionId: string, role: MessageRole | null = null): Message | null {
+    const row = this.db
+      .query("SELECT * FROM messages WHERE session_id = $id AND ($role IS NULL OR role = $role) ORDER BY seq DESC LIMIT 1")
+      .get({ $id: sessionId, $role: role }) as Record<string, any> | null;
+    return row ? toMessage(row) : null;
   }
 
   lastSeq(sessionId: string): number {
@@ -559,6 +563,13 @@ export class Store {
     this.db.query("DELETE FROM notices WHERE id = ?").run(id);
   }
 
+  /** The steps the session's agent started from `since`, in ms, on, without what they printed, oldest first. */
+  stepsSince(sessionId: string, since: number): Pick<ToolCall, "name" | "summary" | "createdAt">[] {
+    return this.db
+      .query("SELECT name, summary, created_at AS createdAt FROM tool_calls WHERE session_id = ? AND created_at >= ? ORDER BY created_at")
+      .all(sessionId, since) as Pick<ToolCall, "name" | "summary" | "createdAt">[];
+  }
+
   /** Whether no message came to the session since `at` and its agent took no step but calls to `tools`. */
   onlyAnsweredSince(sessionId: string, at: number, tools: string[]): boolean {
     const other = this.db
@@ -710,6 +721,19 @@ function toSession(row: Record<string, any>): Session {
     reviewOf: row.review_of ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toMessage(row: Record<string, any>): Message {
+  return {
+    seq: row.seq,
+    role: row.role,
+    vendor: row.vendor,
+    accountId: row.account_id,
+    text: row.text,
+    ...(row.attachments ? { attachments: JSON.parse(row.attachments) as Attachment[] } : {}),
+    ...(row.error ? { error: true as const } : {}),
+    createdAt: row.created_at,
   };
 }
 

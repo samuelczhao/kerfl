@@ -313,3 +313,23 @@ test("the lines Claude Code prints by the clock, while a command runs or the API
   });
   expect(seen).toBe(3);
 });
+
+test("a lead gone quiet is known to be so, and shows again once its agent does something", async () => {
+  let request: TurnRequest | null = null;
+  const ctx = setup((asked) => ((request = asked), never()));
+  const lead = ctx.newSession("Lead");
+  void ctx.engine.send(lead.id, "run the night");
+  await until(() => request !== null);
+
+  ctx.pass(QUIET_NOTICE_MS / MINUTE - 1);
+  expect(ctx.engine.quietFor(lead.id)).toBeNull();
+  ctx.pass(2);
+  expect(ctx.engine.quietFor(lead.id)).toBeGreaterThanOrEqual(QUIET_NOTICE_MS);
+  expect(ctx.notes(lead.id)).toEqual([]);
+
+  request!.onEvent({ type: "tool", id: "1", name: "Bash", summary: "bun test" });
+  expect(ctx.engine.quietFor(lead.id)).toBeNull();
+  expect(ctx.engine.doing(lead.id)).toStartWith("running Bash: bun test");
+  ctx.pass(QUIET_IN_STEP_NOTICE_MS / MINUTE - 1);
+  expect(ctx.engine.quietFor(lead.id)).toBeNull();
+});

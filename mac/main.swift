@@ -487,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let view = NSMenu(title: "View")
         view.addItem(pageShortcut("Show or Hide Sidebar", key: "b"))
         view.addItem(pageShortcut("Show or Hide Session Details", key: "\\"))
+        view.addItem(pageShortcut("Morning Report", key: "j"))
         view.addItem(pageShortcut("Keyboard Shortcuts", key: "/"))
         view.addItem(.separator())
         view.addItem(withTitle: "Reload", action: #selector(reload(_:)), keyEquivalent: "r")

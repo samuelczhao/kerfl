@@ -15,6 +15,7 @@ import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, ment
 import { readIdentity } from "./identity.ts";
 import { isMacBusy } from "./mac-load.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
+import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
@@ -314,6 +315,15 @@ const server = Bun.serve({
           worktreeRoot,
           notificationsBlocked: notices.blocked,
         });
+      }),
+    },
+
+    /** What every session did since a time in ms. */
+    "/api/report": {
+      GET: handle((request) => {
+        const since = Number(new URL(request.url).searchParams.get("since") || Number.NaN);
+        if (!Number.isFinite(since)) throw new HttpError(400, "since must be a time in ms.");
+        return json(morningReport(store, engine, Math.min(since, Date.now())));
       }),
     },
 

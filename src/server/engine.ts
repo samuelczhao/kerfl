@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { clock } from "./clock.ts";
+import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
 import { checkChoice, startingModel } from "./defaults.ts";
@@ -143,12 +143,6 @@ function aborted(signal: AbortSignal): Promise<void> {
   });
 }
 
-function duration(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / 60_000));
-  const [count, unit] = minutes >= 60 ? [Math.round(minutes / 60), "hour"] : [minutes, "minute"];
-  return `${count} ${unit}${count === 1 ? "" : "s"}`;
-}
-
 export const AVAILABILITIES = ["ok", "limited", "logged_out"] as const;
 export type Availability = (typeof AVAILABILITIES)[number];
 
@@ -224,7 +218,7 @@ const AFTER_PLAN_ACCESS = "auto";
 const TITLE_TIMEOUT_MS = 30_000;
 
 /** Tools that change files, by the names Claude Code uses and the one KerfL gives Codex's file changes. */
-const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+export const EDIT_TOOLS: ReadonlySet<string> = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 
 /** A message as the agent is given it: one from another session says that it is not the user speaking. */
 function asGiven(role: Message["role"], text: string): string {
@@ -919,7 +913,8 @@ export class Engine {
 
   /**
    * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has waited on the user or
-   * been quiet for too long. The app calls this every few seconds; `now` is in ms.
+   * been quiet for too long. How long a lead has been quiet is counted too, for the morning report, but nobody is told.
+   * The app calls this every few seconds; `now` is in ms.
    */
   lookAfterSessions(now = Date.now()): void {
     const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
@@ -927,7 +922,7 @@ export class Engine {
     for (const wakeUp of this.store.listWakeUps()) if (wakeUp.at <= now) this.sendWakeUp(wakeUp, now);
     for (const [sessionId, watch] of [...this.watches]) {
       const session = this.store.getSession(sessionId);
-      if (session?.parentId) this.lookAfterTurn(session, watch, passed, now);
+      if (session) this.lookAfterTurn(session, watch, passed, now);
     }
   }
 
@@ -964,12 +959,31 @@ export class Engine {
     }
     watch.quietMs += passed;
     const doing = this.inTheMiddleOf(watch, now);
-    if (watch.told || watch.quietMs < (doing ? QUIET_IN_STEP_NOTICE_MS : QUIET_NOTICE_MS)) return;
+    if (watch.told || !this.isQuiet(watch)) return;
     watch.told = true;
     this.tellLead(
       session,
       `is working but has shown nothing for ${duration(watch.quietMs)}${doing ? `, while ${doing}` : ""}. It may be stuck. read_session shows what it last said; after stop_session, a message to it starts a new turn.`,
     );
+  }
+
+  /** Whether a turn's agent has shown nothing for so long that it may be stuck. */
+  private isQuiet(watch: TurnWatch): boolean {
+    const inStep = watch.steps.size > 0 || watch.backgroundTasks > 0;
+    return watch.quietMs >= (inStep ? QUIET_IN_STEP_NOTICE_MS : QUIET_NOTICE_MS);
+  }
+
+  /** How long the session's running agent has shown nothing, in ms, once that is long enough to be stuck; else null. */
+  quietFor(sessionId: string): number | null {
+    const watch = this.watches.get(sessionId);
+    return watch && this.isQuiet(watch) ? watch.quietMs : null;
+  }
+
+  /** What the session's running agent is in the middle of, such as a long command, or null when it is not known. */
+  doing(sessionId: string): string | null {
+    const watch = this.watches.get(sessionId);
+    if (!watch) return null;
+    return watch.offline ? "waiting for the network to come back" : this.inTheMiddleOf(watch, Date.now());
   }
 
   /** What a turn's agent was last seen to wait on: its oldest step still running, or its background tasks. */

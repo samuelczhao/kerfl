@@ -98,7 +98,7 @@ export function seed(): void {
 
 /**
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
- * asks for approval first, all else gets one long reply. "tell word" first sends the user the notification "Told word".
+ * asks for approval first, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
@@ -149,6 +149,10 @@ const answer = async (line) => {
     const answer = await callTool("approve", { tool_name: "Bash", input: { command: "touch approved.txt" }, tool_use_id: "ask1" });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ask1", content: "answer " + (answer.includes("allow") ? "allowed" : "denied") }] } });
     text = "the answer was " + (answer.includes("allow") ? "allowed" : "denied");
+  } else if (said.includes("ask which")) {
+    const input = { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Green", description: "Like the logo" }, { label: "Blue" }] }] };
+    const answer = await callTool("approve", { tool_name: "AskUserQuestion", input, tool_use_id: "ask2" });
+    text = "the colour is " + (answer.match(/Green|Blue/g) ?? ["none"]).at(-1);
   } else if (said.includes("burst")) {
     for (let i = 0; i < 1500; i++) {
       out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "t" + i + process.pid, name: "Bash", input: { command: "echo " + i, description: "Step " + i } }] } });
