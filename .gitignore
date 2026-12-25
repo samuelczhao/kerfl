@@ -1,6 +1,11 @@
 node_modules/
 dist/
 .env
+.env.*
 *.sqlite
 *.sqlite-*
 .DS_Store
+*.log
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md
