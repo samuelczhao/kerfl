@@ -262,8 +262,8 @@ const TOOLS = [
   {
     name: "wrap_up",
     description:
-      "Fill the box the user sees under your last reply of a turn. A turn that changed files, ran commands or took several steps gets one, just ahead of its closing message; " +
-      "a quick answer gets none. recap: two or three short sentences that say how things stand now, and what you left undone or unchecked. " +
+      "Fill the box the user sees under your last reply of a turn. A turn that changed files, ran commands or took several steps gets one, just ahead of its closing message; a quick answer gets none. " +
+      "recap: two or three short sentences that say how things stand now, and what you left undone or unchecked. " +
       "If the work now waits for the user to choose or agree to something, add ask, a short question about that single decision, and actions, up to two buttons with answers to it, the one you recommend first. " +
       "Write a button as the user would reply, in a few words: a click sends you exactly those words.",
     inputSchema: {
