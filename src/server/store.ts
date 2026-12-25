@@ -549,23 +549,14 @@ export class Store {
     return { id: Number(result.lastInsertRowid), sessionId, title, text, at };
   }
 
-  /** Puts back a notice that was taken and could not be shown, unless its session is gone by now. */
-  keepNotice(notice: Notice): void {
-    if (!this.getSession(notice.sessionId)) return;
-    this.db.query("INSERT INTO notices (id, session_id, text, at) VALUES (?, ?, ?, ?)").run(notice.id, notice.sessionId, notice.text, notice.at);
+  /** The notices not shown yet, oldest first, each with its session's title as it is now. */
+  listNotices(): Notice[] {
+    const rows = this.db.query("SELECT n.*, s.title FROM notices AS n JOIN sessions AS s ON s.id = n.session_id ORDER BY n.id").all() as Record<string, any>[];
+    return rows.map((row) => ({ id: row.id, sessionId: row.session_id, title: row.title, text: row.text, at: row.at }));
   }
 
-  hasNotices(): boolean {
-    return this.db.query("SELECT 1 FROM notices LIMIT 1").get() !== null;
-  }
-
-  /** Takes every waiting notice out, oldest first, each with its session's title as it is now. */
-  takeNotices(): Notice[] {
-    return this.db.transaction(() => {
-      const rows = this.db.query("SELECT n.*, s.title FROM notices AS n JOIN sessions AS s ON s.id = n.session_id ORDER BY n.id").all() as Record<string, any>[];
-      this.db.exec("DELETE FROM notices");
-      return rows.map((row) => ({ id: row.id, sessionId: row.session_id, title: row.title, text: row.text, at: row.at }));
-    })();
+  deleteNotice(id: number): void {
+    this.db.query("DELETE FROM notices WHERE id = ?").run(id);
   }
 
   /** Whether no message came to the session since `at` and its agent took no step but calls to `tools`. */

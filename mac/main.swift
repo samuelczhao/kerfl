@@ -114,10 +114,9 @@ let sideColor = NSColor(name: nil) { appearance in
     appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colorFromHex(0x181716) : colorFromHex(0xf3f2ef)
 }
 
-/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, a
+/// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, and a
 /// `SpeechRecognition` that listens through macOS, shaped like the browser's so the page's dictation code runs
-/// unchanged, and `kerflApp.notify` for macOS notifications. The app reports each transcript as a single result
-/// holding everything heard so far.
+/// unchanged. The app reports each transcript as a single result holding everything heard so far.
 let bridgeScript = """
 (() => {
   const post = (message) => window.webkit.messageHandlers.kerfl.postMessage(message);
@@ -140,10 +139,6 @@ let bridgeScript = """
     }
     if (update.error) recognition.onerror?.({ error: update.error, message: update.message });
     if (update.end) { active = null; recognition.onend?.(); }
-  };
-  window.kerflApp = {
-    notify: (title, body, session, key, always) =>
-      post({ type: "notify", title: String(title), body: String(body), session: session ? String(session) : "", id: key ? String(key) : "", always: Boolean(always) }),
   };
   const writeText = (text) => { post({ type: "copy", text: String(text) }); return Promise.resolve(); };
   try {
@@ -333,6 +328,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let content = WKUserContentController()
         content.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         content.add(self, name: "kerfl")
+        content.addUserScript(WKUserScript(source: NoticeBridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        content.addScriptMessageHandler(NoticeBridge { [weak self] in NSApp.isActive && self?.window.isVisible == true }, contentWorld: .page, name: NoticeBridge.name)
         config.userContentController = content
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
@@ -527,23 +524,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             dictation.start(language: body["lang"] as? String ?? Locale.current.identifier)
         case "speech-stop":
             dictation.stop()
-        case "notify":
-            notify(Notice(body), always: body["always"] as? Bool ?? false)
         default:
             break
         }
     }
 
     // MARK: Notifications
-
-    /// Shows a macOS notification, asking for permission the first time. With KerfL in front it is left out, unless
-    /// `always` says that the page does not show what it is about.
-    func notify(_ notice: Notice, always: Bool) {
-        if !always && NSApp.isActive && window.isVisible { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            if granted { UNUserNotificationCenter.current().add(notice.request) }
-        }
-    }
 
     /// Clicking a notification brings KerfL forward on the session it was about. macOS starts KerfL for it when needed.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -654,8 +640,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 }
 
+switch CommandLine.arguments.dropFirst().first {
 // The engine shows a notification this way while the window app is not running.
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--notify" { showNoticeAndExit(CommandLine.arguments[2]) }
+case "--notify": showNoticeAndExit(CommandLine.arguments.dropFirst(2).first ?? "")
+case "--notify-status": showStatusAndExit()
+default: break
+}
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared

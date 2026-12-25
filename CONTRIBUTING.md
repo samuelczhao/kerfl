@@ -37,12 +37,12 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
-| Notifications from agents and scripts: limits, and who shows them | `src/server/notices.ts` |
+| Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
 | Keeping the Mac awake while there is work | `src/server/awake.ts` |
 | UI | `src/web/` |
 | Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
-| Posting a notification, from the window app or on its own for the engine | `mac/notice.swift` |
+| Posting a notification, from the window app or on its own for the engine, and what macOS allows | `mac/notice.swift` |
 
 ## Run your copy beside the one you use
 

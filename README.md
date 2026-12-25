@@ -64,15 +64,17 @@ either can break it.
    open ~/Applications/KerfL.app
    ```
 
-   The build takes under a minute and ends with `Installed … KerfL.app`; its warnings about `highlight` are harmless. The app shows the same page in a window of its own and
-   asks to send notifications. It also sets up the engine, a background service that starts when you log in and keeps
-   running after you quit the window; see [Mac app](#mac-app).
+   The build takes under a minute and ends with `Installed … KerfL.app`; its warnings about `highlight` are harmless. The
+   app shows the same page in a window of its own. The first time it has something to tell you, macOS asks whether KerfL may
+   send notifications. Opening it also sets up the engine, a background service that starts when you log in and keeps running
+   after you quit the window; see [Mac app](#mac-app).
 
 | If you see | Then |
 |---|---|
 | `No accounts in …/config.json` | KerfL found neither `~/.claude` nor `~/.codex`. Sign in to an agent, delete that file and start again. |
 | `Another KerfL is already running on port 4455` | The app's engine or another `bun start` is running. Use that one, or stop it first. |
 | `not logged in` beside an account | Run `claude` or `codex` in a terminal and sign in, then press **Check usage** under **Accounts**. |
+| No notifications | macOS may not allow them. [Notifications](#notifications) says how to look and where to turn them on. |
 | **KerfL could not start** in the app | Choose **Open Engine Log** in the KerfL menu. The engine starts through your login shell, so `claude` and `codex` have to work in a new Terminal window. |
 
 - **Update:** `git pull && bun install && bun run app`, then **Restart Engine** in the KerfL menu while no session is working.
@@ -288,8 +290,23 @@ Agents send their own through KerfL too, so that you can tell which session one 
 
 These show with KerfL in front too. With the window closed they come from KerfL's window app, which keeps running in the
 Dock. After **Quit KerfL**, the engine shows them through the app's own program, which posts one and exits without a
-window; macOS files it under KerfL all the same, and a click starts KerfL on that session. When macOS does not take one, or
-the engine runs without the app and no page is open, it waits and shows when a window next opens.
+window; macOS files it under KerfL all the same, and a click starts KerfL on that session. When the engine runs without the
+app and no page is open, a notification waits and shows when a window next opens.
+
+**When macOS does not let KerfL notify**, KerfL says so once above the message box, and the engine's log
+(`~/.kerfl/engine.log`) has macOS's reason. Turn notifications on in System Settings → Notifications → KerfL. KerfL keeps what
+agents and scripts sent meanwhile, the last 5 of each session, and shows it when you come back to its window. The agent or
+script is told whether its notification went out or was kept, and why. macOS asks for permission once and then keeps the
+answer under the app's id: in a test with an app signed the way KerfL is, a permission outlived new builds. To see what
+macOS allows:
+
+```sh
+~/Applications/KerfL.app/Contents/MacOS/KerfL --notify-status
+```
+
+This starts nothing. `denied` means that notifications are off in System Settings, and `not determined` that macOS has no
+answer from you yet; KerfL's window asks when it next has something to show. A build from before this flag starts KerfL
+instead, so use it only on a newer one.
 
 - The same message from a session shows once, until the session has not said it for 5 minutes. A session can show 5
   notifications in 5 minutes; the agent or script is told when one is left out.
