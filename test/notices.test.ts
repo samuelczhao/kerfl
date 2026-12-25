@@ -235,11 +235,12 @@ test("the app's program is called with the notice, and says whether and why macO
   const [flag, json] = readFileSync(out, "utf8").trim().split("\n");
   expect(flag).toBe("--notify");
   expect(JSON.parse(json!)).toEqual({ id: "7", title: 'Say "hi"', body: "it's $HOME; done", session: "s-1" });
-  const says = (name: string, lines: string) => postThrough(script(`KerfL-${name}`, `#!/bin/sh\n${lines}\n`), 300)(notice);
+  // Only the program that hangs gets little time: macOS checks a new program first, which can take longer than that.
+  const says = (name: string, lines: string, timeout?: number) => postThrough(script(`KerfL-${name}`, `#!/bin/sh\n${lines}\n`), timeout)(notice);
   expect(await says("denied", "echo noise from macOS >&2; echo denied >&2; exit 1")).toEqual(DENIED);
   expect(await says("odd", "echo no room >&2; exit 2")).toEqual({ reason: "no room", allowed: true });
   expect(await says("silent", "exit 3")).toEqual({ reason: "KerfL's program ended with 3", allowed: true });
-  expect(await says("stuck", "exec sleep 5")).toEqual({ reason: "KerfL's program did not answer (SIGTERM)", allowed: true });
+  expect(await says("stuck", "exec sleep 5", 300)).toEqual({ reason: "KerfL's program did not answer (SIGTERM)", allowed: true });
 });
 
 test("only the app the engine is part of is used, never one installed elsewhere", () => {
