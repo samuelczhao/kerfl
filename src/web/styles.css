@@ -1,60 +1,60 @@
 :root {
   color-scheme: light dark;
-  --bg: #ffffff;
-  --side: #f3f2ef;
-  --border: #e5e3de;
-  --text: #1b1a18;
-  --muted: #6f6d66;
-  --faint: #a09e96;
-  --hover: #e9e7e2;
-  --selected: #e1dfd9;
-  --bubble: #f1f0ec;
-  --code: #f6f5f2;
-  --strong: #1b1a18;
+  --bg: #fbfcf8;
+  --side: #e8ede1;
+  --border: #d8dfce;
+  --text: #21281d;
+  --muted: #515a49;
+  --faint: #5c6554;
+  --hover: #dee5d4;
+  --selected: #cfdac1;
+  --bubble: #edf1e7;
+  --code: #f3f6ee;
+  --strong: #4a6741;
   --on-strong: #ffffff;
-  --blue: #2f6fe0;
-  --amber: #e69b2b;
-  --red: #c2412d;
-  --syntax-comment: #8a8780;
-  --syntax-keyword: #a3367a;
-  --syntax-string: #3d7a37;
-  --syntax-number: #b4561b;
-  --syntax-title: #2f5fb3;
-  --syntax-type: #8a5a00;
-  --syntax-attr: #6b4fa8;
-  --syntax-meta: #6e6c66;
-  --green: #2e8b57;
-  --shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 4px 16px rgb(0 0 0 / 5%);
+  --blue: #3c7539;
+  --amber: #a86200;
+  --red: #b4102a;
+  --syntax-comment: #67705e;
+  --syntax-keyword: #a03c7b;
+  --syntax-string: #3a7834;
+  --syntax-number: #a85319;
+  --syntax-title: #385fac;
+  --syntax-type: #866013;
+  --syntax-attr: #6c53a7;
+  --syntax-meta: #636c5a;
+  --green: #317021;
+  --shadow: 0 1px 2px rgb(38 48 30 / 5%), 0 4px 16px rgb(38 48 30 / 7%);
   --sans: "Claude App Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1f1e1c;
-    --side: #181716;
-    --border: #34322e;
-    --text: #edece7;
-    --muted: #a3a199;
-    --faint: #75736c;
-    --hover: #2a2926;
-    --selected: #34322e;
-    --bubble: #2b2a27;
-    --code: #262522;
-    --strong: #edece7;
-    --on-strong: #1b1a18;
-    --blue: #6a9cf2;
-    --amber: #eaae4d;
-    --red: #e8705c;
-    --syntax-comment: #8d8a83;
-    --syntax-keyword: #e08fc4;
-    --syntax-string: #a5d48a;
-    --syntax-number: #f0a36b;
-    --syntax-title: #8ab4f8;
-    --syntax-type: #e6c07b;
-    --syntax-attr: #c3a6f5;
-    --syntax-meta: #9c9a94;
-    --green: #5cb884;
+    --bg: #272e25;
+    --side: #1e241c;
+    --border: #3f493a;
+    --text: #f0f4e8;
+    --muted: #bbc5b1;
+    --faint: #9ca591;
+    --hover: #323b2f;
+    --selected: #435039;
+    --bubble: #35402e;
+    --code: #1f241c;
+    --strong: #b4cfa2;
+    --on-strong: #1a2114;
+    --blue: #b6fbb1;
+    --amber: #fec06e;
+    --red: #ff7c7c;
+    --syntax-comment: #8a9581;
+    --syntax-keyword: #eb94c6;
+    --syntax-string: #a3d786;
+    --syntax-number: #f1a068;
+    --syntax-title: #90b7fd;
+    --syntax-type: #ddbb72;
+    --syntax-attr: #bfa5f1;
+    --syntax-meta: #96a08c;
+    --green: #7ac772;
     --shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 4px 16px rgb(0 0 0 / 30%);
   }
 }
@@ -84,8 +84,22 @@ textarea {
   color: inherit;
 }
 
+::placeholder {
+  color: var(--faint);
+}
+
 button {
   cursor: pointer;
+}
+
+/* In place of the browser's blue ring, on all that takes the focus: Chromium also gives it to a code block that scrolls. */
+:where(:focus-visible) {
+  outline: 2px solid var(--blue);
+}
+
+/* A dialog has the focus itself only when nothing in it can take it, as the one that shows a picture. */
+dialog:focus-visible {
+  outline: none;
 }
 
 button:disabled,
@@ -365,7 +379,7 @@ body.resizing #panel {
 }
 
 .session-item.archived .title {
-  opacity: 0.55;
+  opacity: 0.7;
 }
 
 .archived-toggle {
@@ -576,12 +590,15 @@ body.resizing #panel {
   text-align: right;
 }
 
+/* The text is dark in both schemes, whatever colour it had, so that it can be read on the yellow. */
 ::highlight(find) {
-  background-color: rgb(245 200 66 / 40%);
+  background-color: rgb(245 200 66 / 75%);
+  color: #1a2114;
 }
 
 ::highlight(find-current) {
   background-color: rgb(240 150 30 / 75%);
+  color: #1a2114;
 }
 
 #topbar {
@@ -1083,7 +1100,7 @@ code {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: #d97757;
+  background: var(--blue);
   animation: pulse 1s ease-in-out infinite;
 }
 
@@ -1333,7 +1350,7 @@ code {
   height: 34px;
   border-radius: 7px;
   background: var(--red);
-  color: white;
+  color: var(--bg);
   font-size: 11px;
   font-weight: 600;
 }
@@ -2138,7 +2155,7 @@ dialog select {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  background: #1b1a18;
+  background: #1e241c;
 }
 
 #terminal-view[hidden] {
@@ -2151,8 +2168,8 @@ dialog select {
   gap: 8px;
   flex: none;
   padding: 6px 12px 6px 20px;
-  border-bottom: 1px solid #34322e;
-  color: #a3a199;
+  border-bottom: 1px solid #3f493a;
+  color: #bbc5b1;
   font-size: 12.5px;
 }
 
@@ -2168,14 +2185,14 @@ dialog select {
 
 #terminal-bar .button.small {
   padding: 3px 10px;
-  border-color: #45433e;
+  border-color: #55614e;
   background: none;
-  color: #edece7;
+  color: #f0f4e8;
   font-size: 12.5px;
 }
 
 #terminal-bar .button.small:hover {
-  background: #2a2926;
+  background: #323b2f;
 }
 
 #terminal-pad {
@@ -3259,7 +3276,7 @@ button.commit-row {
 
 .proposal.dismissed,
 .proposal.started {
-  opacity: 0.75;
+  opacity: 0.85;
 }
 
 .proposal .muted {
@@ -3301,11 +3318,11 @@ button.commit-row {
   flex: 1;
   min-height: 240px;
   padding: 6px 0 0 6px;
-  background: #1b1a18;
+  background: #1e241c;
 }
 
 .shell-ended {
   margin: 12px;
-  color: #a3a199;
+  color: #bbc5b1;
   font-size: 13px;
 }

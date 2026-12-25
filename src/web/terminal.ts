@@ -9,11 +9,11 @@ export interface TerminalView {
 }
 
 const THEME = {
-  background: "#1b1a18",
-  foreground: "#edece7",
-  cursor: "#edece7",
-  cursorAccent: "#1b1a18",
-  selectionBackground: "#4a4841",
+  background: "#1e241c",
+  foreground: "#f0f4e8",
+  cursor: "#f0f4e8",
+  cursorAccent: "#1e241c",
+  selectionBackground: "#55614e",
 };
 
 /**

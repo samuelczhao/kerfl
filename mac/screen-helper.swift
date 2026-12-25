@@ -75,14 +75,26 @@ func needScreen() throws {
     if !CGPreflightScreenCaptureAccess() { throw Failure("screen_missing") }
 }
 
+/// Asks macOS about apps on the main thread. Asked from any other thread, NSWorkspace keeps answering with the apps
+/// and the front app of the first time it was asked: an app opened later is missing, and one that quit is still there.
+func onMain<T>(_ ask: () -> T) -> T {
+    Thread.isMainThread ? ask() : DispatchQueue.main.sync(execute: ask)
+}
+
 func runningApps() -> [String: Any] {
-    let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    let apps = NSWorkspace.shared.runningApplications
-        .filter { $0.activationPolicy == .regular }
-        .map { app -> [String: Any] in
-            ["name": app.localizedName ?? "", "bundleId": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier), "front": app.processIdentifier == front, "hidden": app.isHidden]
-        }
-    return ["apps": apps]
+    onMain {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let apps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .map { app -> [String: Any] in
+                ["name": app.localizedName ?? "", "bundleId": app.bundleIdentifier ?? "", "pid": Int(app.processIdentifier), "front": app.processIdentifier == front, "hidden": app.isHidden]
+            }
+        return ["apps": apps]
+    }
+}
+
+func isListed(_ pid: pid_t) -> Bool {
+    onMain { NSWorkspace.shared.runningApplications.contains { $0.processIdentifier == pid } }
 }
 
 func installedApp(_ wanted: String) -> URL? {
@@ -102,30 +114,35 @@ func installedInfo(_ wanted: String) throws -> [String: Any] {
     return ["name": name ?? url.deletingPathExtension().lastPathComponent, "bundleId": bundle.bundleIdentifier ?? "", "path": url.path]
 }
 
+/// Opens the app and answers once macOS lists it and has it in front, which is a moment after it says the app is open,
+/// so the next request finds it. If another app keeps the front, it answers after two seconds and says so.
 func openApp(_ wanted: String, done: @escaping (Result<[String: Any], Error>) -> Void) {
     guard let url = installedApp(wanted) else { return done(.failure(Failure("No installed app called \(wanted)."))) }
     let configuration = NSWorkspace.OpenConfiguration()
     configuration.activates = true
     NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
         if let error { return done(.failure(Failure("Could not open \(wanted): \(error.localizedDescription)"))) }
-        done(.success(["pid": Int(app?.processIdentifier ?? 0), "name": app?.localizedName ?? wanted]))
+        let pid = app?.processIdentifier ?? 0
+        let deadline = Date().addingTimeInterval(2)
+        while !(isListed(pid) && frontPid() == pid) && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        done(.success(["pid": Int(pid), "name": app?.localizedName ?? wanted, "front": frontPid() == pid]))
     }
 }
 
-func frontPid() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+func frontPid() -> pid_t? { onMain { NSWorkspace.shared.frontmostApplication?.processIdentifier } }
 
 /// Brings the app to the front through accessibility, which works from a background process, and waits for it.
 func bringToFront(_ pid: pid_t) throws {
     if frontPid() == pid { return }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    if let running = NSRunningApplication(processIdentifier: pid), running.isHidden { running.unhide() }
+    onMain { if let running = NSRunningApplication(processIdentifier: pid), running.isHidden { running.unhide() } }
     let deadline = Date().addingTimeInterval(2)
     while Date() < deadline {
         if frontPid() == pid { return }
         Thread.sleep(forTimeInterval: 0.05)
     }
-    if let running = NSRunningApplication(processIdentifier: pid) { running.activate() }
+    onMain { _ = NSRunningApplication(processIdentifier: pid)?.activate() }
     Thread.sleep(forTimeInterval: 0.3)
     if frontPid() != pid { throw Failure("Could not bring the app to the front.") }
 }

@@ -512,7 +512,8 @@ export class Computer {
     const found = await this.findAnywhere(wanted);
     if (!found) throw new ComputerError(`No app called ${wanted} is running or installed.`);
     this.need(sessionId, found, "read");
-    await this.screen.call("open", { app: found.bundleId || found.name }, 30_000);
+    const opened = await this.screen.call("open", { app: found.bundleId || found.name }, 30_000);
+    if (opened.front === false) return text(`${found.name} is open, but another app is still in front.`);
     return text(`${found.name} is open and in front.`);
   }
 

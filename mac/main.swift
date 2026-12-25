@@ -111,7 +111,7 @@ func colorFromHex(_ hex: Int) -> NSColor {
 
 /// The page's sidebar colour, so the title bar and the moment before the page draws match it.
 let sideColor = NSColor(name: nil) { appearance in
-    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colorFromHex(0x181716) : colorFromHex(0xf3f2ef)
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? colorFromHex(0x1e241c) : colorFromHex(0xe8ede1)
 }
 
 /// Gives the page what a browser would and the app window lacks: copying through the Mac's clipboard, and a
@@ -153,9 +153,9 @@ func waitingPage(_ title: String, _ detail: String) -> String {
     <!doctype html><meta charset="utf-8"><style>
     :root { color-scheme: light dark; }
     body { margin: 0; height: 100vh; display: grid; place-items: center; font: 15px/1.5 -apple-system, sans-serif;
-           background: #f3f2ef; color: #1b1a18; }
-    @media (prefers-color-scheme: dark) { body { background: #181716; color: #edece7; } }
-    div { max-width: 460px; text-align: center; } p { opacity: .65; white-space: pre-wrap; }
+           background: #e8ede1; color: #21281d; }
+    @media (prefers-color-scheme: dark) { body { background: #1e241c; color: #f0f4e8; } }
+    div { max-width: 460px; text-align: center; } p { opacity: .7; white-space: pre-wrap; }
     </style><div><h2>\(title)</h2><p>\(detail)</p></div>
     """
 }

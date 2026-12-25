@@ -1,0 +1,142 @@
+/**
+ * Compiles KerfL Screen and a small app, and opens and quits that app while the helper runs. Both have ids of their own
+ * and live in the temp folder, so KerfL Screen's macOS permissions are not touched. The helper is never told to ask for
+ * permissions, so nothing pops up; without them it cannot read an app's text, so a stand-in answers that one request.
+ *
+ * The app has no window and opens behind the others, so only its Dock icon shows for a moment. The test of the front app
+ * takes the front from the app in use, so it runs only when asked: `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`.
+ */
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Computer, ScreenHelper, type ScreenPort } from "../src/server/computer.ts";
+import { Store } from "../src/server/store.ts";
+
+const mac = join(import.meta.dir, "../mac");
+const folder = mkdtempSync(join(tmpdir(), "kerfl-screen-helper-"));
+const helperApp = join(folder, "KerfL Screen Test.app");
+const helperProgram = join(helperApp, "Contents", "MacOS", "kerfl-screen");
+const laterApp = join(folder, "Opened Later.app");
+const laterId = `app.kerfl.test.later-${process.pid}`;
+const onMac = process.platform === "darwin" && Bun.which("swiftc") !== null;
+
+const LATER_SOURCE = `
+import AppKit
+let app = NSApplication.shared
+DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
+app.run()
+`;
+
+const LATER_INFO = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Opened Later</string>
+  <key>CFBundleIdentifier</key><string>${laterId}</string>
+  <key>CFBundleExecutable</key><string>later</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>`;
+
+async function run(...command: string[]): Promise<void> {
+  const proc = Bun.spawn(command, { stdout: "ignore", stderr: "pipe" });
+  const problem = await new Response(proc.stderr).text();
+  if ((await proc.exited) !== 0) throw new Error(`${command[0]}: ${problem}`);
+}
+
+async function buildApp(app: string, info: string, source: string, program: string): Promise<void> {
+  mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+  writeFileSync(join(app, "Contents", "Info.plist"), info);
+  const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`;
+  await run("swiftc", "-Onone", "-swift-version", "5", "-target", target, "-o", program, source);
+  await run("codesign", "--force", "--sign", "-", app);
+}
+
+/** The real helper, except that reading an app's text, which needs a permission, only says which process it was for. */
+class HelperWithoutPermissions implements ScreenPort {
+  readonly helper = new ScreenHelper(() => helperProgram);
+  async call(op: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<any> {
+    if (op === "read") return { text: `text of process ${args.pid}`, elements: 1, truncated: false };
+    if (op === "request_permissions") throw new Error("This test must not make macOS ask the user for a permission.");
+    return this.helper.call(op, args, timeoutMs);
+  }
+  stop(): void {
+    this.helper.stop();
+  }
+}
+
+const screen = new HelperWithoutPermissions();
+const computer = new Computer(screen, new Store(":memory:"), async () => ({ behavior: "allow" }), () => "full");
+
+async function use(tool: string, args: Record<string, unknown> = {}): Promise<string> {
+  const reply = await computer.call("s1", tool, args);
+  return reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
+async function until<T>(what: string, look: () => Promise<T | null | undefined | false>): Promise<T> {
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    const found = await look();
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error(`Waited too long until ${what}.`);
+    await Bun.sleep(50);
+  }
+}
+
+async function laterPid(): Promise<number | undefined> {
+  const { apps } = await screen.call("apps");
+  return apps.find((app: { bundleId: string }) => app.bundleId === laterId)?.pid;
+}
+
+beforeAll(async () => {
+  if (!onMac) return;
+  const laterSource = join(folder, "later.swift");
+  writeFileSync(laterSource, LATER_SOURCE);
+  const helperInfo = readFileSync(join(mac, "ScreenInfo.plist"), "utf8").replace("app.kerfl.screen", "app.kerfl.screen.test");
+  await Promise.all([
+    buildApp(helperApp, helperInfo, join(mac, "screen-helper.swift"), helperProgram),
+    buildApp(laterApp, LATER_INFO, laterSource, join(laterApp, "Contents", "MacOS", "later")),
+  ]);
+}, 120_000);
+
+afterEach(() => {
+  if (onMac) Bun.spawnSync(["pkill", "-f", join(laterApp, "Contents", "MacOS", "later")]);
+});
+
+afterAll(() => {
+  screen.stop();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+test.if(onMac)("an app opened after the helper started is listed and can be read, until it quits, and again when it is reopened", async () => {
+  expect(await use("computer_apps")).not.toContain(laterId);
+
+  await run("open", "-g", laterApp);
+  const first = await until("the opened app is listed", laterPid);
+  expect(await use("computer_apps")).toContain(`Opened Later (${laterId})`);
+  await use("computer_request_access", { apps: ["Opened Later"], reason: "x" });
+  expect(await use("computer_read", { app: "Opened Later" })).toContain(`text of process ${first}`);
+
+  process.kill(first);
+  await until("the app that quit is gone", async () => !(await laterPid()));
+  expect(await use("computer_read", { app: "Opened Later" })).toContain("is not running");
+
+  await run("open", "-g", laterApp);
+  const second = await until("the reopened app is listed", laterPid);
+  expect(second).not.toBe(first);
+  expect(await use("computer_read", { app: laterId })).toContain(`text of process ${second}`);
+}, 40_000);
+
+test.if(onMac && process.env.KERFL_FRONT_TEST === "1")("an app is listed, in front and can be read as soon as it is opened, until it quits", async () => {
+  expect(await use("computer_apps")).not.toContain(laterId);
+  // macOS does not find an app in the temp folder by its id, so this names it by its path from /Applications.
+  const { pid } = await screen.call("open", { app: join("..", laterApp) });
+  const listed = await use("computer_apps");
+  const front = await screen.call("front");
+  expect(listed.split("\n").filter((line) => line.endsWith("; in front"))).toEqual([expect.stringContaining(laterId)]);
+  expect(front).toEqual({ pid });
+  await use("computer_request_access", { apps: [laterId], reason: "x" });
+  expect(await use("computer_read", { app: laterId })).toContain(`text of process ${pid}`);
+
+  process.kill(pid);
+  await until("another app is in front", async () => (await screen.call("front")).pid !== pid);
+}, 40_000);
