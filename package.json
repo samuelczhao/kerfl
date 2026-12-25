@@ -1,9 +1,10 @@
 {
   "name": "kerfl",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
-    "dev": "bun --hot src/server/index.ts",
+    "dev": "bun --watch src/server/index.ts",
     "start": "bun src/server/index.ts",
     "test": "bun test",
     "flows": "bun scripts/flows.ts",

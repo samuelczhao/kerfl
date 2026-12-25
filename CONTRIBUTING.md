@@ -1,0 +1,103 @@
+# Contributing to KerfL
+
+Fixes and ideas are welcome. KerfL is one person's spare-time project, so an answer can take a while, and not everything will
+fit. For anything larger than a fix, open an issue first, so that you do not build something that is not merged.
+
+## The code in one minute
+
+| Folder | What is in it |
+|---|---|
+| `src/server/` | The engine: sessions, turns, accounts, the HTTP server and the tools agents get. `engine.ts` is the heart of it, `index.ts` has the routes. |
+| `src/server/drivers/` | One file per vendor: how to start its CLI and read what it prints. |
+| `src/web/` | The page. No framework: `app.ts` builds it, `styles.css` styles it, `index.html` has the fixed parts. |
+| `mac/` | The Mac app in Swift: the window, notifications, the icon, and KerfL Screen, the helper for computer use. |
+| `test/` | Unit tests, one file per subject. |
+| `scripts/` | The app's build, the page checks, the speed measurements and the README's picture. |
+
+There is no build step for the engine and the page: Bun runs the TypeScript as it is. There are three packages, xterm.js with
+its add-on and highlight.js; think twice before adding a fourth.
+
+KerfL keeps its own transcript of every session. Each vendor's CLI also keeps its native conversation,
+and KerfL tracks how far each one has seen. A turn sends the agent only what it has missed.
+
+### Which file does what
+
+| Piece | File |
+|---|---|
+| Turn loop and the switching rules | `src/server/engine.ts` |
+| Catch-up text for an agent that missed part of the conversation | `src/server/handoff.ts` |
+| Claude Code driver (`claude -p`, stream-json) | `src/server/drivers/claude.ts` |
+| Starting `claude` before the next message is sent | `src/server/early.ts` |
+| Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
+| Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
+| Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
+| Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
+| A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
+| The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
+| Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
+| Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
+| HTTP and server-sent events | `src/server/index.ts` |
+| Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
+| Keeping one event from giving two notifications | `src/web/news.ts` |
+| Keeping the Mac awake while there is work | `src/server/awake.ts` |
+| UI | `src/web/` |
+| Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
+| Posting a notification, from the window app or on its own for the engine, and what macOS allows | `mac/notice.swift` |
+
+## Run your copy beside the one you use
+
+```bash
+bun install
+PORT=4466 KERFL_HOME=/tmp/kerfl-dev bun dev
+```
+
+Open http://127.0.0.1:4466. This copy has its own port, sessions and settings, and never touches `~/.kerfl`. Saving a server
+file restarts it, and a change to the page shows at once. It does find your real agent logins, so a message you send there uses your real plan; Haiku at low effort is cheap.
+
+**The Mac app is different:** there can be only one. `KERFL_APP_DIR=/tmp/kerfl-app bun run app` builds yours in another folder and
+leaves the installed one alone, which shows whether it compiles. Opening that copy makes the background service run its engine
+instead of yours, with your real sessions. To go back, quit it and open the app in `~/Applications`.
+
+## Check your change
+
+| Command | What it covers |
+|---|---|
+| `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About half a minute. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications. The first run downloads both browsers. |
+| `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
+| `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
+
+All of them run against stand-ins for `claude` and `codex` with made-up data, so they need no account and use no plan. On a
+laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep halfway.
+
+- **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
+  would be a welcome change.
+- **There is no CI, linter or formatter.** Both `bun test` and `bun run flows` have to pass on your Mac before you send anything.
+- **Not covered by any of them:** the Swift code, and the real `claude` and `codex`. Try those by hand and say that you did.
+
+## How the code is written
+
+- **TypeScript:** two spaces, double quotes, semicolons, named exports only, and `.ts` in import paths. Lines go to about 120
+  characters; a long string or call may run over.
+- **Names** are whole words. A constant for a time says its unit, such as `QUIET_NOTICE_MS`.
+- **Comments** are `/** … */` above a function, type or constant, in full sentences that say what it is for and why it is that
+  way. Comments inside a function are rare, for something that would surprise the reader.
+- **A new concern gets a file of its own** beside `engine.ts`, such as `reports.ts` or `awake.ts`, with a test file of the same name.
+- **Tests come with the feature or fix.** A test's name is a sentence that says what happens, such as "holds the Mac awake once
+  while busy and lets go when the work ends". Nothing is mocked by module: a test hands in a fake, or puts a small stand-in program where `claude` would be.
+- **Words the user or an agent reads** are plain sentences that say what to do next.
+- **The README changes with the feature.** It describes what KerfL does now, including what it cannot do.
+- **Made-up data only:** no real conversations, names, emails or paths, in tests and pictures alike.
+
+## Send it
+
+1. Fork the repository and make a branch. One change per pull request.
+2. Make the change, with its test and its lines in the README.
+3. Run `bun test` and `bun run flows`.
+4. Commit. The subject is a type and a sentence that says what is different for the user, in lower case, such as
+   `fix: keep a separate draft per session in the message box`. The types are `feat`, `fix`, `perf`, `docs`, `test` and `chore`. The
+   body says what was wrong or missing before, and how it works now.
+5. Open a pull request against `main`. Say what you changed, why, and what you tried by hand. Add a picture when the page looks
+   different.
+
+What you send is published under the [MIT licence](LICENSE).

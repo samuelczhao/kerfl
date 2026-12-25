@@ -8,7 +8,7 @@ test("a report that fits is every reply of the turn, in order", () => {
 });
 
 test("a report too long drops the earliest narration first and keeps the final reply whole", () => {
-  const final = `Result: merged main.\n${lines("final", 2500)}\n48 tests pass. Commit 1a2b3c4.\nLeft: pick a name for the option.`;
+  const final = `Result: the parser reads quoted fields.\n${lines("final", 2500)}\n48 tests pass. Commit 1a2b3c4.\nLeft: pick a name for the option.`;
   const replies = [lines("first", 2000), lines("second", 2000), lines("third", 1500), final];
 
   const body = reportBody(replies, 6000);
