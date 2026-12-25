@@ -259,11 +259,11 @@ test("a wake-up survives a restart, and one that came due meanwhile is sent at t
 
   const after = setup(() => reply("Checked."), path);
   after.engine.recoverAfterRestart();
-  expect(after.engine.hasWakeUps()).toBe(true);
+  expect(after.engine.workload().next).toMatchObject({ what: "wake-up" });
   after.jump(120);
   await until(() => after.calls.length === 1);
   expect(after.notes(session.id)[0]).toContain("set 2 hours ago with wake_me. Your note:]\ncheck CI");
-  expect(after.engine.hasWakeUps()).toBe(false);
+  expect(after.engine.workload().next).toBeNull();
 });
 
 test("wake-ups are limited in number and time, and Stop, cancelling, archiving and deleting end them", async () => {
@@ -277,7 +277,7 @@ test("wake-ups are limited in number and time, and Stop, cancelling, archiving a
   ctx.engine.cancelWakeUp(session.id, ctx.engine.wakeUps(session.id)[0]!.id);
   expect(ctx.engine.wakeUps(session.id).map((wakeUp) => wakeUp.note)).toEqual(["note 1", "note 2", "note 3", "note 4"]);
   ctx.engine.stop(session.id);
-  expect(ctx.engine.hasWakeUps()).toBe(false);
+  expect(ctx.engine.workload().next).toBeNull();
 
   const archived = ctx.newSession("Archived");
   const deleted = ctx.newSession("Deleted");
@@ -286,7 +286,7 @@ test("wake-ups are limited in number and time, and Stop, cancelling, archiving a
   await ctx.engine.deleteSession(deleted.id);
   ctx.pass(30);
   expect(ctx.calls).toEqual([]);
-  expect(ctx.engine.hasWakeUps()).toBe(false);
+  expect(ctx.engine.workload().next).toBeNull();
 });
 
 test("a lead and a sub-session are told to set a wake-up, and a lead that KerfL reports trouble", () => {

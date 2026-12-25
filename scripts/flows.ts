@@ -114,6 +114,9 @@ async function talk({ page, check, has, gone, run, open, say, atEnd, reload }: K
   for (const [button, word] of [["Allow", "allowed"], ["Deny", "denied"]] as const) {
     await say("ask me");
     const shown = await has(".approval", "touch approved.txt");
+    if (button === "Allow") {
+      check("the sidebar says why the Mac is kept awake and what closing the lid does", (await has("#awake", "Keeping the Mac awake: a session waits for you.")) && (await has("#awake", "It still sleeps when you close the lid.")));
+    }
     await page.locator(".approval button", { hasText: new RegExp(`^${button}$`) }).click();
     check(`approval card: ${button}`, shown && (await has(".msg.assistant", `the answer was ${word}`)) && (await gone(".approval")));
     await gone(".working");

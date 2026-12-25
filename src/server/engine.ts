@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Work } from "./awake.ts";
 import { clock } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import type { Config } from "./config.ts";
@@ -575,8 +576,18 @@ export class Engine {
     return this.running.has(sessionId);
   }
 
-  hasRunningTurns(): boolean {
-    return this.running.size > 0;
+  /** What the sessions do now and what starts by itself next, for deciding whether the Mac may sleep. */
+  workload(): Omit<Work, "quietTerminals"> {
+    const activities = [...this.running.keys()].map((id) => this.activity(id));
+    const starts: NonNullable<Work["next"]>[] = [
+      ...this.store.listWakeUps().map(({ at }) => ({ at, what: "wake-up" as const })),
+      ...[...this.usageWaits.values()].map(({ until }) => ({ at: until, what: "usage" as const })),
+    ];
+    return {
+      working: activities.filter((activity) => activity === "working").length,
+      waitingOnUser: activities.filter((activity) => activity === "waiting_for_approval").length,
+      next: starts.sort((a, b) => a.at - b.at)[0] ?? null,
+    };
   }
 
   hasTerminal(sessionId: string): boolean {
@@ -905,10 +916,6 @@ export class Engine {
   /** The wake-ups the session has set that have not come yet, the soonest first. */
   wakeUps(sessionId: string): WakeUp[] {
     return this.store.listWakeUps().filter((wakeUp) => wakeUp.sessionId === sessionId);
-  }
-
-  hasWakeUps(): boolean {
-    return this.store.listWakeUps().length > 0;
   }
 
   cancelWakeUp(sessionId: string, id: number): void {

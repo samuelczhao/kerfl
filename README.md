@@ -167,8 +167,9 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 
 - **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print.
 - **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
-- **Closing the lid stops the work.** KerfL keeps an idle Mac awake, not a closed laptop. A turn that sleep or a lost network
-  cut off carries on afterwards.
+- **On battery, closing the lid stops the work.** Plugged in, a closed laptop goes on working and runs warmer; on battery it
+  sleeps, through wake-ups and usage resets too, unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost
+  network cut off carries on afterwards.
 - **Codex can do less than Claude.** It cannot ask you anything in the middle of a turn, so in **Ask first** it only reads. It
   takes your next message only when its turn ends. What you say in its terminal view does not come back into the chat.
 - **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
@@ -499,13 +500,59 @@ two parts:
   build; it ends open terminals, and what was said in them is copied into the chat first.
 
 While a turn is running or waits for usage, a wake-up is set, or a terminal is open, the engine holds `caffeinate -i`,
-so the Mac does not fall asleep on its own. Closing a laptop's lid still sleeps it.
+so the Mac does not fall asleep on its own. [With the lid closed](#with-the-lid-closed) says what happens then.
 
 In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's
 clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone. It
 may ask again after a rebuild, because each build is signed afresh.
 
 Rebuilding (`bun run app`) replaces the app; the engine keeps the old build until you restart it.
+
+## With the lid closed
+
+Plugged in, a closed laptop goes on working while KerfL has work, without an external display. A line above **Accounts** in the
+sidebar says when KerfL keeps the Mac awake, why, and what closing the lid does now.
+
+- **What counts as work:** a session that is working, a terminal that printed something in the last minute, and the last hour
+  before a wake-up or a usage reset. A session that waits for your answer does not count, nor does a terminal nobody uses.
+- **When it ends,** KerfL lets go after 2 minutes, and a closed Mac then sleeps at once.
+- **A wake-up or reset further away** lets a closed Mac sleep first. macOS wakes a closed Mac that is plugged in for some
+  seconds about every 15 minutes, and KerfL takes hold in the first of those that falls in the last hour. So leave it plugged in:
+  on battery a closed Mac sleeps through the wake-up or reset, and the work starts when you plug it in or open it.
+- **It runs warmer.** A closed laptop that works gets rid of its heat less well, so leave it on a hard surface and not in a bag.
+  macOS still puts it to sleep when it gets too hot.
+- **Sleep in the Apple menu** only turns the screen off while KerfL works. The Mac sleeps when the work is done.
+
+KerfL does this with `caffeinate -s`, which changes no setting and ends with the engine, also when that crashes.
+
+**On battery** macOS ignores `caffeinate -s`, so closing the lid sleeps the Mac. You can change that in
+`~/.kerfl/config.json`; **Restart Engine** picks it up:
+
+```json
+"lidClosed": { "keepAwake": true, "onBattery": false, "batteryFloor": 30 }
+```
+
+| Setting | What it does |
+|---|---|
+| `keepAwake` | `false` turns all of this off: closing the lid sleeps the Mac, plugged in or not. |
+| `onBattery` | `true` keeps a closed Mac awake on battery too. Off by default, because a closed laptop that works in a bag gets hot and drains. |
+| `batteryFloor` | Below this many percent the Mac sleeps all the same. From 10 to 100, and 30 when left out. |
+
+`onBattery` needs more than the rest, because only a setting of the whole Mac helps there: `pmset disablesleep`, which needs
+root. While it is on, macOS does not put the Mac to sleep for heat or an empty battery either. KerfL has to be able to
+run it without a password, and this allows those two commands and nothing else:
+
+```bash
+echo "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1" | sudo tee /etc/sudoers.d/kerfl-sleep
+sudo chmod 440 /etc/sudoers.d/kerfl-sleep && sudo visudo -c
+```
+
+- KerfL sets it only on battery, above the floor and with work to do, and never touches it when you set it yourself.
+- A small process beside the engine sets it back when the work ends, the Mac is plugged in, or the engine quits, crashes or
+  hangs. A file in `~/.kerfl` records that KerfL set it, so after a power cut the next engine sets it back.
+- If KerfL cannot set it back, the sidebar says so. By hand it is `sudo pmset -a disablesleep 0`.
+- Pulling the plug while the lid is closed sleeps the Mac first. KerfL carries on in one of the Mac's own short wakes, which can
+  take a quarter of an hour or more; opening the lid for a moment is quicker.
 
 ## Run without the app
 
@@ -539,6 +586,7 @@ accounts are tried in.
 - `configDir` selects an account login. Log in once per folder: `CLAUDE_CONFIG_DIR=~/.claude-b claude`, then
   `/login`. For Codex it is passed as `CODEX_HOME`.
 - `env` is added to the CLI's environment, which is how an API key is supplied. The file is kept `0600`.
+- `lidClosed` says what happens [with the lid closed](#with-the-lid-closed).
 - An account is shown by its login email, read from `claude auth status` and from the ID token in Codex's
   `auth.json`. `label` names an account that has no email, such as an API key; without one the login folder
   is shown.

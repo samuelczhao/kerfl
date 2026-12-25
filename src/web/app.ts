@@ -1,4 +1,5 @@
 import type { AccountStatus, AgentQuestion, ApprovalDecision, ApprovalRequest, DeletedSessions, SessionActivity, UiEvent } from "../server/engine.ts";
+import type { AwakeLine } from "../server/awake.ts";
 import hljs from "highlight.js/lib/common";
 import { clock } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
@@ -37,6 +38,8 @@ interface AppState {
   worktreeRoot: string;
   /** What macOS says when it does not let KerfL notify, null when it does, and left out until KerfL has heard. */
   notificationsBlocked?: string | null;
+  /** Why KerfL keeps the Mac awake and what closing the lid does, or null when there is nothing to say. */
+  awake: AwakeLine | null;
 }
 
 interface SessionDetail {
@@ -103,6 +106,7 @@ const sessionList = $("session-list");
 const searchInput = $<HTMLInputElement>("search");
 const accountChip = $("account-chip");
 const accountsPopover = $("accounts-popover");
+const awakeEl = $("awake");
 const transcript = $("transcript");
 const scroller = $("scroll");
 const turnFooter = $("turn-footer");
@@ -149,7 +153,7 @@ const deleteCancel = $<HTMLButtonElement>("delete-cancel");
 const deleteConfirm = $<HTMLButtonElement>("delete-confirm");
 const deleteError = $("delete-error");
 
-let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "" };
+let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", awake: null };
 let current: Session | null = null;
 /** What git says about the open session's folder: null when it is not a repository, undefined until that is read. */
 let folder: FolderStatus | null | undefined;
@@ -491,6 +495,19 @@ function renderAccountChip(): void {
   }
   accountChip.title = ["Show accounts", ...shown.map((status) => `${status.label}: ${usageText(status)}`)].join("\n");
   accountChip.replaceChildren(icon("people"), el("span", "who", "Accounts"), bars);
+}
+
+/** Says above the accounts why KerfL keeps the Mac awake and what closing the lid does. */
+function renderAwake(): void {
+  const { why = null, lid = null, trouble = null } = app.awake ?? {};
+  awakeEl.hidden = !why && !trouble;
+  awakeEl.title = why ? "KerfL lets the Mac sleep again about 2 minutes after the work ends. A closed laptop that stays awake runs warmer." : "";
+  const lines = [why ? el("p", undefined, `Keeping the Mac awake: ${why}.`) : null, lid ? el("p", undefined, lid) : null, trouble ? el("p", "error", trouble) : null];
+  const text = lines.map((line) => line?.textContent ?? "").join("\n");
+  // The page draws itself again with every change; a screen reader would read the same words out each time.
+  if (awakeEl.dataset.text === text) return;
+  awakeEl.dataset.text = text;
+  awakeEl.replaceChildren(...lines.filter((line) => line !== null));
 }
 
 /* Top bar and controls */
@@ -3102,6 +3119,7 @@ async function refresh(): Promise<void> {
   renderSessions();
   renderControls();
   renderNotifyBanner();
+  renderAwake();
 }
 
 async function forkCurrent(): Promise<void> {

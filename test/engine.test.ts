@@ -294,6 +294,7 @@ test("an approval holds the agent until the user answers, and a denial reaches i
   const [first] = ctx.engine.pendingApprovals(ctx.session.id);
   expect(first).toMatchObject({ tool: "Bash", summary: "rm -rf build", canAlwaysAllow: false });
   expect(ctx.engine.activity(ctx.session.id)).toBe("waiting_for_approval");
+  expect(ctx.engine.workload()).toEqual({ working: 0, waitingOnUser: 1, next: null });
 
   ctx.engine.resolveApproval(ctx.session.id, first!.id, "deny");
   await Bun.sleep(1);

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writePowerTools } from "../scripts/stand-in.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
@@ -234,11 +235,12 @@ test("the app's program is called with the notice, and says whether and why macO
   const [flag, json] = readFileSync(out, "utf8").trim().split("\n");
   expect(flag).toBe("--notify");
   expect(JSON.parse(json!)).toEqual({ id: "7", title: 'Say "hi"', body: "it's $HOME; done", session: "s-1" });
-  const says = (name: string, lines: string) => postThrough(script(`KerfL-${name}`, `#!/bin/sh\n${lines}\n`), 300)(notice);
+  // Only the program that hangs gets little time: macOS checks a new program first, which can take longer than that.
+  const says = (name: string, lines: string, timeout?: number) => postThrough(script(`KerfL-${name}`, `#!/bin/sh\n${lines}\n`), timeout)(notice);
   expect(await says("denied", "echo noise from macOS >&2; echo denied >&2; exit 1")).toEqual(DENIED);
   expect(await says("odd", "echo no room >&2; exit 2")).toEqual({ reason: "no room", allowed: true });
   expect(await says("silent", "exit 3")).toEqual({ reason: "KerfL's program ended with 3", allowed: true });
-  expect(await says("stuck", "exec sleep 5")).toEqual({ reason: "KerfL's program did not answer (SIGTERM)", allowed: true });
+  expect(await says("stuck", "exec sleep 5", 300)).toEqual({ reason: "KerfL's program did not answer (SIGTERM)", allowed: true });
 });
 
 test("only the app the engine is part of is used, never one installed elsewhere", () => {
@@ -391,7 +393,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","sessi
   );
   writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: [{ id: "a", vendor: "claude", configDir: join(home, "a") }] }));
   engine = Bun.spawn([process.execPath, join(import.meta.dir, "../src/server/index.ts")], {
-    env: { ...process.env, PATH: `${join(folder, "bin")}:${process.env.PATH}`, KERFL_HOME: home, PORT: String(port), NODE_ENV: "production" },
+    env: { ...process.env, PATH: `${join(folder, "bin")}:${process.env.PATH}`, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(folder, "power")), PORT: String(port), NODE_ENV: "production" },
     stdout: "ignore",
     stderr: "inherit",
   });

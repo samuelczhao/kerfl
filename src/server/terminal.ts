@@ -37,6 +37,8 @@ interface Live {
   scrollback: Uint8Array[];
   scrollbackBytes: number;
   size: TerminalSize;
+  /** When the program last printed something, in ms. */
+  printedAt: number;
   /** Set while the program is being swapped for another, so viewers are not told it exited. */
   swapping: boolean;
 }
@@ -63,6 +65,11 @@ export class Terminals {
     return [...this.live.keys()];
   }
 
+  /** How many of the running programs have printed something since `time`, in ms. An agent's app does so all the time while it works. */
+  printedSince(time: number): number {
+    return [...this.live.values()].filter((entry) => entry.printedAt >= time).length;
+  }
+
   isOpen(key: string): boolean {
     return this.live.has(key);
   }
@@ -79,7 +86,7 @@ export class Terminals {
    */
   open(key: string, spec: { cmd: string[]; cwd: string; env: Record<string, string> }, size: TerminalSize, onExit: (exitCode: number) => void): void {
     if (this.live.has(key)) throw new Error("A terminal is already open.");
-    const entry: Live = { proc: undefined as unknown as Bun.Subprocess, scrollback: [], scrollbackBytes: 0, size, swapping: false };
+    const entry: Live = { proc: undefined as unknown as Bun.Subprocess, scrollback: [], scrollbackBytes: 0, size, printedAt: Date.now(), swapping: false };
     entry.proc = Bun.spawn(spec.cmd, {
       cwd: spec.cwd,
       env: spec.env,
@@ -88,6 +95,7 @@ export class Terminals {
         rows: size.rows,
         data: (_terminal, chunk) => {
           const copy = new Uint8Array(chunk);
+          entry.printedAt = Date.now();
           entry.scrollback.push(copy);
           entry.scrollbackBytes += copy.byteLength;
           while (entry.scrollbackBytes > SCROLLBACK_BYTES && entry.scrollback.length > 1) {

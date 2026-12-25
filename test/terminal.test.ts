@@ -437,3 +437,20 @@ test("checking usage first re-reads who each account is, so a new login shows an
     ["two@example.com", "ok"],
   ]);
 });
+
+test("a terminal counts as printing only while its program does", async () => {
+  const terminals = new Terminals();
+  const env = { PATH: process.env.PATH! };
+  terminals.open("busy", { cmd: ["sh", "-c", "while :; do echo working; sleep 0.02; done"], cwd: "/tmp", env }, clampSize(80, 24), () => {});
+  terminals.open("quiet", { cmd: ["sh", "-c", "echo ready; sleep 30"], cwd: "/tmp", env }, clampSize(80, 24), () => {});
+  const from = Date.now();
+  expect(terminals.printedSince(from - 1000)).toBe(2);
+  for (let tries = 0; !terminals.output("quiet")?.length; tries++) {
+    if (tries > 200) throw new Error("The terminal printed nothing.");
+    await Bun.sleep(10);
+  }
+  await Bun.sleep(400);
+  expect(terminals.printedSince(Date.now() - 300)).toBe(1);
+  await Promise.all([terminals.close("busy"), terminals.close("quiet")]);
+  expect(terminals.printedSince(0)).toBe(0);
+});

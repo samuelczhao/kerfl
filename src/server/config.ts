@@ -8,6 +8,25 @@ export interface Config {
   accounts: Account[];
 }
 
+/** What KerfL does for its work while the lid of a laptop is closed. */
+export interface LidClosed {
+  /** Whether the Mac stays awake then. On AC power only, unless `onBattery` says otherwise. */
+  keepAwake: boolean;
+  onBattery: boolean;
+  /** Below this many percent of battery the Mac sleeps all the same. */
+  batteryFloor: number;
+}
+
+/** All of `config.json`. */
+export interface Settings extends Config {
+  lidClosed: LidClosed;
+}
+
+/** A closed laptop awake on battery drains, and gets hot in a bag, so that is for the user to choose. */
+const LID_CLOSED: LidClosed = { keepAwake: true, onBattery: false, batteryFloor: 30 };
+/** The lowest floor KerfL takes: with its sleep switched off, a Mac does not save itself when the battery runs empty. */
+const LOWEST_BATTERY_FLOOR = 10;
+
 export function kerflHome(): string {
   return process.env.KERFL_HOME ?? join(homedir(), ".kerfl");
 }
@@ -24,11 +43,26 @@ export function detectAccounts(home = homedir()): Account[] {
   return accounts;
 }
 
+/** Reads `lidClosed` from `config.json`. A value KerfL cannot use is named in the log and left at its default. */
+export function readLidClosed(raw: unknown): LidClosed {
+  const given = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const settings = { ...LID_CLOSED };
+  const refuse = (name: keyof LidClosed, wanted: string) => console.error(`config.json: lidClosed.${name} has to be ${wanted}. KerfL uses ${settings[name]}.`);
+  for (const name of ["keepAwake", "onBattery"] as const) {
+    if (typeof given[name] === "boolean") settings[name] = given[name];
+    else if (given[name] !== undefined) refuse(name, "true or false");
+  }
+  const floor = given.batteryFloor;
+  if (typeof floor === "number" && floor >= LOWEST_BATTERY_FLOOR && floor <= 100) settings.batteryFloor = floor;
+  else if (floor !== undefined) refuse("batteryFloor", `a number from ${LOWEST_BATTERY_FLOOR} to 100`);
+  return settings;
+}
+
 /**
  * Reads `config.json` from the KerfL home, writing one from the detected accounts on first run.
  * The file may hold API keys in an account's `env`, so it is kept readable by the owner only.
  */
-export function loadConfig(): Config {
+export function loadConfig(): Settings {
   const home = kerflHome();
   const path = join(home, "config.json");
   if (!existsSync(path)) {
@@ -36,8 +70,8 @@ export function loadConfig(): Config {
     writeFileSync(path, `${JSON.stringify({ port: 4455, accounts: detectAccounts() }, null, 2)}\n`);
   }
   chmodSync(path, 0o600);
-  const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Config>;
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
   const accounts = (parsed.accounts ?? []).filter((account) => VENDORS.includes(account.vendor));
   if (accounts.length === 0) throw new Error(`No accounts in ${path}. Add at least one.`);
-  return { port: parsed.port ?? 4455, accounts };
+  return { port: parsed.port ?? 4455, accounts, lidClosed: readLidClosed(parsed.lidClosed) };
 }

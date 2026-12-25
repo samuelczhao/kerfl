@@ -89,6 +89,7 @@ test("with every account out, the session waits for the soonest reset and carrie
   const turn = ctx.engine.send(session.id, "fix the build overnight");
   await until(() => ctx.engine.activity(session.id) === "waiting_for_usage");
   expect(ctx.engine.usageWait(session.id)?.account).toBe("Claude B");
+  expect(ctx.engine.workload()).toEqual({ working: 0, waitingOnUser: 0, next: { at: ctx.engine.usageWait(session.id)!.until, what: "usage" } });
   expect(ctx.engine.usageWait(session.id)!.until - Date.now()).toBeLessThan(200);
   expect(ctx.checks).toEqual([]);
   await ctx.engine.send(session.id, "and the docs");

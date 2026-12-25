@@ -39,7 +39,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | HTTP and server-sent events | `src/server/index.ts` |
 | Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
-| Keeping the Mac awake while there is work | `src/server/awake.ts` |
+| When the Mac is kept awake, and what the page says about it | `src/server/awake.ts` |
+| The macOS programs that keep it awake, with the lid closed too, and undoing what they set | `src/server/mac-sleep.ts` |
 | UI | `src/web/` |
 | Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
 | Posting a notification, from the window app or on its own for the engine, and what macOS allows | `mac/notice.swift` |
@@ -67,15 +68,18 @@ instead of yours, with your real sessions. To go back, quit it and open the app 
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 
-All of them run against stand-ins for `claude` and `codex` with made-up data, so they need no account and use no plan. On a
-laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep halfway.
+All of them run against stand-ins for `claude` and `codex` with made-up data, so they need no account and use no plan. A check
+that starts a whole engine also gives it stand-ins for `caffeinate`, `pmset`, `ioreg` and `sudo`, in a folder named by
+`KERFL_POWER_TOOLS`, so that none can change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests fail when
+the Mac falls asleep halfway.
 
 - **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
   would be a welcome change.
 - **There is no CI, linter or formatter.** Both `bun test` and `bun run flows` have to pass on your Mac before you send anything.
-- **Not covered by any of them:** most of the Swift code, and the real `claude` and `codex`. Try those by hand and say that you
-  did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a change there, also run
-  `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are using for a moment.
+- **Not covered by any of them:** most of the Swift code, the real `claude` and `codex`, and a Mac whose lid is closed. Try
+  those by hand and say that you did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a
+  change there, also run `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are
+  using for a moment.
 
 ## How the code is written
 

@@ -14,6 +14,7 @@ import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, ty
 import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree, workFolder } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { isMacBusy } from "./mac-load.ts";
+import { MacSleep } from "./mac-sleep.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
@@ -124,6 +125,8 @@ function guardSocket(request: Request): void {
 }
 
 const TERMINAL_WATCH_MS = 3000;
+/** How long a terminal may print nothing and still count as working. */
+const TERMINAL_QUIET_MS = 60_000;
 
 /**
  * The typeface the Claude app shows its conversations in, read from the Claude app on this Mac. KerfL does
@@ -190,7 +193,13 @@ async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
   }
 }
 
-const awake = new KeepAwake();
+const awake = new KeepAwake(new MacSleep(kerflHome()), config.lidClosed, () => engine.notifyChanged());
+
+function lookAfterMac(): void {
+  const { working, waitingOnUser, next } = engine.workload();
+  const printing = terminals.printedSince(Date.now() - TERMINAL_QUIET_MS);
+  awake.look({ working: working + printing, waitingOnUser, next, quietTerminals: terminals.openKeys().length - printing });
+}
 
 setInterval(() => {
   for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
@@ -199,7 +208,11 @@ setInterval(() => {
   } catch (error) {
     console.error("Could not look after the sessions:", error);
   }
-  awake.set(terminals.openKeys().length > 0 || engine.hasRunningTurns() || engine.hasWakeUps());
+  try {
+    lookAfterMac();
+  } catch (error) {
+    console.error("Could not look after the Mac's sleep:", error);
+  }
 }, TERMINAL_WATCH_MS);
 
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
@@ -313,6 +326,7 @@ const server = Bun.serve({
           home: homedir(),
           worktreeRoot,
           notificationsBlocked: notices.blocked,
+          awake: awake.line,
         });
       }),
     },
@@ -802,6 +816,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if (shuttingDown) return;
     shuttingDown = true;
     const open = store.listSessions().filter((session) => terminals.isOpen(session.id));
+    awake.release();
     stopEarly();
     shells.killAll();
     const force = setTimeout(() => {
