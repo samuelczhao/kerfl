@@ -303,7 +303,8 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
 - **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its
   folder.
 - **Waiting since before that**, at the end, names what already waited on you or was stuck before the start time, up to a
-  week back.
+  week back. A session you stopped before the start time is not listed there: you know about it, and otherwise every session
+  you stopped and dropped would show for a week.
 
 The report is put together from what KerfL has recorded. It asks no model, so it costs no usage, and it is only as good as
 what the agents wrote.
