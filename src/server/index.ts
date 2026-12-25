@@ -15,9 +15,10 @@ import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, ment
 import { readIdentity } from "./identity.ts";
 import { isMacBusy } from "./mac-load.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
-import { appProgram, Notices, postThrough } from "./notices.ts";
+import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
+import { truncate } from "./spawn.ts";
 import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
@@ -50,7 +51,7 @@ function openShell(sessionId: string, size: TerminalSize): void {
 }
 
 const program = appProgram();
-const notices = new Notices(store, program ? postThrough(program) : null);
+const notices = new Notices(store, program ? postThrough(program) : null, () => engine.notifyChanged());
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
@@ -311,6 +312,7 @@ const server = Bun.serve({
           }),
           home: homedir(),
           worktreeRoot,
+          notificationsBlocked: notices.blocked,
         });
       }),
     },
@@ -427,15 +429,27 @@ const server = Bun.serve({
         // Plain text is a request another site's page could send unasked, but a browser always says where it is from.
         if (request.headers.has("origin")) throw new HttpError(403, "Only scripts on this Mac send notifications here.");
         if (!store.getSession(request.params.id)) throw new HttpError(404, "No such session.");
-        return json({ result: notices.add(request.params.id, await request.text(), "script") });
+        return json({ result: await notices.add(request.params.id, await request.text(), "script") });
       }),
     },
 
-    /** Hands the waiting notifications to the page that asks, which shows them. */
+    /** Hands the waiting notifications to the page that asks, which shows them and reports on each. */
     "/api/notices/take": {
       POST: handle((request) => {
         guardWrite(request);
         return json({ notices: notices.take() });
+      }),
+    },
+
+    /** What became of a notification a page took, or with no `id` only whether KerfL's window may notify. */
+    "/api/notices/report": {
+      POST: handle(async (request) => {
+        const { id = null, refusal = null, inApp } = await body(request);
+        if (id !== null && typeof id !== "number") throw new HttpError(400, "id must be a number.");
+        const { reason, allowed } = (refusal ?? {}) as Partial<Refusal>;
+        if (refusal !== null && typeof reason !== "string") throw new HttpError(400, "refusal needs a reason.");
+        notices.report(id, refusal === null ? null : { reason: truncate(reason!, 200), allowed: allowed === true }, inApp === true);
+        return json({ ok: true });
       }),
     },
 

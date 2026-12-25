@@ -605,7 +605,10 @@ async function news(kit: Kit): Promise<void> {
     if (location.protocol === "about:") return;
     const shown: unknown[][] = [];
     Object.assign(window, { shown });
-    if (localStorage.getItem("test.app")) Object.assign(window, { kerflApp: { notify: (...said: unknown[]) => shown.push(said) } });
+    // KerfL's window, on a Mac that says "test.refusal" when a notification is posted.
+    const refusal = () => localStorage.getItem("test.refusal");
+    const notify = async (...said: unknown[]) => (refusal() ? { reason: refusal(), allowed: false } : void shown.push(said));
+    if (localStorage.getItem("test.app")) Object.assign(window, { kerflApp: { notify, notifyStatus: async () => refusal() ?? "authorized" } });
     class Shown {
       static permission = "granted";
       static requestPermission = async () => "granted";
@@ -679,6 +682,37 @@ async function news(kit: Kit): Promise<void> {
   check("what came while no page was open shows when one opens", list.length === 1 && same(list[0]!.slice(0, 3), ["Small", "while it was closed", idOf("Small")]), list);
   await reload();
   check("and only once", (await settled(0)).length === 0, await shown());
+
+  const refuse = (refusal: string | null) => run((refusal: string | null) => (refusal ? localStorage.setItem("test.refusal", refusal) : localStorage.removeItem("test.refusal")), refusal);
+  const comeBack = () => run(() => void dispatchEvent(new Event("focus")));
+  const banner = "#notify-banner:not([hidden])";
+  await refuse("denied");
+  await reload();
+  check("when macOS does not let KerfL notify, the page says so and where to turn it on", (await has(banner, "macOS does not let KerfL")) && (await has(banner, "System Settings → Notifications → KerfL")));
+  const { result } = (await (await send("Small", "kept for later")).json()) as { result: string };
+  check("the sender hears that it was not shown, and why", result.startsWith("Kept, not shown") && result.includes("(denied)"), result);
+  await comeBack();
+  check("while macOS refuses, nothing shows and the page goes on saying so", (await settled(0)).length === 0 && (await has(banner)), await shown());
+  await refuse(null);
+  await comeBack();
+  list = await settled(1);
+  check("back with notifications on, what was kept shows once and the page stops saying so", list.length === 1 && same(list[0]!.slice(0, 3), ["Small", "kept for later", idOf("Small")]) && (await gone(banner)), list);
+  await refuse("denied");
+  await reload();
+  await has(banner);
+  await page.locator(banner).locator("button").click();
+  await reload();
+  await page.waitForTimeout(700);
+  check("closed, it does not come back while macOS goes on refusing", await gone(banner));
+  await refuse(null);
+  await reload();
+  await page.waitForTimeout(700);
+  await refuse("denied");
+  await reload();
+  check("when macOS lets KerfL notify and stops again, it does", await has(banner));
+  await refuse(null);
+  await comeBack();
+  await gone(banner);
 
   await run((id: string) => localStorage.setItem("test.click", id), idOf("Small"));
   await reload();
