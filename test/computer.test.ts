@@ -14,6 +14,7 @@ const APPS = [
 class FakeScreen implements ScreenPort {
   calls: { op: string; args: Record<string, unknown> }[] = [];
   failWith: string | null = null;
+  staysBehind = false;
   stopped = 0;
   async call(op: string, args: Record<string, unknown> = {}): Promise<any> {
     this.calls.push({ op, args });
@@ -23,6 +24,7 @@ class FakeScreen implements ScreenPort {
       throw new ComputerError(`No installed app called ${args.app}.`);
     }
     if (this.failWith) throw new ComputerError(this.failWith);
+    if (op === "open") return { pid: 11, name: "Signal", front: !this.staysBehind };
     if (op === "screenshot") return { image: "aGk=", width: 1600, height: 1200, windowId: 7, title: "Chats", frame: { x: 100, y: 50, width: 800, height: 600 } };
     if (op === "read") return { text: '[e1] Window "Signal"\n  [e2] StaticText "hello"', elements: 2, truncated: false };
     return {};
@@ -132,6 +134,14 @@ test("a plain click on an element presses it without the mouse", async () => {
   await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "x" });
   await computer.call("s1", "computer_click", { app: "Signal", element: "e2" });
   expect(screen.ops().at(-1)).toBe("press");
+});
+
+test("opening an app says whether it came to the front", async () => {
+  const { computer, screen } = setup();
+  await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "x" });
+  expect(said(await computer.call("s1", "computer_open", { app: "Signal" }))).toBe("Signal is open and in front.");
+  screen.staysBehind = true;
+  expect(said(await computer.call("s1", "computer_open", { app: "Signal" }))).toBe("Signal is open, but another app is still in front.");
 });
 
 test("browsers are view only, terminals take clicks but no typing", async () => {
