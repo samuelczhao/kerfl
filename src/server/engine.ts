@@ -1381,11 +1381,12 @@ export class Engine {
   }
 
   /**
-   * Whether a sub-session's work goes on: its turn runs, or waits for the user, for usage or for another model, or
-   * sub-sessions of its own are at work, whose reports set it to work again.
+   * Whether a sub-session's work goes on: its turn runs, or waits for an approval or for usage, or sub-sessions of its
+   * own are at work, whose reports set it to work again. One that needs another model is not at work: its turn has ended
+   * and was reported, and nothing goes on there until the user or a message sets it to work again.
    */
   private workGoesOn(sessionId: string): boolean {
-    if (this.isRunning(sessionId) || this.waiting.has(sessionId) || this.starting.has(sessionId)) return true;
+    if (this.isRunning(sessionId) || this.starting.has(sessionId)) return true;
     return this.subSessions(sessionId).some((child) => this.workGoesOn(child.id));
   }
 
@@ -1400,7 +1401,7 @@ export class Engine {
     const atWork = this.subSessions(parentId).filter((child) => this.workGoesOn(child.id));
     const count = atWork.length + starting.length;
     if (count >= most) {
-      const doing = (child: Session) => (this.isRunning(child.id) || this.waiting.has(child.id) ? truncate(this.stateInWords(child), AT_WORK_CHARS) : "its own sub-sessions are at work");
+      const doing = (child: Session) => (this.isRunning(child.id) ? truncate(this.stateInWords(child), AT_WORK_CHARS) : "its own sub-sessions are at work");
       const names = [...atWork.map((child) => `- "${child.title}" (${child.id}): ${doing(child)}`), ...starting.map((place) => `- "${place.title}": about to start`)];
       throw new Error(
         `Not started: this session has ${count} sub-session${count === 1 ? "" : "s"} at work, and ${most} is the most at the same time. ` +

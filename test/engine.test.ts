@@ -845,6 +845,8 @@ test("a top-level session is told to lead and hand work to sub-sessions, and a s
   expect(child.parentId).toBe(ctx.session.id);
 });
 
+const outFor = (hours: number): TurnResult => ({ outcome: { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + hours * 3600, detail: "limit" }, nativeSessionId: "native", text: "" });
+
 /** A lead whose sub-sessions work until `finish` is called with their title, when their brief says to keep going. */
 function setupAtOnce(options: EngineOptions = {}) {
   const ending = new Map<string, (result: TurnResult) => void>();
@@ -901,7 +903,7 @@ test("sub-sessions asked for at the same moment cannot slip past the number at w
   expect(ctx.store.listChildren(ctx.session.id)).toHaveLength(2);
 });
 
-test("a sub-session counts as at work while it waits for an approval, for usage or for another model, and while its own sub-sessions work", async () => {
+test("a sub-session counts as at work while it waits for an approval or for usage, and while its own sub-sessions work", async () => {
   const refusal = (ctx: ReturnType<typeof setupAtOnce>) => ctx.start("One more").then(() => "It started.", (error) => String(error));
 
   const asking = setupAtOnce({ subSessionsAtOnce: 1 });
@@ -910,14 +912,10 @@ test("a sub-session counts as at work while it waits for an approval, for usage 
   void asking.engine.requestApproval(id, "Bash", { command: "make" });
   expect(await refusal(asking)).toContain(`- "Asks" (${id}): waiting for the user to `);
 
-  for (const [hours, says] of [[2, "out of usage; continues by itself"], [72, "pick another model"]] as const) {
-    const ctx = setup(() => ({ outcome: { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + hours * 3600, detail: "limit" }, nativeSessionId: "native", text: "" }), undefined, { subSessionsAtOnce: 1 });
-    const child = await ctx.engine.startChild(ctx.session.id, { title: "Out", prompt: "go" });
-    await until(() => ["waiting_for_usage", "waiting_for_model_choice"].includes(ctx.engine.activity(child.id)));
-    const said = await ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" }).then(() => "It started.", (error) => String(error));
-    expect(said).toContain(`- "Out" (${child.id}): `);
-    expect(said).toContain(says);
-  }
+  const out = setup(() => outFor(2), undefined, { subSessionsAtOnce: 1 });
+  const child = await out.engine.startChild(out.session.id, { title: "Out", prompt: "go" });
+  await until(() => out.engine.activity(child.id) === "waiting_for_usage");
+  await expect(out.engine.startChild(out.session.id, { title: "One more", prompt: "go" })).rejects.toThrow(`- "Out" (${child.id}): out of usage; continues by itself`);
 
   const nested = setupAtOnce({ subSessionsAtOnce: 1 });
   const middle = await nested.start("Middle");
@@ -928,6 +926,20 @@ test("a sub-session counts as at work while it waits for an approval, for usage 
   await until(() => !nested.engine.isRunning(below.id));
   await settle(nested);
   expect(await refusal(nested)).toBe("It started.");
+});
+
+test("sub-sessions that need another model keep no new one from starting, whether left alone, stopped or archived", async () => {
+  for (const how of ["left alone", "stopped", "archived"]) {
+    const ctx = setup((request) => (request.prompt.includes("run out") ? outFor(72) : reply("ok", "native")), undefined, { subSessionsAtOnce: 2 });
+    const children: Session[] = [];
+    for (const title of ["First", "Second"]) children.push(await ctx.engine.startChild(ctx.session.id, { title, prompt: "run out" }));
+    await until(() => children.every(({ id }) => ctx.engine.activity(id) === "waiting_for_model_choice"));
+    for (const { id } of children) {
+      if (how === "stopped") ctx.engine.stopChild(ctx.session.id, id);
+      if (how === "archived") ctx.engine.archiveChild(ctx.session.id, id);
+    }
+    expect((await ctx.engine.startChild(ctx.session.id, { title: `After ${how}`, prompt: "go" })).parentId).toBe(ctx.session.id);
+  }
 });
 
 test("a lead's message to a finished sub-session goes through while as many as can be are at work", async () => {

@@ -428,8 +428,9 @@ of one lead's sub-sessions are at work at the same time has a limit, 12, so that
 stops somewhere: each one uses your plan, a few hundred MB of memory, and whatever its tests and builds take. It is well
 above what a lead runs in ordinary work.
 
-- A sub-session is at work while its turn runs or is reviewed, while it waits for your approval, for usage or for another
-  model, and while sub-sessions of its own are at work. Reviewers do not count.
+- A sub-session is at work while its turn runs or is reviewed, while it waits for your approval or for usage to come
+  back, and while sub-sessions of its own are at work. Reviewers do not count, nor does one that needs another model: its
+  turn has ended.
 - A lead that asks for one more is told which ones are at work, and that it can start when one of them ends. A message
   to a sub-session that is already open always goes through.
 - `"subSessionsAtOnce": 20` in `~/.kerfl/config.json` changes the number; **Restart Engine** picks it up.
