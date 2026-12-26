@@ -88,6 +88,11 @@ export interface MorningReport {
   earlier: Pick<ReportSession, "id" | "title" | "state" | "at">[];
 }
 
+/** Whether a reply's last sentence is a question, as far as its question mark tells. */
+export function endsWithQuestion(reply: string): boolean {
+  return /\?[\s*_)"”]*$/.test(reply);
+}
+
 /** What the report asks the engine about a session as it is now. */
 export type ReportEngine = Pick<Engine, "activity" | "failedAt" | "usageWait" | "runningSince" | "quietFor" | "doing" | "pendingApprovals" | "hasTerminal" | "wakeUps">;
 
@@ -208,7 +213,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   // A sub-session's questions go to its lead with its report, so only a lead's are for the user.
   let ask: ReportSession["ask"] = null;
   if (isLead && idle && step?.ask) ask = { text: step.ask, actions: step.actions };
-  else if (isLead && idle && !failed && !cutOff && reply && reply.seq > asked && /\?[\s*_)"”]*$/.test(reply.text)) ask = { text: null, actions: [] };
+  else if (isLead && idle && !failed && !cutOff && reply && reply.seq > asked && endsWithQuestion(reply.text)) ask = { text: null, actions: [] };
   const lastAt = Math.max(session.createdAt, last?.createdAt ?? 0);
 
   const standings: Standing[] = [];

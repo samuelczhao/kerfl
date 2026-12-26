@@ -9,7 +9,6 @@ import { Engine, REVIEW_LIMIT_MS, type EngineOptions } from "../src/server/engin
 import { workFolder } from "../src/server/git.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { ANSWERS_REVIEW, parseReview, readVerdict, reviewStatus } from "../src/server/review.ts";
-import { MAX_CHILDREN } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, FinishVerdict, Review, Session, TurnRequest, TurnResult } from "../src/server/types.ts";
 
@@ -345,10 +344,11 @@ test("a restart while the builder answers findings keeps the round", async () =>
 });
 
 test("reviewers count for no limit and stay out of what an agent sees of its family, at the deepest level too", async () => {
-  const ctx = setup(() => reply("Done."), never);
-  for (let index = 0; index < MAX_CHILDREN; index++) await start(ctx, { title: `Part ${index}` });
-  await until(() => ctx.reviewed.length === MAX_CHILDREN);
-  expect(start(ctx)).rejects.toThrow(`at most ${MAX_CHILDREN}`);
+  const ctx = setup(() => reply("Done."), never, { subSessionsAtOnce: 3 });
+  for (let index = 0; index < 3; index++) await start(ctx, { title: `Part ${index}` });
+  await until(() => ctx.reviewed.length === 3);
+  // A sub-session whose work is being reviewed is at work, and its reviewer adds nothing to that.
+  await expect(start(ctx)).rejects.toThrow("has 3 sub-sessions at work, and 3 is the most");
   const [part] = ctx.store.listChildren(ctx.lead.id);
   expect(reviewersOf(ctx.store, part!.id)).toHaveLength(1);
   expect(ctx.engine.family(part!.id).map((member) => member.relation)).toEqual(["parent"]);
@@ -369,14 +369,12 @@ test("reviewers count for no limit and stay out of what an agent sees of its fam
   expect(deep.reviewed.length).toBeGreaterThan(1);
 });
 
-test("a full set of open reviewers leaves room for the builder's own sub-sessions", async () => {
-  const ctx = setup(() => reply("Done."), () => verdict());
+test("reviewers at work leave room for the sub-sessions of the one whose work they check", async () => {
+  const ctx = setup((request) => (request.prompt.includes("keep going") ? never() : reply("Done.")), never, { subSessionsAtOnce: 2 });
   const child = await start(ctx);
-  await settle(ctx);
-  ctx.store.setArchived(reviewersOf(ctx.store, child).map((session) => session.id), null);
-  for (let index = 0; index < MAX_CHILDREN; index++) await start(ctx, { title: `Part ${index}`, review: false }, child);
-  expect(start(ctx, { review: false }, child)).rejects.toThrow(`at most ${MAX_CHILDREN}`);
-  await settle(ctx);
+  await until(() => ctx.reviewed.length === 1);
+  for (let index = 0; index < 2; index++) await start(ctx, { title: `Part ${index}`, prompt: "keep going", review: false }, child);
+  await expect(start(ctx, { review: false }, child)).rejects.toThrow("has 2 sub-sessions at work, and 2 is the most");
 });
 
 test("stopping the builder during a review stops the reviewer, and the report says the work was not reviewed", async () => {

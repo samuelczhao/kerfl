@@ -8,6 +8,16 @@ export const READ_LEAST_CHARS = 4_000;
 /** How far back from a cut `keepEnds` looks for a line break to cut at instead, as a share of the part kept. */
 const SNAP_SHARE = 0.2;
 
+/** What a report to a lead says of a turn that ended well, right after the sub-session's title and id. */
+export const FINISHED_TURN = "finished a turn";
+
+/** Whether the last thing a message to a lead says about its sub-session `id` is that it finished a turn. */
+export function saysFinished(text: string, id: string): boolean {
+  const name = `(${id}) `;
+  const at = text.lastIndexOf(name);
+  return at !== -1 && text.startsWith(FINISHED_TURN, at + name.length);
+}
+
 const count = (chars: number) => chars.toLocaleString("en-US");
 
 /** The last `max` characters of `text`, with "…" in front when its start was cut off. */

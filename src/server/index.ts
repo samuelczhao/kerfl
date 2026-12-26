@@ -23,6 +23,7 @@ import { bashHookReply } from "./real-paths.ts";
 import { truncate } from "./spawn.ts";
 import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
+import { TIDY_EVERY_MS, tidySubSessions } from "./tidy.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
 const config = loadConfig();
@@ -77,6 +78,7 @@ const engine = new Engine(store, config, drivers, {
   removeWorktree,
   worktreeRoot,
   workFolder,
+  subSessionsAtOnce: config.subSessionsAtOnce,
   identify: readIdentity,
 });
 void engine.refreshIdentities();
@@ -202,12 +204,22 @@ function lookAfterMac(): void {
   awake.look({ working: working + printing, waitingOnUser, next, quietTerminals: terminals.openKeys().length - printing });
 }
 
+let tidiedAt = 0;
+
 setInterval(() => {
   for (const sessionId of terminals.openKeys()) void moveTerminalIfAccountIsOut(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
   try {
     engine.lookAfterSessions();
   } catch (error) {
     console.error("Could not look after the sessions:", error);
+  }
+  try {
+    if (Date.now() - tidiedAt >= TIDY_EVERY_MS) {
+      tidiedAt = Date.now();
+      tidySubSessions(store, engine);
+    }
+  } catch (error) {
+    console.error("Could not archive finished sub-sessions:", error);
   }
   try {
     lookAfterMac();
@@ -525,17 +537,8 @@ const server = Bun.serve({
     "/api/sessions/:id/archive": {
       POST: handle(async (request) => {
         const input = await body(request);
-        const archive = input.archived !== false;
-        // A reviewer whose review is over stays archived when the session it reviewed comes back.
-        const family = archive
-          ? engine.idleFamily(request.params.id)
-          : [store.requireSession(request.params.id), ...store.listDescendants(request.params.id).filter((session) => !session.reviewOf)];
-        store.setArchived(
-          family.map((member) => member.id),
-          archive ? Date.now() : null,
-        );
-        if (archive) stopEarly();
-        engine.notifyChanged();
+        if (input.archived === false) engine.bringBack(request.params.id);
+        else engine.archiveSession(request.params.id);
         return json(store.requireSession(request.params.id));
       }),
     },

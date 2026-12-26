@@ -86,6 +86,7 @@ export class Store {
     if (!columns.includes("finish_line")) this.db.exec("ALTER TABLE sessions ADD COLUMN finish_line TEXT");
     if (!columns.includes("review")) this.db.exec("ALTER TABLE sessions ADD COLUMN review TEXT");
     if (!columns.includes("review_of")) this.db.exec("ALTER TABLE sessions ADD COLUMN review_of TEXT");
+    if (!columns.includes("brought_back_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN brought_back_at INTEGER");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
@@ -126,6 +127,7 @@ export class Store {
       reviewOf: null,
       ...input,
       archivedAt: null,
+      broughtBackAt: null,
       contextUsed: null,
       contextWindow: null,
       suggestion: null,
@@ -308,6 +310,20 @@ export class Store {
     return row ? toMessage(row) : null;
   }
 
+  /** The newest message to or from the session's agent, without KerfL's own narration; null when there is none. */
+  lastSaid(sessionId: string): Message | null {
+    const row = this.db.query("SELECT * FROM messages WHERE session_id = ? AND role != 'system' ORDER BY seq DESC LIMIT 1").get(sessionId) as Record<string, any> | null;
+    return row ? toMessage(row) : null;
+  }
+
+  /** The newest note in a lead's conversation that names its sub-session `id`, as reports and notices from KerfL do. */
+  lastNoteAbout(leadId: string, id: string): Message | null {
+    const row = this.db
+      .query("SELECT * FROM messages WHERE session_id = ? AND role = 'note' AND instr(text, ?) > 0 ORDER BY seq DESC LIMIT 1")
+      .get(leadId, `(${id}) `) as Record<string, any> | null;
+    return row ? toMessage(row) : null;
+  }
+
   lastSeq(sessionId: string): number {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
@@ -405,10 +421,11 @@ export class Store {
     })();
   }
 
-  /** Archives the sessions at `at`, or brings them back when `at` is null. */
+  /** Archives the sessions at `at`, or brings them back when `at` is null. One archived before keeps its time. */
   setArchived(ids: string[], at: number | null): void {
-    const update = this.db.query("UPDATE sessions SET archived_at = ? WHERE id = ?");
-    for (const id of ids) update.run(at, id);
+    const archive = this.db.query("UPDATE sessions SET archived_at = ? WHERE id = ? AND archived_at IS NULL");
+    const bringBack = this.db.query("UPDATE sessions SET archived_at = NULL, brought_back_at = ? WHERE id = ? AND archived_at IS NOT NULL");
+    for (const id of ids) at === null ? bringBack.run(Date.now(), id) : archive.run(at, id);
   }
 
   /**
@@ -719,6 +736,7 @@ function toSession(row: Record<string, any>): Session {
     parentId: row.parent_id ?? null,
     branch: row.branch ?? null,
     archivedAt: row.archived_at ?? null,
+    broughtBackAt: row.brought_back_at ?? null,
     contextUsed: row.context_used ?? null,
     contextWindow: row.context_window ?? null,
     suggestion: row.suggestion ?? null,
