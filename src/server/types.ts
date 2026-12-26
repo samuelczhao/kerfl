@@ -355,8 +355,10 @@ export interface Session {
   parentId: string | null;
   /** The branch of the git worktree created for this session, when it has its own. */
   branch: string | null;
-  /** When the user archived it; archived sessions are left out of the sidebar list. */
+  /** When the user, its lead or KerfL archived it; archived sessions are left out of the sidebar list. */
   archivedAt: number | null;
+  /** When it last came back from the archive, or null when it never did. */
+  broughtBackAt: number | null;
   /** Tokens the conversation filled after its last turn, and at how many its agent compacts it (its model's whole window when the agent never does). */
   contextUsed: number | null;
   contextWindow: number | null;

@@ -3,7 +3,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import type { Work } from "./awake.ts";
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
-import type { Config } from "./config.ts";
+import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
 import { checkChoice, startingModel } from "./defaults.ts";
 import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
 import type { WorkFolder } from "./git.ts";
@@ -12,9 +12,9 @@ import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
 import { realPath } from "./real-paths.ts";
-import { keepEnd, reportBody } from "./reports.ts";
+import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
-import { MAX_CHILDREN, sessionGuidance } from "./roles.ts";
+import { sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
@@ -80,6 +80,8 @@ export const MAX_WAKE_UPS = 5;
 export const MAX_WAKE_MINUTES = 24 * 60;
 const WAKE_NOTE_CHARS = 2000;
 const APPROVAL_DETAIL_CHARS = 4000;
+/** How much is said of each sub-session at work to a lead that can start no more. */
+const AT_WORK_CHARS = 160;
 
 /** How an agent says it gave up because its API could not be reached, as when the Mac slept and lost the network. */
 const UNREACHABLE_TEXT =
@@ -343,6 +345,8 @@ export interface EngineOptions {
   apiReachable?: (account: Account, signal: AbortSignal) => Promise<boolean>;
   /** How long to wait between those checks and in all, in ms, in place of the defaults. */
   networkWait?: { delaysMs: number[]; budgetMs: number };
+  /** How many of one session's sub-sessions can be at work at the same time, in place of `SUB_SESSIONS_AT_ONCE`. */
+  subSessionsAtOnce?: number;
   /** How a session waits for an account to have usage again, in place of `USAGE_WAIT`. */
   usageWait?: { marginMs: number; stepMs: number; retryMs: number[]; budgetMs: number };
 }
@@ -495,6 +499,8 @@ export class Engine {
   /** Messages the user sent while a turn was running, sent together as the next turn. */
   private readonly queued: WaitingLists<string>;
   private readonly waiting = new Set<string>();
+  /** The sub-sessions being made right now, by the session that asked for them. */
+  private readonly starting = new Map<string, { title: string }[]>();
   /** Running turns that wait for an account to have usage again. */
   private readonly usageWaits = new Map<string, UsageWait>();
   /** Usage checks under way, by account. */
@@ -1024,6 +1030,11 @@ export class Engine {
     return this.queued.get(sessionId) ?? [];
   }
 
+  /** Whether a message, from the user or from another session, still waits to go to the session. */
+  hasMessagesWaiting(sessionId: string): boolean {
+    return [this.queued, this.inbox].some((lists) => Boolean(lists.get(sessionId)?.length));
+  }
+
   /** Takes one waiting message out of the queue before it is sent. */
   unqueue(sessionId: string, index: number): void {
     const texts = this.queuedTexts(sessionId).filter((_, position) => position !== index);
@@ -1370,6 +1381,44 @@ export class Engine {
   }
 
   /**
+   * Whether a sub-session's work goes on: its turn runs, or waits for the user, for usage or for another model, or
+   * sub-sessions of its own are at work, whose reports set it to work again.
+   */
+  private workGoesOn(sessionId: string): boolean {
+    if (this.isRunning(sessionId) || this.waiting.has(sessionId) || this.starting.has(sessionId)) return true;
+    return this.subSessions(sessionId).some((child) => this.workGoesOn(child.id));
+  }
+
+  /**
+   * Counts one more sub-session of `parentId` as at work until the result is disposed. It is held while the sub-session
+   * is being made, so that several asked for at the same moment cannot all slip past the limit.
+   * @throws {Error} naming those at work, when no more can be at the same time.
+   */
+  private takePlace(parentId: string, title: string): Disposable {
+    const most = this.options.subSessionsAtOnce ?? SUB_SESSIONS_AT_ONCE;
+    const starting = this.starting.get(parentId) ?? [];
+    const atWork = this.subSessions(parentId).filter((child) => this.workGoesOn(child.id));
+    const count = atWork.length + starting.length;
+    if (count >= most) {
+      const doing = (child: Session) => (this.isRunning(child.id) || this.waiting.has(child.id) ? truncate(this.stateInWords(child), AT_WORK_CHARS) : "its own sub-sessions are at work");
+      const names = [...atWork.map((child) => `- "${child.title}" (${child.id}): ${doing(child)}`), ...starting.map((place) => `- "${place.title}": about to start`)];
+      throw new Error(
+        `Not started: this session has ${count} sub-session${count === 1 ? "" : "s"} at work, and ${most} is the most at the same time. ` +
+          `"${title}" can start when one of them ends, which its report will say:\n${names.join("\n")}`,
+      );
+    }
+    const place = { title };
+    this.starting.set(parentId, [...starting, place]);
+    return {
+      [Symbol.dispose]: () => {
+        const left = this.starting.get(parentId)!.filter((other) => other !== place);
+        if (left.length > 0) this.starting.set(parentId, left);
+        else this.starting.delete(parentId);
+      },
+    };
+  }
+
+  /**
    * The account a sub-session asked for on `wanted` starts on: its parent's when that is the parent's vendor, else
    * the first of that vendor that is logged in and has usage left.
    * @throws {Error} when KerfL does not know the vendor here, or none of its accounts can work now.
@@ -1401,15 +1450,13 @@ export class Engine {
   /**
    * Starts a sub-session of `parentId` on the parent's account, or on another vendor's when asked, and runs its first
    * turn in the background.
-   * @throws {Error} when the family is already too deep or too wide, the model, effort, vendor or finish line asked for
-   * cannot be used, or a requested worktree cannot be made.
+   * @throws {Error} when the family is already too deep, too many of the parent's sub-sessions are at work, the model,
+   * effort, vendor or finish line asked for cannot be used, or a requested worktree cannot be made.
    */
   async startChild(parentId: string, request: ChildRequest): Promise<Session> {
     const parent = this.store.requireSession(parentId);
     if (this.depth(parent) + 1 > MAX_DEPTH) throw new Error(`Sub-sessions can be nested at most ${MAX_DEPTH} deep.`);
-    if (this.subSessions(parentId).filter((child) => !child.archivedAt).length >= MAX_CHILDREN) {
-      throw new Error(`A session can have at most ${MAX_CHILDREN} sub-sessions open at once. Archive finished ones to start more.`);
-    }
+    using _place = this.takePlace(parentId, truncate(request.title, 60));
     const { vendor, accountId } = await this.childAccount(parent, request.vendor);
     const chosen = checkChoice(vendor, request);
     const finishLine = request.finishLine ?? null;
@@ -1477,10 +1524,36 @@ export class Engine {
     if (family.some((member) => this.isRunning(member.id) || this.terminals.has(member.id))) {
       throw new Error("It or one of its sub-sessions is still working or has a terminal open. Stop it first.");
     }
+    this.archive(family);
+  }
+
+  /**
+   * Archives a session with all its sub-sessions for the user. This takes them out of the list and nothing else: their
+   * conversations, folders and branches stay.
+   * @throws {SessionBusyError} when one of them is working or has a terminal open.
+   */
+  archiveSession(sessionId: string): void {
+    this.archive(this.idleFamily(sessionId));
+    stopEarly();
+  }
+
+  private archive(sessions: Session[]): void {
     this.store.setArchived(
-      family.map((member) => member.id),
+      sessions.map((session) => session.id),
       Date.now(),
     );
+    this.changed();
+  }
+
+  /**
+   * Brings an archived session back to the list with the sub-sessions that were archived together with it. One that was
+   * archived before it stays where it is, and so does a reviewer, whose review is over.
+   */
+  bringBack(sessionId: string): void {
+    const { archivedAt } = this.store.requireSession(sessionId);
+    if (archivedAt === null) return;
+    const together = this.store.listDescendants(sessionId).filter((member) => member.archivedAt === archivedAt && !member.reviewOf);
+    this.store.setArchived([sessionId, ...together.map((member) => member.id)], null);
     this.changed();
   }
 
@@ -1488,7 +1561,7 @@ export class Engine {
    * The session with all its sub-sessions, however deep, none of them in use.
    * @throws {SessionBusyError} when one of them is working or has a terminal open.
    */
-  idleFamily(sessionId: string): Session[] {
+  private idleFamily(sessionId: string): Session[] {
     const family = [this.store.requireSession(sessionId), ...this.store.listDescendants(sessionId)];
     if (family.some((member) => this.isRunning(member.id) || this.terminals.has(member.id))) throw new SessionBusyError();
     return family;
@@ -1802,6 +1875,8 @@ export class Engine {
   ): Promise<AttemptEnd> {
     const controller = new AbortController();
     this.running.set(sessionId, controller);
+    // A session at work belongs in the list, where the user sees it and can stop it. A reviewer works for another one.
+    if (!this.store.requireSession(sessionId).reviewOf) this.store.setArchived([sessionId], null);
     this.watches.set(sessionId, { activeAt: Date.now(), quietMs: 0, told: false, awakeMs: 0, steps: new Map(), backgroundTasks: 0, offline: false });
     this.store.openTurn(sessionId, origin, restarts);
     const newMessage = promptSeq !== null && !waited;
@@ -2259,7 +2334,7 @@ export class Engine {
   private report(session: Session, end: AttemptEnd, replies: string[], towardsFinish: boolean, reviewNews: boolean): void {
     if (session.reviewOf) return;
     const outcome: Record<AttemptEnd, string> = {
-      ok: "finished a turn",
+      ok: FINISHED_TURN,
       stopped: "was stopped by the user",
       failed: `failed its turn (${this.failureReason(session.id)})`,
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",

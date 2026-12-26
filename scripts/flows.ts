@@ -276,7 +276,7 @@ async function look(kit: Kit): Promise<void> {
 
 /** The terminal and the shell, a lost connection, and making, copying, archiving and deleting sessions. */
 async function manage(kit: Kit): Promise<void> {
-  const { page, base, check, has, gone, run, open, atEnd } = kit;
+  const { page, base, store, check, has, gone, run, open, atEnd } = kit;
   const count = async () => ((await (await fetch(`${base}/api/state`)).json()) as { sessions: unknown[] }).sessions.length;
   await has("#transcript", "end-of-Medium");
   await open("Small");
@@ -309,6 +309,15 @@ async function manage(kit: Kit): Promise<void> {
   await page.waitForTimeout(1200);
   const place = () => run(() => document.querySelector("#scroll")!.scrollTop);
   const nodes = () => run(() => document.querySelector("#transcript")!.children.length);
+  const twoDaysAgo = Date.now() - 2 * 86_400_000;
+  const old = (title: string, parentId: string | null = null) =>
+    store.createSession({ title, cwd: join(seedDir, "repo"), vendor: "claude", accountId: "a", model: "opus", effort: "high", access: "auto", parentId, createdAt: twoDaysAgo }).id;
+  const oldLead = old("Old lead");
+  for (const [title, end] of [["Old finished", "finished a turn"], ["Old failed", "failed its turn"]] as const) {
+    const id = old(title, oldLead);
+    store.appendMessage(id, { role: "assistant", vendor: "claude", accountId: "a", text: `The old part is built. end-of-${title}`, createdAt: twoDaysAgo });
+    store.appendMessage(oldLead, { role: "note", vendor: null, accountId: null, text: `[Sub-session "${title}" (${id}) ${end}. Its report:]\nThe old part is built.`, createdAt: twoDaysAgo });
+  }
   const before = { top: await place(), nodes: await nodes() };
   await run(() => document.querySelector("#transcript")!.firstElementChild!.setAttribute("data-old", ""));
   await kit.restart();
@@ -341,6 +350,16 @@ async function manage(kit: Kit): Promise<void> {
   check("delete", closed && (await count()) === sessions);
   await page.click("#new-session");
   check("a new session opens and says what its folder is", await has(".env-line", "Not a git repo").then((none) => none || has(".env-line", "No changes")));
+
+  const inList = () => run(() => [...document.querySelectorAll(".session-item")].map((node) => node.textContent!).filter((text) => text.includes("Old ")).map((text) => /Old \w+/.exec(text)![0]).sort());
+  const listed = await inList();
+  check("a sub-session that finished long ago is put away by itself, one that failed stays with its lead", JSON.stringify(listed) === JSON.stringify(["Old failed", "Old lead"]), listed);
+  await page.click(".archived-toggle");
+  await open("Old finished");
+  check("it is among the archived ones, with its conversation", (await archived(true)) && (await has("#transcript", "end-of-Old finished")));
+  await page.click(".archived-toggle");
+  await kit.say("short again");
+  check("a message to it brings it back to the list and is answered", (await has(".msg.assistant", "A short answer.")) && (await archived(false)) && (await has(".session-item", "Old finished")));
 }
 
 /** What the user does in the first moment after opening a session, before the page has had time to settle. */

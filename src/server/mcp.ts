@@ -99,7 +99,7 @@ const TOOLS = [
   },
   {
     name: "send_message",
-    description: "Send a follow-up to one of your sub-sessions, or a message to your parent session. It is queued if the other session is mid-turn.",
+    description: "Send a follow-up to one of your sub-sessions, or a message to your parent session. It is queued if the other session is mid-turn. An archived sub-session comes back to the list and takes it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -129,7 +129,9 @@ const TOOLS = [
   },
   {
     name: "archive_session",
-    description: "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked. It must not be working.",
+    description:
+      "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked, to keep the list short. It must not be working. " +
+      "Its conversation, folder and branch stay: read_session still reads it, and send_message brings it back. KerfL archives finished ones by itself after a day.",
     inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
   },
   {

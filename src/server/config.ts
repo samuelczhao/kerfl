@@ -20,12 +20,20 @@ export interface LidClosed {
 /** All of `config.json`. */
 export interface Settings extends Config {
   lidClosed: LidClosed;
+  /** How many of one session's sub-sessions can be at work at the same time before it can start no more. */
+  subSessionsAtOnce: number;
 }
 
 /** A closed laptop awake on battery drains, and gets hot in a bag, so that is for the user to choose. */
 const LID_CLOSED: LidClosed = { keepAwake: true, onBattery: false, batteryFloor: 30 };
 /** The lowest floor KerfL takes: with its sleep switched off, a Mac does not save itself when the battery runs empty. */
 const LOWEST_BATTERY_FLOOR = 10;
+
+/**
+ * Only there to stop a lead that starts sub-sessions without end, so it is well above what a lead runs in ordinary work.
+ * Each one at work uses the plan, a few hundred MB of memory, and whatever its tests and builds take.
+ */
+export const SUB_SESSIONS_AT_ONCE = 12;
 
 export function kerflHome(): string {
   return process.env.KERFL_HOME ?? join(homedir(), ".kerfl");
@@ -58,6 +66,13 @@ export function readLidClosed(raw: unknown): LidClosed {
   return settings;
 }
 
+/** Reads `subSessionsAtOnce` from `config.json`. A value KerfL cannot use is named in the log and left at its default. */
+export function readSubSessionsAtOnce(raw: unknown): number {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) return raw;
+  if (raw !== undefined) console.error(`config.json: subSessionsAtOnce has to be a whole number from 1. KerfL uses ${SUB_SESSIONS_AT_ONCE}.`);
+  return SUB_SESSIONS_AT_ONCE;
+}
+
 /**
  * Reads `config.json` from the KerfL home, writing one from the detected accounts on first run.
  * The file may hold API keys in an account's `env`, so it is kept readable by the owner only.
@@ -73,5 +88,5 @@ export function loadConfig(): Settings {
   const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
   const accounts = (parsed.accounts ?? []).filter((account) => VENDORS.includes(account.vendor));
   if (accounts.length === 0) throw new Error(`No accounts in ${path}. Add at least one.`);
-  return { port: parsed.port ?? 4455, accounts, lidClosed: readLidClosed(parsed.lidClosed) };
+  return { port: parsed.port ?? 4455, accounts, lidClosed: readLidClosed(parsed.lidClosed), subSessionsAtOnce: readSubSessionsAtOnce(parsed.subSessionsAtOnce) };
 }

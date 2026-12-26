@@ -177,7 +177,8 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
 - **New accounts are not picked up.** KerfL looks for logins only the first time it starts; after that you edit `config.json`.
 - **macOS may ask again** for the microphone and speech recognition after a rebuild, because each build is signed afresh.
-- **Archived sessions keep their worktrees** under `~/.kerfl/worktrees`, which takes up space. Deleting a session removes them.
+- **Archived sessions keep their worktrees** under `~/.kerfl/worktrees`, which takes up space, also when KerfL archived
+  them by itself. Deleting a session removes them.
 - **Nothing updates KerfL,** and nothing tells you that there is a new version.
 
 Not built yet:
@@ -215,8 +216,10 @@ the checks, the conventions, and how to send a change.
   project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
   sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
 - **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
-  end of the list shows them again, dimmed; open one and click the box to bring it back. A session that is working
-  or has a terminal open must be stopped first.
+  end of the list shows them again, dimmed; open one and click the box to bring it back, with the sub-sessions that
+  were archived together with it. A message brings a session back too, by itself. A session that is working or has a
+  terminal open must be stopped first. Nothing is lost: the conversation, the folder and its branch stay as they are.
+  KerfL archives [finished sub-sessions](#sub-sessions) by itself after a day.
 - **Delete…** (right-click a session in the list) removes a session and its sub-sessions for good, after asking.
   It ends their shells and removes the worktree folders KerfL made for them, with their branches. A folder with
   uncommitted or untracked files, one whose branch git does not count as merged, and one another session works in
@@ -316,8 +319,8 @@ What it cannot do:
   about the folder does include that.
 - Each browser, and the app's window, notices for itself when you were away. Only a message you sent counts in all of them.
 - A question in the last sentence of a reply is recognised by its question mark, so one further up is missed.
-- Archived sessions are left out, but an archived sub-session still shows under its lead. Reviewers are left out too; their
-  result stands with the work they looked at.
+- Archived sessions are left out, but an archived sub-session still shows under its lead, whether you, the lead or KerfL
+  archived it. Reviewers are left out too; their result stands with the work they looked at.
 
 ## Notifications
 
@@ -420,6 +423,32 @@ offer, and `vendor`, which starts it on the first account of the other vendor th
 Left out, a sub-session gets the defaults above. Leads are told to leave them out unless the work is plainly
 mechanical and easy to check.
 
+**How many.** Any number of sub-sessions can be open, and finished ones never keep a new one from starting. Only how many
+of one lead's sub-sessions are at work at the same time has a limit, 12, so that a lead that starts them without end
+stops somewhere: each one uses your plan, a few hundred MB of memory, and whatever its tests and builds take. It is well
+above what a lead runs in ordinary work.
+
+- A sub-session is at work while its turn runs or is reviewed, while it waits for your approval, for usage or for another
+  model, and while sub-sessions of its own are at work. Reviewers do not count.
+- A lead that asks for one more is told which ones are at work, and that it can start when one of them ends. A message
+  to a sub-session that is already open always goes through.
+- `"subSessionsAtOnce": 20` in `~/.kerfl/config.json` changes the number; **Restart Engine** picks it up.
+- Sub-sessions can start their own, at most three levels below the first session.
+
+**Finished ones are archived.** A day after a finished sub-session reported to its lead, KerfL takes it out of the
+list, with its own finished sub-sessions. By then a lead has sent back what it wanted changed, and you have had a morning
+to look at what was done in the evening. Its conversation, its worktree and branch, and changes it did not commit all
+stay. The lead can still read it, and a message brings it back to work. It stays in the list while
+
+- it works, or waits for an approval, usage or another model, or a message or wake-up is still to reach it;
+- its last turn failed or was stopped, it says it is blocked, or it did not reach its finish line or pass its review;
+- it asks something, has proposed a task you have not answered, or you wrote in it after its report;
+- its terminal or its shell in the side panel is open;
+- one of its own sub-sessions is still open for one of these reasons;
+- you brought it back from the archive and it has not worked since.
+
+The times are `TIDY_AFTER_MS` and `TIDY_EVERY_MS` in `src/server/tidy.ts`.
+
 **Finish line.** A lead can say when the work is done: `done_when`, a condition in words, `check_command`, a command
 that has to succeed, or both. When the sub-session's turn ends and the line is not met, KerfL tells it what is missing
 and it carries on, for up to `max_rounds` rounds (5 unless the lead says otherwise, at most 20). The report to the lead
@@ -456,7 +485,7 @@ stands above the message box.
   are reviewed again only when the work changed, and turns you start yourself are not reviewed.
 - A finish line is checked again after the sub-session answered findings.
 - The reviewer shows under the sub-session as "Review: …" while it works and is archived when the review is over. It
-  does not count towards the limit on open sub-sessions, and agents do not see it in `list_sessions`.
+  does not count towards the sub-sessions at work, and agents do not see it in `list_sessions`.
 - Where the review stands is saved with the session. After a restart the review goes on; a second restart during the
   same review gives it up.
 
@@ -630,6 +659,7 @@ accounts are tried in.
   `/login`. For Codex it is passed as `CODEX_HOME`.
 - `env` is added to the CLI's environment, which is how an API key is supplied. The file is kept `0600`.
 - `lidClosed` says what happens [with the lid closed](#with-the-lid-closed).
+- `subSessionsAtOnce` says how many of one session's [sub-sessions](#sub-sessions) can be at work at the same time.
 - An account is shown by its login email, read from `claude auth status` and from the ID token in Codex's
   `auth.json`. `label` names an account that has no email, such as an API key; without one the login folder
   is shown.

@@ -1,13 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Config } from "../src/server/config.ts";
+import { readSubSessionsAtOnce, SUB_SESSIONS_AT_ONCE, type Config } from "../src/server/config.ts";
 import { claudeDriver as realClaudeDriver } from "../src/server/drivers/claude.ts";
-import { Engine, type AdoptingDriver, type UiEvent } from "../src/server/engine.ts";
+import { Engine, type AdoptingDriver, type EngineOptions, type UiEvent } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
-import type { Driver, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
+import type { Driver, Session, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
 
 const config: Config = {
   port: 0,
@@ -34,7 +34,7 @@ function reply(text: string, nativeSessionId: string): TurnResult {
   return { outcome: { status: "ok" }, nativeSessionId, text };
 }
 
-function setup(claude: Script, codex: Script = () => reply("codex reply", "codex-native")) {
+function setup(claude: Script, codex: Script = () => reply("codex reply", "codex-native"), options: EngineOptions = {}) {
   const store = new Store(":memory:");
   const claudeCalls: TurnRequest[] = [];
   const codexCalls: TurnRequest[] = [];
@@ -47,7 +47,7 @@ function setup(claude: Script, codex: Script = () => reply("codex reply", "codex
       return true;
     },
   };
-  const engine = new Engine(store, config, { claude: claudeDriver, codex: fakeDriver("codex", codex, codexCalls) });
+  const engine = new Engine(store, config, { claude: claudeDriver, codex: fakeDriver("codex", codex, codexCalls) }, options);
   const session = store.createSession({ title: "New session", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit" });
   const events: UiEvent[] = [];
   engine.subscribe(session.id, (event) => events.push(event));
@@ -155,7 +155,14 @@ test("picking up after a vendor switch hands over the unanswered request without
   expect(ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user")).toHaveLength(1);
 });
 
-async function settle(ctx: ReturnType<typeof setup>): Promise<void> {
+async function until(check: () => boolean): Promise<void> {
+  for (let tries = 0; !check(); tries++) {
+    if (tries > 3000) throw new Error("Timed out.");
+    await Bun.sleep(1);
+  }
+}
+
+async function settle(ctx: Pick<ReturnType<typeof setup>, "engine" | "store">): Promise<void> {
   for (let quiet = 0; quiet < 3; ) {
     await Bun.sleep(1);
     quiet = ctx.store.listSessions().some((session) => ctx.engine.isRunning(session.id)) ? 0 : quiet + 1;
@@ -838,16 +845,107 @@ test("a top-level session is told to lead and hand work to sub-sessions, and a s
   expect(child.parentId).toBe(ctx.session.id);
 });
 
-test("only open sub-sessions count toward the limit, so archiving finished ones makes room", async () => {
-  const ctx = setup((request) => reply("ok", "native"));
-  const children = [];
-  for (let index = 0; index < 8; index++) children.push(await ctx.engine.startChild(ctx.session.id, { title: `Task ${index}`, prompt: "go" }));
-  await Bun.sleep(5);
-  await expect(ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" })).rejects.toThrow("open at once");
+/** A lead whose sub-sessions work until `finish` is called with their title, when their brief says to keep going. */
+function setupAtOnce(options: EngineOptions = {}) {
+  const ending = new Map<string, (result: TurnResult) => void>();
+  const ctx = setup((request) => {
+    const long = /keep going: (.*)$/m.exec(request.prompt)?.[1];
+    return long && !request.guidance?.includes("You are the lead session") ? new Promise((done) => ending.set(long, done)) : reply("ok", "native");
+  }, undefined, options);
+  const start = (title: string, long = false, from = ctx.session.id) => ctx.engine.startChild(from, { title, prompt: long ? `keep going: ${title}` : "go" });
+  return { ...ctx, start, finish: (title: string) => ending.get(title)!(reply("ok", "native")) };
+}
 
-  ctx.store.setArchived([children[0]!.id], Date.now());
-  const extra = await ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" });
-  expect(extra.parentId).toBe(ctx.session.id);
+test("a lead starts a ninth, a twentieth and a fortieth sub-session while its finished ones are still open", async () => {
+  const ctx = setupAtOnce();
+  for (let index = 1; index <= 40; index++) {
+    await ctx.start(`Task ${index}`);
+    await settle(ctx);
+  }
+  const children = ctx.store.listChildren(ctx.session.id);
+  expect(children).toHaveLength(40);
+  expect(children.every(({ archivedAt }) => archivedAt === null)).toBe(true);
+});
+
+test("a lead with 12 sub-sessions at work gets no thirteenth, is told which are at work, and gets it when one ends", async () => {
+  const ctx = setupAtOnce();
+  await ctx.start("Finished");
+  await settle(ctx);
+  const working: Session[] = [];
+  for (let index = 1; index <= SUB_SESSIONS_AT_ONCE; index++) working.push(await ctx.start(`Task ${index}`, true));
+  await Bun.sleep(5);
+
+  const refused: Error = await ctx.start("One more").then(() => new Error("It started."), (error) => error);
+  expect(refused.message).toStartWith('Not started: this session has 12 sub-sessions at work, and 12 is the most at the same time. "One more" can start when one of them ends, which its report will say:\n');
+  for (const { id, title } of working) expect(refused.message).toContain(`- "${title}" (${id}): working`);
+  expect(refused.message).not.toContain("Finished");
+  expect(ctx.store.listChildren(ctx.session.id)).toHaveLength(13);
+
+  // Another lead has a count of its own.
+  const other = ctx.store.createSession({ title: "Other lead", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "auto" });
+  await ctx.start("Elsewhere", false, other.id);
+
+  ctx.finish("Task 3");
+  await until(() => !ctx.engine.isRunning(working[2]!.id));
+  expect((await ctx.start("One more")).parentId).toBe(ctx.session.id);
+});
+
+test("sub-sessions asked for at the same moment cannot slip past the number at work, and one that fails to start gives its place back", async () => {
+  const ctx = setupAtOnce({ subSessionsAtOnce: 2 });
+  await expect(ctx.engine.startChild(ctx.session.id, { title: "Bad", prompt: "go", model: "no such model" })).rejects.toThrow();
+  const asked = await Promise.allSettled(["First", "Second", "Third", "Fourth"].map((title) => ctx.start(title, true)));
+  expect(asked.map(({ status }) => status)).toEqual(["fulfilled", "fulfilled", "rejected", "rejected"]);
+  const reason = String((asked[2] as PromiseRejectedResult).reason);
+  expect(reason).toContain('- "First": about to start');
+  expect(reason).toContain('- "Second": about to start');
+  expect(ctx.store.listChildren(ctx.session.id)).toHaveLength(2);
+});
+
+test("a sub-session counts as at work while it waits for an approval, for usage or for another model, and while its own sub-sessions work", async () => {
+  const refusal = (ctx: ReturnType<typeof setupAtOnce>) => ctx.start("One more").then(() => "It started.", (error) => String(error));
+
+  const asking = setupAtOnce({ subSessionsAtOnce: 1 });
+  const { id } = await asking.start("Asks", true);
+  await until(() => asking.engine.isRunning(id));
+  void asking.engine.requestApproval(id, "Bash", { command: "make" });
+  expect(await refusal(asking)).toContain(`- "Asks" (${id}): waiting for the user to `);
+
+  for (const [hours, says] of [[2, "out of usage; continues by itself"], [72, "pick another model"]] as const) {
+    const ctx = setup(() => ({ outcome: { status: "limit", resetsAt: Math.floor(Date.now() / 1000) + hours * 3600, detail: "limit" }, nativeSessionId: "native", text: "" }), undefined, { subSessionsAtOnce: 1 });
+    const child = await ctx.engine.startChild(ctx.session.id, { title: "Out", prompt: "go" });
+    await until(() => ["waiting_for_usage", "waiting_for_model_choice"].includes(ctx.engine.activity(child.id)));
+    const said = await ctx.engine.startChild(ctx.session.id, { title: "One more", prompt: "go" }).then(() => "It started.", (error) => String(error));
+    expect(said).toContain(`- "Out" (${child.id}): `);
+    expect(said).toContain(says);
+  }
+
+  const nested = setupAtOnce({ subSessionsAtOnce: 1 });
+  const middle = await nested.start("Middle");
+  await settle(nested);
+  const below = await nested.start("Below", true, middle.id);
+  expect(await refusal(nested)).toContain(`- "Middle" (${middle.id}): its own sub-sessions are at work`);
+  nested.finish("Below");
+  await until(() => !nested.engine.isRunning(below.id));
+  await settle(nested);
+  expect(await refusal(nested)).toBe("It started.");
+});
+
+test("a lead's message to a finished sub-session goes through while as many as can be are at work", async () => {
+  const ctx = setupAtOnce({ subSessionsAtOnce: 1 });
+  const done = await ctx.start("Finished");
+  await settle(ctx);
+  await ctx.start("Long", true);
+  ctx.engine.sendBetween(ctx.session.id, done.id, "one more thing");
+  await until(() => ctx.claudeCalls.some((call) => call.prompt.includes("one more thing")));
+});
+
+test("config.json sets how many sub-sessions can be at work at once, and a value KerfL cannot use changes nothing", () => {
+  expect([undefined, 1, 40].map(readSubSessionsAtOnce)).toEqual([12, 1, 40]);
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  expect([0, -3, 2.5, "20", null, false].map(readSubSessionsAtOnce)).toEqual([12, 12, 12, 12, 12, 12]);
+  expect(new Set(log.mock.calls.map(([line]) => line))).toEqual(new Set(["config.json: subSessionsAtOnce has to be a whole number from 1. KerfL uses 12."]));
+  expect(log).toHaveBeenCalledTimes(6);
+  log.mockRestore();
 });
 
 test("sending a queued message now puts it into the turn when it can, and otherwise stops the turn so it goes first", async () => {
