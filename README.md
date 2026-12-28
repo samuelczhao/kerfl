@@ -497,12 +497,14 @@ stands above the message box.
 KerfL also sends a session a note, marked as from KerfL, when one of its sub-sessions
 
 - failed a turn that is not reported to it, such as one you started there or one a restart cut off;
-- has waited 10 minutes for you to approve something or answer a question;
+- waits for you to approve something or answer a question, as soon as it asks, so that it is not taken for stuck;
 - has shown nothing for 30 minutes while it works, or for an hour while a command or background task runs.
 
-Each is told once. Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
+Each is told once. A note about a question you answered before the session could read it is dropped.
+
+Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
 except the "still running" line Claude Code prints every 30 seconds during a command. Time the Mac sleeps does not count
-as quiet. The times are `APPROVAL_NOTICE_MS`, `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
+as quiet. The times are `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
 
 **Wake-ups.** With `wake_me`, any session can have KerfL send it a note up to a day later, for example to check a CI run.
 It arrives as a message marked as the session's own wake-up and starts a turn if the session is idle. Claude Code's own

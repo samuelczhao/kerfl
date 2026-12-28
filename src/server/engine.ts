@@ -66,8 +66,6 @@ export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
 const JUDGE_TIMEOUT_MS = 60_000;
 const REASON_CHARS = 600;
-/** How long a sub-session waits on the user before its lead is told. */
-export const APPROVAL_NOTICE_MS = 10 * 60 * 1000;
 /** How long a working sub-session's agent shows nothing at all before its lead is told. */
 export const QUIET_NOTICE_MS = 30 * 60 * 1000;
 /** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
@@ -258,6 +256,9 @@ function wantedOfUser(request: ApprovalRequest): string {
   if (request.plan !== undefined) return `approve its plan: ${request.summary}`;
   return `approve ${request.tool}${request.summary ? `: ${request.summary}` : ""}`;
 }
+
+/** Ends each notice to a lead that its sub-session waits on the user. */
+const LEAVE_IT_RUNNING = "It is not stuck: only the user can answer that, in KerfL, and its turn goes on once they do. Leave it running.]";
 
 function contextInWords(session: Session): string | null {
   const { contextUsed: used, contextWindow: window } = session;
@@ -515,8 +516,7 @@ export class Engine {
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
-  /** `told` is set once the lead of the session was told that it waits on the user. */
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer, ending: CardEnding) => void; told?: boolean }>();
+  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer, ending: CardEnding) => void }>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
@@ -795,6 +795,8 @@ export class Engine {
    */
   recoverAfterRestart(): void {
     this.store.cutOffCards();
+    // No card waits any more, so a lead that did not read of one yet need not.
+    for (const id of this.inbox.keys()) this.dropFromInbox(id, (text) => text.endsWith(LEAVE_IT_RUNNING));
     const leftForUser: { session: Session; why: string }[] = [];
     for (const turn of this.store.listOpenTurns()) {
       const session = this.store.getSession(turn.sessionId);
@@ -932,9 +934,9 @@ export class Engine {
   }
 
   /**
-   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has waited on the user or
-   * been quiet for too long. How long a lead has been quiet is counted too, for the morning report, but nobody is told.
-   * The app calls this every few seconds; `now` is in ms.
+   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has been quiet for too long.
+   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. The app calls this every
+   * few seconds; `now` is in ms.
    */
   lookAfterSessions(now = Date.now()): void {
     const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
@@ -966,14 +968,7 @@ export class Engine {
       watch.quietMs = 0;
       return;
     }
-    const pending = [...this.approvals.values()].filter((entry) => entry.request.sessionId === session.id);
-    for (const entry of pending) {
-      if (entry.told || now - entry.request.createdAt < APPROVAL_NOTICE_MS) continue;
-      entry.told = true;
-      const waited = duration(now - entry.request.createdAt);
-      this.tellLead(session, `has waited ${waited} for the user to ${wantedOfUser(entry.request)}. Only the user can answer that, in KerfL; its turn goes on once they do.`);
-    }
-    if (pending.length > 0 || watch.offline || this.usageWaits.has(session.id)) {
+    if (this.pendingApprovals(session.id).length > 0 || watch.offline || this.usageWaits.has(session.id)) {
       watch.quietMs = 0;
       return;
     }
@@ -1023,6 +1018,28 @@ export class Engine {
   /** Sends a sub-session's lead a notice about it from KerfL, the way reports arrive. */
   private tellLead(session: Session, text: string): void {
     if (session.parentId && !session.reviewOf) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
+  }
+
+  /**
+   * Tells a sub-session's lead at once that it waits on the user, since a lead that only sees it do nothing takes it
+   * for stuck and stops it. Returns what takes the notice back if the lead did not get it by the time the card is over.
+   */
+  private tellLeadOfCard(request: ApprovalRequest): () => void {
+    const session = this.store.requireSession(request.sessionId);
+    if (!session.parentId || session.reviewOf) return () => {};
+    const lead = session.parentId;
+    const notice = `[From KerfL: your sub-session "${session.title}" (${session.id}) is waiting for the user to ${wantedOfUser(request)}. ${LEAVE_IT_RUNNING}`;
+    this.deliver(lead, notice);
+    let dropped = false;
+    return () => this.dropFromInbox(lead, (text) => !dropped && (dropped = text === notice));
+  }
+
+  private dropFromInbox(sessionId: string, unwanted: (text: string) => boolean): void {
+    const texts = this.inbox.get(sessionId) ?? [];
+    const kept = texts.filter((text) => !unwanted(text));
+    if (kept.length === texts.length) return;
+    if (kept.length > 0) this.inbox.set(sessionId, kept);
+    else this.inbox.delete(sessionId);
   }
 
   /** Why the session's last turn failed, as its conversation says. */
@@ -1795,11 +1812,13 @@ export class Engine {
     this.approvalInputs.set(id, input);
     this.store.addCard({ id, sessionId, tool, summary, toolUseId, askedAt: createdAt });
     return new Promise((resolve) => {
+      let takeNoticeBack = () => {};
       const settle = (answer: ApprovalAnswer, ending: CardEnding) => {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
         this.store.endCard(id, ending);
+        takeNoticeBack();
         this.noteActivity(sessionId);
         this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
@@ -1812,6 +1831,7 @@ export class Engine {
       signal?.addEventListener("abort", cancelled, { once: true });
       this.emit(sessionId, { kind: "approval", request });
       this.changed();
+      takeNoticeBack = this.tellLeadOfCard(request);
     });
   }
 
