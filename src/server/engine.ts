@@ -2548,7 +2548,8 @@ export class Engine {
     const setup = this.turnSetup(session);
     const noChrome = reviewed ? null : chromeNote(setup.chrome);
     // What follows a command is taken as its arguments.
-    const news = prompt.startsWith("/") ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
+    // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
+    const news = prompt.startsWith("/") || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
     const result = await driver.runTurn({
       ...setup,
       prompt: [withCatchUp(prompt, unseen), news, reminder].filter((part) => part !== null).join("\n\n"),

@@ -599,6 +599,9 @@ test("an agent hears that Chrome is out of reach once, and again when that is ov
   route = { reach: "own", doubt: NO_ANSWER };
   expect(await heard("six")).toContain(NO_ANSWER);
   expect(await heard("seven")).toBe("seven");
+  // With no way to Chrome to speak of, as on Codex, nothing is said: it would read as Chrome being back.
+  route = undefined as unknown as ChromeRoute;
+  expect(await heard("eight")).toBe("eight");
 });
 
 test("a browser call that finds no browser on a login that gave no answer is told to the user as that", async () => {
