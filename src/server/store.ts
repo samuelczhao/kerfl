@@ -77,6 +77,10 @@ export class Store {
         asked_at INTEGER NOT NULL, ended_at INTEGER, ending TEXT
       );
       CREATE INDEX IF NOT EXISTS cards_by_end ON cards (ended_at);
+      CREATE TABLE IF NOT EXISTS always_allowed (
+        session_id TEXT NOT NULL, tool TEXT NOT NULL, allowed_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, tool)
+      );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -590,6 +594,21 @@ export class Store {
 
   deleteNotice(id: number): void {
     this.db.query("DELETE FROM notices WHERE id = ?").run(id);
+  }
+
+  /** The tools the user clicked Always allow for in a session, in the order of the clicks. */
+  alwaysAllowedTools(sessionId: string): string[] {
+    const rows = this.db.query("SELECT tool FROM always_allowed WHERE session_id = ? ORDER BY allowed_at, rowid").all(sessionId) as { tool: string }[];
+    return rows.map((row) => row.tool);
+  }
+
+  allowToolAlways(sessionId: string, tool: string): void {
+    this.db.query("INSERT OR IGNORE INTO always_allowed (session_id, tool, allowed_at) VALUES (?, ?, ?)").run(sessionId, tool, Date.now());
+  }
+
+  /** Takes an Always allow back. */
+  askAgainFor(sessionId: string, tool: string): void {
+    this.db.query("DELETE FROM always_allowed WHERE session_id = ? AND tool = ?").run(sessionId, tool);
   }
 
   /** Records a card as the user is shown it. */

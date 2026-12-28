@@ -50,6 +50,8 @@ interface SessionDetail {
   messages: Message[];
   toolCalls: ToolCall[];
   approvals: ApprovalRequest[];
+  /** The tools the user clicked Always allow for in this session. */
+  alwaysAllowed: string[];
   running: boolean;
   /** When the running turn started, in ms. */
   since: number | null;
@@ -550,6 +552,34 @@ function renderSelects(): void {
   fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
   if (current) accessSelect.value = current.access;
+}
+
+/** What an entry of the access menu that takes back an Always allow starts with, before the tool's name. */
+const ASK_AGAIN = "ask-again:";
+
+/** Lists the tools always allowed in the open session at the end of its access menu, where a pick has KerfL ask again. */
+function showAlwaysAllowed(tools: string[]): void {
+  accessSelect.querySelector("optgroup")?.remove();
+  if (tools.length === 0) return;
+  const group = el("optgroup");
+  group.label = "Always allowed here";
+  for (const tool of tools) {
+    const option = el("option", undefined, `Ask again for ${toolTitle(tool)}`);
+    option.value = ASK_AGAIN + tool;
+    group.append(option);
+  }
+  accessSelect.append(group);
+}
+
+async function askAgainFor(tool: string): Promise<void> {
+  if (!current) return;
+  accessSelect.value = current.access;
+  try {
+    await api(`/api/sessions/${current.id}/always-allowed/${encodeURIComponent(tool)}`, "DELETE");
+    note(`${toolTitle(tool)} is no longer always allowed here.`);
+  } catch (error) {
+    note(errorText(error));
+  }
 }
 
 const contextMeter = $("context-meter");
@@ -2691,6 +2721,8 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "approval_resolved") {
     approvals = approvals.filter((request) => request.id !== event.id);
     renderApprovals();
+  } else if (event.kind === "always_allowed") {
+    showAlwaysAllowed(event.tools);
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
   } else if (event.kind === "queue") {
@@ -3014,6 +3046,7 @@ function forgetSession(session: SessionRow): void {
   running = false;
   terminalOpen = false;
   approvals = [];
+  showAlwaysAllowed([]);
   queued = [];
   todos = [];
   items = [];
@@ -3088,6 +3121,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   workingSince = data.since ?? 0;
   resetLiveView();
   approvals = data.approvals;
+  showAlwaysAllowed(data.alwaysAllowed ?? []);
   queued = data.queued ?? [];
   todos = data.todos ?? [];
   items = data.items ?? [];
@@ -3914,7 +3948,11 @@ modelSelect.addEventListener("change", () => {
 });
 
 effortSelect.addEventListener("change", () => void patchSession({ effort: (effortSelect.value || null) as Session["effort"] }));
-accessSelect.addEventListener("change", () => void patchSession({ access: accessSelect.value as Session["access"] }));
+accessSelect.addEventListener("change", () => {
+  const picked = accessSelect.value;
+  if (picked.startsWith(ASK_AGAIN)) void askAgainFor(picked.slice(ASK_AGAIN.length));
+  else void patchSession({ access: picked as Session["access"] });
+});
 
 /** The modes ⇧Tab steps through, in Claude Code's order; read-only and full access are picked by hand. */
 const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];

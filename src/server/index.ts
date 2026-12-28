@@ -405,6 +405,7 @@ const server = Bun.serve({
           messages: store.listMessages(session.id),
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
+          alwaysAllowed: store.alwaysAllowedTools(session.id),
           running: engine.isRunning(session.id),
           since: engine.runningSince(session.id),
           live: engine.liveEvents(session.id),
@@ -457,6 +458,14 @@ const server = Bun.serve({
         guardWrite(request);
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));
+        return json({ ok: true });
+      }),
+    },
+
+    "/api/sessions/:id/always-allowed/:tool": {
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        engine.askAgainFor(request.params.id, request.params.tool);
         return json({ ok: true });
       }),
     },

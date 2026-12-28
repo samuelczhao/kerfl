@@ -40,6 +40,15 @@ interface Kit {
 const patch = (kit: Kit, title: string, change: object) =>
   fetch(`${kit.base}/api/sessions/${kit.idOf(title)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
 
+/** Waits up to ten seconds for something to become true, and says whether it did. */
+async function until(ok: () => boolean | Promise<boolean>): Promise<boolean> {
+  for (let tries = 0; tries < 100; tries++) {
+    if (await ok()) return true;
+    await Bun.sleep(100);
+  }
+  return ok();
+}
+
 /** Opening, typing, sending, streaming, the queue, stopping, approvals and many steps at once. */
 async function talk({ page, check, has, gone, run, open, say, atEnd, reload }: Kit): Promise<void> {
   const buttons = (send: boolean) => run((send) => (document.querySelector("#send") as HTMLElement).hidden !== send && (document.querySelector("#stop") as HTMLElement).hidden === send, send);
@@ -121,6 +130,26 @@ async function talk({ page, check, has, gone, run, open, say, atEnd, reload }: K
     check(`approval card: ${button}`, shown && (await has(".msg.assistant", `the answer was ${word}`)) && (await gone(".approval")));
     await gone(".working");
   }
+
+  const access = page.locator("#access-select");
+  const allowed = () => access.locator("optgroup option").allTextContents();
+  const answers = page.locator(".msg.assistant", { hasText: "the answer was allowed" });
+  const level = await access.inputValue();
+  const before = await answers.count();
+  await say("ask to edit");
+  await page.locator(".approval button", { hasText: "Always allow Edit here" }).click();
+  await until(async () => (await answers.count()) === before + 1);
+  await gone(".working");
+  await say("ask to edit");
+  const unasked = await until(async () => (await answers.count()) === before + 2);
+  check("a tool that is always allowed asks no more, and the access menu names it", unasked && (await allowed()).join() === "Ask again for Edit", await allowed());
+  await gone(".working");
+  await access.selectOption("ask-again:Edit");
+  const takenBack = (await until(async () => (await allowed()).length === 0)) && (await access.inputValue()) === level;
+  await say("ask to edit");
+  check("picking the tool there has it ask again and leaves the access level as it was", takenBack && (await has(".approval", "approved.txt")));
+  await page.locator(".approval button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
 
   await say("burst");
   await page.waitForFunction(() => !document.querySelector(".working") && document.querySelector("#transcript")!.textContent!.includes("done 1499"), undefined, { timeout: 20_000 });
@@ -756,10 +785,6 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   const left = Date.now() - 10 * HOUR;
   const banner = "#away-banner:not([hidden])";
   const entry = (title: string) => page.locator(".report-entry", { has: page.locator(".report-row .title", { hasText: title }) });
-  const until = async (ok: () => boolean) => {
-    for (let tries = 0; !ok() && tries < 100; tries++) await Bun.sleep(100);
-    return ok();
-  };
   const post = (path: string, body: object) => fetch(`${base}/api/sessions/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   /** Loads the page as if the user had last touched it `hours` ago, and touches it. */
   const comeBack = async (hours: number) => {

@@ -538,7 +538,9 @@ firmly than on Claude.
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session
-waiting on you has an amber dot in the sidebar.
+waiting on you has an amber dot in the sidebar. An Always allow holds until the session is deleted, also after KerfL
+restarts. The tools it was clicked for are at the end of the session's access menu, where picking one has KerfL ask about
+it again.
 
 KerfL keeps a record of every card: the session, the tool, the command or file in short, when it was asked, and when
 and how it ended. `http://127.0.0.1:4455/api/cards?since=0` lists them; `since` is a time in ms and leaves out the cards

@@ -136,6 +136,47 @@ test("a card that waited when KerfL stopped is cut off once it is back, and one 
   expect(store.cardsSince(0)[1]!.endedAt).not.toBeNull();
 });
 
+test("a tool that was always allowed is still allowed after a restart, in that session only and no other tool with it", async () => {
+  const path = newDatabase();
+  const before = await atWork(path);
+  void before.engine.requestApproval(before.id, "Edit", { file_path: "a.ts" });
+  before.engine.resolveApproval(before.id, before.waiting(), "allow_always");
+  void before.engine.requestApproval(before.id, "Bash", { command: "ls" });
+  before.engine.resolveApproval(before.id, before.waiting(), "allow_always");
+  expect(before.store.alwaysAllowedTools(before.id)).toEqual(["Edit"]);
+
+  const after = await atWork(path);
+  after.store.updateSession(before.id, { access: "ask" });
+  void after.engine.send(before.id, "go on");
+  await until(() => after.engine.isRunning(before.id));
+  expect(await after.engine.requestApproval(before.id, "Edit", { file_path: "b.ts" })).toEqual({ behavior: "allow" });
+  for (const tool of ["Write", "Bash", "ExitPlanMode"]) void after.engine.requestApproval(before.id, tool, {});
+  expect(after.engine.pendingApprovals(before.id).map((request) => request.tool)).toEqual(["Write", "Bash", "ExitPlanMode"]);
+  void after.engine.requestApproval(after.id, "Edit", { file_path: "c.ts" });
+  expect(after.engine.pendingApprovals(after.id)).toHaveLength(1);
+  expect(after.store.alwaysAllowedTools(after.engine.fork(before.id).id)).toEqual([]);
+
+  after.store.updateSession(before.id, { access: "read" });
+  expect(await after.engine.requestApproval(before.id, "Edit", { file_path: "d.ts" })).toMatchObject({ behavior: "deny" });
+});
+
+test("an Always allow that is taken back has the tool ask again, and open pages hear of both", async () => {
+  const { store, engine, id, waiting } = await atWork();
+  const told: string[][] = [];
+  engine.subscribe(id, (event) => event.kind === "always_allowed" && told.push(event.tools));
+  for (const tool of ["Edit", "Write"]) {
+    void engine.requestApproval(id, tool, { file_path: "a.ts" });
+    engine.resolveApproval(id, waiting(), "allow_always");
+  }
+  engine.askAgainFor(id, "Edit");
+  expect(told).toEqual([["Edit"], ["Edit", "Write"], ["Write"]]);
+  expect(store.alwaysAllowedTools(id)).toEqual(["Write"]);
+
+  void engine.requestApproval(id, "Edit", { file_path: "a.ts" });
+  expect(engine.pendingApprovals(id).map((request) => request.tool)).toEqual(["Edit"]);
+  expect(await engine.requestApproval(id, "Write", { file_path: "a.ts" })).toEqual({ behavior: "allow" });
+});
+
 test("reading from a time on gives the cards that waited at some time since, and deleting a session takes its cards along", async () => {
   const { store, engine, id, waiting, finish, cards } = await atWork();
   for (const command of ["one", "two"]) {

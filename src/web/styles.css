@@ -1537,6 +1537,11 @@ select.quiet:hover:not(:disabled) {
   color: var(--text);
 }
 
+/* As wide as its longest access level, and not as an always allowed tool at its end. */
+#access-select {
+  max-width: 84px;
+}
+
 /* Right panel */
 
 #panel {

@@ -290,6 +290,8 @@ export type UiEvent = (
   | { kind: "message"; message: Message }
   | { kind: "approval"; request: ApprovalRequest }
   | { kind: "approval_resolved"; id: string }
+  /** The tools the user always allowed in the session, after one was added or taken back. */
+  | { kind: "always_allowed"; tools: string[] }
   | { kind: "agent"; event: AgentEvent }
   /** `since` is when the running turn started, in ms; null while idle. */
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
@@ -519,7 +521,6 @@ export class Engine {
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
-  private readonly alwaysAllowed = new Map<string, Set<string>>();
   private readonly identities = new Map<string, AccountIdentity>();
   private identitiesCheckedAt = 0;
   private identityRefresh: Promise<void> | null = null;
@@ -1609,7 +1610,6 @@ export class Engine {
     for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
-    this.alwaysAllowed.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
@@ -1756,7 +1756,7 @@ export class Engine {
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
     if (this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
-    if (!asksUser && (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool))) return Promise.resolve({ behavior: "allow" });
+    if (!asksUser && (session.access === "full" || this.store.alwaysAllowedTools(sessionId).includes(tool))) return Promise.resolve({ behavior: "allow" });
 
     const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
     const plan = tool === "ExitPlanMode" ? String((input as { plan?: unknown } | null)?.plan ?? "") : undefined;
@@ -1837,9 +1837,8 @@ export class Engine {
     }
     const always = decision === "allow_always" && entry.request.canAlwaysAllow;
     if (always) {
-      const tools = this.alwaysAllowed.get(sessionId) ?? new Set();
-      tools.add(entry.request.tool);
-      this.alwaysAllowed.set(sessionId, tools);
+      this.store.allowToolAlways(sessionId, entry.request.tool);
+      this.emit(sessionId, { kind: "always_allowed", tools: this.store.alwaysAllowedTools(sessionId) });
     }
     if (decision === "deny") {
       const said = extra.message?.trim();
@@ -1858,6 +1857,13 @@ export class Engine {
       return;
     }
     entry.settle({ behavior: "allow", updatedInput: input }, always ? "always_allowed" : "allowed");
+  }
+
+  /** Takes back the user's Always allow for a tool in a session, so that its next use asks as before the click. */
+  askAgainFor(sessionId: string, tool: string): void {
+    this.store.requireSession(sessionId);
+    this.store.askAgainFor(sessionId, tool);
+    this.emit(sessionId, { kind: "always_allowed", tools: this.store.alwaysAllowedTools(sessionId) });
   }
 
   /**
