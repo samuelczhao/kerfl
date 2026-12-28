@@ -29,6 +29,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Claude Code driver (`claude -p`, stream-json) | `src/server/drivers/claude.ts` |
 | Starting `claude` before the next message is sent | `src/server/early.ts` |
 | Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
+| Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
+| The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
@@ -88,7 +90,7 @@ the Mac falls asleep halfway.
 - **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
   would be a welcome change.
 - **There is no CI, linter or formatter.** Both `bun test` and `bun run flows` have to pass on your Mac before you send anything.
-- **Not covered by any of them:** most of the Swift code, the real `claude` and `codex`, and a Mac whose lid is closed. Try
+- **Not covered by any of them:** most of the Swift code, the real `claude` and `codex`, a real Chrome, and a Mac whose lid is closed. Try
   those by hand and say that you did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a
   change there, also run `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are
   using for a moment.

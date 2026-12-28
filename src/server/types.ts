@@ -51,6 +51,8 @@ export type AgentEvent =
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
   | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
   | { type: "notice"; text: string }
+  /** The browser tools on another login (see `ChromeRoute`) did not start, so this turn has none. */
+  | { type: "no_browser_tools" }
   /** How many background tasks the agent has running, and whether it has answered everything and only waits on them. */
   | { type: "background"; tasks: number; idle: boolean };
 
@@ -131,7 +133,17 @@ export interface TurnSetup {
   guidance?: string | null;
   /** Set for a reviewer's turn: the folders that hold the work under review, which nothing the agent does may change. */
   reviewedFolders?: string[];
+  /** How the agent reaches the user's Chrome; the vendor's own way when left out. */
+  chrome?: ChromeRoute;
 }
+
+/**
+ * How a session gets at the user's Chrome. The Claude extension there is signed in to one Claude login, and Claude Code finds
+ * the browser only from that one. `own`: the way the session's Claude Code has itself. `login`: through Claude Code's
+ * browser tools on the login in `configDir`, null for the default one. `none`: not at all now, with the reason in words.
+ * `doubt` is that reason when KerfL could not find out whether the session's login is the one with the browser.
+ */
+export type ChromeRoute = { reach: "own"; doubt?: string } | { reach: "login"; configDir: string | null } | { reach: "none"; why: string };
 
 export interface TurnResult {
   outcome: TurnOutcome;
@@ -155,6 +167,8 @@ export interface TerminalRequest {
   toolServerUrl: string | null;
   /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
   guidance?: string | null;
+  /** How the agent reaches the user's Chrome; the vendor's own way when left out. */
+  chrome?: ChromeRoute;
 }
 
 /** How to start a vendor's own interactive app. `nativeSessionId` is the conversation it will write to, when that is known up front. */

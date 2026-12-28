@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Work } from "./awake.ts";
 import type { CardEnding } from "./cards.ts";
+import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from "./chrome.ts";
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
@@ -15,7 +16,7 @@ import type { Notices } from "./notices.ts";
 import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
-import { sessionGuidance } from "./roles.ts";
+import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
@@ -26,6 +27,7 @@ import type {
   Attachment,
   AccountTrouble,
   AgentEvent,
+  ChromeRoute,
   Driver,
   FinishLine,
   FinishVerdict,
@@ -350,6 +352,8 @@ export interface EngineOptions {
   workFolder?: (cwd: string) => Promise<WorkFolder | null>;
   /** Computer use on this Mac, served to every session's agent. */
   computer?: Computer;
+  /** Finds the Claude login that the user's Chrome is signed in to. Without it every session has only its own way there. */
+  chrome?: ChromeFinder;
   /** Whether the Mac has no room for work that may turn out not to be needed. */
   isMacBusy?: () => Promise<boolean>;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
@@ -530,6 +534,8 @@ export class Engine {
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
+  /** What a session's agent was last told of a Chrome that it may not reach, until it hears that it can. */
+  private readonly toldOfNoChrome = new Map<string, string>();
   private readonly identities = new Map<string, AccountIdentity>();
   private identitiesCheckedAt = 0;
   private identityRefresh: Promise<void> | null = null;
@@ -1251,6 +1257,7 @@ export class Engine {
       catchUp,
       toolServerUrl: this.options.toolServerUrl?.(sessionId) ?? null,
       guidance: sessionGuidance(session, this.options.notifyUrl?.(session.id)),
+      chrome: this.chromeRoute(session),
     });
     this.terminals.set(sessionId, {
       vendor: session.vendor,
@@ -1654,6 +1661,7 @@ export class Engine {
     for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
+    this.toldOfNoChrome.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
@@ -2428,6 +2436,19 @@ export class Engine {
     this.deliver(session.parentId!, `[${reviewStatus(review, pending)} ${about}${findings ? `]\n${findings}\n\n[` : " "}Its report:]\n${body}`);
   }
 
+  /**
+   * Finds out where the user's Chrome is, unless that was asked a short while ago. To be awaited before a turn or a terminal
+   * starts, which then go by what is known.
+   */
+  async lookForChrome(sessionId: string): Promise<void> {
+    const session = this.store.requireSession(sessionId);
+    if (session.vendor === "claude" && !session.reviewOf) await this.options.chrome?.look(this.account(session.accountId));
+  }
+
+  private chromeRoute(session: Session): ChromeRoute | undefined {
+    return session.vendor === "claude" ? this.options.chrome?.route(this.account(session.accountId), session.cwd) : undefined;
+  }
+
   /** What the session's next turn runs with. */
   private turnSetup(session: Session): TurnSetup {
     const cursor = this.store.getCursor(session.id, session.vendor);
@@ -2442,6 +2463,7 @@ export class Engine {
       access: session.access,
       toolServerUrl: this.options.toolServerUrl?.(session.id) ?? null,
       guidance: sessionGuidance(session, this.options.notifyUrl?.(session.id)),
+      chrome: this.chromeRoute(session),
     };
   }
 
@@ -2452,9 +2474,18 @@ export class Engine {
    */
   async prepareTurn(sessionId: string, typing = true): Promise<void> {
     if (!typing && (await this.options.isMacBusy?.())) return;
+    if (!this.canPrepare(sessionId)) return;
+    if (this.options.chrome) {
+      await this.lookForChrome(sessionId);
+      if (!this.canPrepare(sessionId)) return;
+    }
     const session = this.store.requireSession(sessionId);
-    if (this.isRunning(sessionId) || this.terminals.has(sessionId) || session.reviewOf || this.isUnavailable(session.accountId)) return;
     this.drivers[session.vendor]?.prepareTurn?.(this.turnSetup(session));
+  }
+
+  private canPrepare(sessionId: string): boolean {
+    const session = this.store.requireSession(sessionId);
+    return !(this.isRunning(sessionId) || this.terminals.has(sessionId) || session.reviewOf || this.isUnavailable(session.accountId));
   }
 
   /**
@@ -2481,6 +2512,12 @@ export class Engine {
     attachments: Attachment[],
     cutOff: CutOff | null,
   ): Promise<AttemptResult> {
+    const unread = cutOff?.unread ?? [];
+    const queuedBefore = this.queuedTexts(sessionId).length;
+    // Before the session is read, so that what the user changes during the wait, such as its access, counts for this turn.
+    if (this.options.chrome) await Promise.race([this.lookForChrome(sessionId), aborted(signal)]);
+    if (signal.aborted) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
+    const sentMeanwhile = this.queuedTexts(sessionId).length > queuedBefore;
     const session = this.store.requireSession(sessionId);
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];
@@ -2488,7 +2525,6 @@ export class Engine {
       this.system(sessionId, `${session.vendor} is not set up yet.`, true);
       return { end: "failed" };
     }
-    const unread = cutOff?.unread ?? [];
     if (this.isUnavailable(account.id)) return { retry: { ...NOTHING_DONE, unread }, usedUp: !(await this.failOver(session, account)) };
     const reviewed = session.reviewOf ? [session.cwd, (await this.options.workFolder?.(session.cwd))?.gitFolder].filter((path) => path !== undefined) : null;
 
@@ -2508,9 +2544,14 @@ export class Engine {
     this.noteActivity(sessionId);
     this.options.notices?.moreNews(sessionId);
     let handedOverSeq: number | null = null;
+    let toldOfChrome = false;
+    const setup = this.turnSetup(session);
+    const noChrome = reviewed ? null : chromeNote(setup.chrome);
+    // What follows a command is taken as its arguments.
+    const news = prompt.startsWith("/") ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
     const result = await driver.runTurn({
-      ...this.turnSetup(session),
-      prompt: [withCatchUp(prompt, unseen), ...(reminder ? [reminder] : [])].join("\n\n"),
+      ...setup,
+      prompt: [withCatchUp(prompt, unseen), news, reminder].filter((part) => part !== null).join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
@@ -2525,7 +2566,7 @@ export class Engine {
           return;
         }
         this.steering.set(sessionId, send);
-        if (cutOff) this.handOverWaiting(sessionId, unread);
+        if (cutOff || sentMeanwhile) this.handOverWaiting(sessionId, unread);
       },
       onAccessSetter: (set) => {
         if (set) this.accessSetters.set(sessionId, set);
@@ -2539,6 +2580,12 @@ export class Engine {
         this.emit(sessionId, { kind: "message", message });
       },
       onEvent: (event) => {
+        if (event.type === "no_browser_tools") {
+          this.options.chrome?.notStarted();
+          if (!toldOfChrome) this.system(sessionId, `Chrome is out of reach: ${NO_TOOL_SERVER}`);
+          toldOfChrome = true;
+          return;
+        }
         if (event.type === "usage") {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.saveAccount(account.id);
@@ -2562,6 +2609,11 @@ export class Engine {
           const open = openTools.get(event.id);
           openTools.delete(event.id);
           if (open) this.store.appendToolCall(sessionId, { ...open, result: event.summary, ok: event.ok });
+          if (open && foundNoBrowser(open.name, event.summary)) {
+            this.options.chrome?.forget();
+            if (!toldOfChrome) this.system(sessionId, outOfReach(setup.chrome));
+            toldOfChrome = true;
+          }
         }
         this.noteActivity(sessionId);
         this.noteLive(sessionId, event);
@@ -2595,6 +2647,10 @@ export class Engine {
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
 
     const outcome = result.outcome;
+    if (news && outcome.status === "ok") {
+      if (noChrome) this.toldOfNoChrome.set(sessionId, noChrome);
+      else this.toldOfNoChrome.delete(sessionId);
+    }
     if (outcome.status === "ok") return { end: "ok" };
     if (outcome.status === "stopped") {
       this.system(sessionId, STOPPED);

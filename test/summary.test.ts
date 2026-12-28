@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NOT_CONNECTED, type ChromeFinder } from "../src/server/chrome.ts";
 import { Engine } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
 import type { Account, AgentEvent, Driver, TurnRequest } from "../src/server/types.ts";
@@ -25,7 +26,7 @@ afterAll(() => rmSync(home, { recursive: true, force: true }));
  * A session that works in the folder with notes, on an engine whose agents do `events` in their first turn. `during`
  * then acts in that turn, before it ends, and `steered` holds what was sent into it.
  */
-function setup(events: AgentEvent[] = [], more: { reviewOf?: string; vendor?: "codex" } = {}, during: () => unknown = () => {}) {
+function setup(events: AgentEvent[] = [], more: { reviewOf?: string; vendor?: "codex"; chrome?: ChromeFinder } = {}, during: () => unknown = () => {}) {
   const store = new Store(":memory:");
   const calls: TurnRequest[] = [];
   const steered: string[] = [];
@@ -42,7 +43,7 @@ function setup(events: AgentEvent[] = [], more: { reviewOf?: string; vendor?: "c
     },
   });
   const all: Account[] = [...accounts, { id: "codex", vendor: "codex" }];
-  const engine = new Engine(store, { port: 0, accounts: all }, { claude: answer("claude"), codex: answer("codex") });
+  const engine = new Engine(store, { port: 0, accounts: all }, { claude: answer("claude"), codex: answer("codex") }, { chrome: more.chrome });
   const vendor = more.vendor ?? "claude";
   const session = store.createSession({ title: "Notes", cwd: join(home, "work"), vendor, accountId: vendor === "codex" ? "codex" : "claude-b", model: null, access: "auto", reviewOf: more.reviewOf });
   const send = async (text: string) => {
@@ -93,6 +94,17 @@ test("a session summarized before this KerfL ran is reminded too, whoever asked 
     store.appendMessage(id, { role: "system", vendor: null, accountId: null, text: note });
     expect(await send("go on")).toContain(memory);
   }
+});
+
+test("the reminder comes last, after news about Chrome, and a message sent while the turn looks for Chrome has it too", async () => {
+  let look = async () => {};
+  const { store, engine, id, send, steered } = setup([], { chrome: { look: () => look(), route: () => ({ reach: "none", why: NOT_CONNECTED }), forget: () => {}, notStarted: () => {} } });
+  store.appendMessage(id, { role: "system", vendor: null, accountId: null, text: "Conversation compacted." });
+  look = () => engine.send(id, "and this");
+  const reminder = `[From KerfL: your memory folder is ${memory}. `;
+  const parts = (await send("go on")).split("\n\n");
+  expect(parts).toEqual(["go on", expect.stringContaining(NOT_CONNECTED), expect.stringContaining(reminder)]);
+  expect(steered).toEqual([expect.stringContaining(`and this\n\n${reminder}`)]);
 });
 
 test("nothing is added without a summary, after a slash command, for a reviewer or for another vendor's agent", async () => {
