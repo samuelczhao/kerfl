@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AUTO_MODE_SETTINGS, turnSettings } from "../src/server/drivers/claude.ts";
@@ -10,7 +11,10 @@ let home = "";
 let accounts: Account[] = [];
 
 beforeAll(() => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "kerfl-links-")));
+  // A name in hex: one that ends in "pw" or the like would read as a write in a sed script, and no line would be rewritten.
+  const folder = join(tmpdir(), `kerfl-links-${randomUUID()}`);
+  mkdirSync(folder);
+  home = realpathSync(folder);
   for (const folder of [".claude/projects", ".claude/skills", ".claude-b/jobs"]) mkdirSync(join(home, folder), { recursive: true });
   symlinkSync(join(home, ".claude/projects"), join(home, ".claude-b/projects"));
   symlinkSync(join(home, ".claude/skills"), join(home, ".claude-b/skills"));
