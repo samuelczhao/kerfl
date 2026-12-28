@@ -277,7 +277,9 @@ export async function launch(name: BrowserName): Promise<any> {
   const run = (...command: string[]) => {
     if (!Bun.spawnSync(command, { cwd: folder, stdout: "ignore", stderr: "inherit" }).success) throw new Error(`${command.join(" ")} failed.`);
   };
-  if (!existsSync(join(folder, "node_modules/playwright-core"))) {
+  // macOS empties old files out of the temp folder and leaves their folders, so the folder alone does not show an install.
+  if (!existsSync(join(folder, "node_modules/playwright-core/index.mjs"))) {
+    rmSync(join(folder, "node_modules"), { recursive: true, force: true });
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "package.json"), "{}");
     run("bun", "add", PLAYWRIGHT);
