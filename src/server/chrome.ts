@@ -37,7 +37,10 @@ export const NO_TOOL_SERVER =
 export const RULE_IN_THE_WAY =
   `the Claude settings here have a deny or ask rule for mcp__${OWN_SERVER}, which would not hold for the same tools under KerfL's name. Add the same rule for mcp__${CHROME_SERVER}, and sessions on every login get the tools the rules leave.`;
 
-/** Which browsers a login has: one on this Mac, only some on other computers, or none. `failed` when it gave no answer. */
+/**
+ * Which browsers a login has: one on this Mac, only some on other computers, or none. `failed` when it gave no answer. One on
+ * another computer is only for the sessions of its own login, which Claude Code itself takes there.
+ */
 export type Browsers = "here" | "elsewhere" | "none" | "failed";
 
 /** Finds a session's way to the user's Chrome. */
@@ -73,6 +76,14 @@ export async function* linesOf(stream: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
+interface ConnectedBrowser {
+  /** Whether it runs on the computer that asks. Claude Code leaves this out when it does not know. */
+  onThisComputer?: boolean;
+  /** Only that it runs on the same system. */
+  isLocal?: boolean;
+}
+const isOnThisMac = ({ onThisComputer, isLocal }: ConnectedBrowser) => onThisComputer ?? isLocal === true;
+
 const start = ({ cmd, cwd, env }: Command, timeout: number) => Bun.spawn(cmd, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "ignore", timeout });
 
 /** Asks the login in `configDir` which browsers are connected to it. This runs no model and opens nothing in Chrome. */
@@ -99,9 +110,9 @@ export async function connectedBrowsers(configDir: string | null, timeoutMs = AS
     const answer = await request(2, "tools/call", { name: "list_connected_browsers", arguments: {} });
     if (!answer) return "failed";
     if (answer.isError) return "none";
-    const browsers = JSON.parse(answer.content[0].text) as { isLocal?: boolean }[];
+    const browsers = JSON.parse(answer.content[0].text) as ConnectedBrowser[];
     if (browsers.length === 0) return "none";
-    return browsers.some((browser) => browser.isLocal !== false) ? "here" : "elsewhere";
+    return browsers.some(isOnThisMac) ? "here" : "elsewhere";
   } catch {
     return "failed";
   } finally {
@@ -160,7 +171,7 @@ export class ChromeLogins implements ChromeFinder {
     // A session whose own login gave no answer may be on the very one with the browser, so it is told no more than that.
     const without = (why: string): ChromeRoute => (own?.browsers === "failed" ? { reach: "own", doubt: why } : { reach: "none", why });
 
-    const [best] = [...known].filter(([, answer]) => hasBrowser(answer)).sort(([, a], [, b]) => Number(b.browsers === "here") - Number(a.browsers === "here") || b.at - a.at);
+    const [best] = [...known].filter(([, { browsers }]) => browsers === "here").sort(([, a], [, b]) => b.at - a.at);
     if (!best) return without([...known.values()].some(({ browsers }) => browsers === "failed") ? NO_ANSWER : NOT_CONNECTED);
     if (!this.startsForOthers) return without(NO_TOOL_SERVER);
     return ruleInTheWay(account, cwd) ? without(RULE_IN_THE_WAY) : { reach: "login", configDir: best[0] };
@@ -187,7 +198,7 @@ export class ChromeLogins implements ChromeFinder {
     const answers = await Promise.all(this.folders.map(async (folder) => [folder, { browsers: await this.ask(folder), at }] as const));
     this.answers = new Map(answers.map(([folder, answer]) => [folder, answer.browsers === "failed" ? (this.stillTrusted(folder) ?? answer) : answer]));
     this.startsForOthers = true;
-    this.freshUntil = this.now() + (answers.some(([, answer]) => hasBrowser(answer)) ? FOUND_FRESH_MS : NONE_FRESH_MS);
+    this.freshUntil = this.now() + (answers.some(([, { browsers }]) => browsers === "here") ? FOUND_FRESH_MS : NONE_FRESH_MS);
   }
 
   /** The last answer of a login that gave none now, when it had a browser then and that is not long ago. */

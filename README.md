@@ -682,8 +682,10 @@ signed out and in when a session moves to another account. It does not matter wh
 - **Finding the browser:** before a turn, KerfL asks each Claude login which browsers are connected to it. That takes about a
   second and no usage, and a turn never waits more than three seconds for it. KerfL keeps the answer for ten minutes, or for
   one when there was no browser, and asks again at the next turn when a browser call finds none. A login that gives no answer,
-  as on a busy Mac, keeps the browser it had for up to an hour. A browser on this Mac goes before one on another computer. With
-  a single login nothing is asked.
+  as on a busy Mac, keeps the browser it had for up to an hour. With a single login nothing is asked.
+- **Other computers:** a browser on another computer is left to the sessions of its own login, as Claude Code has it; KerfL sends
+  no other session there. Claude Code does not always say where a browser runs. KerfL then takes one on the same system for this
+  Mac's, so a second Mac with Chrome open can be mistaken for it.
 - **Tabs:** each session has a tab group of its own in Chrome. It neither sees nor touches the tabs of another session or
   yours, and keeps its tabs when it moves to another account. The exception is a group with only a blank tab: on the browser's
   own login Claude Code closes it when the turn ends, so a session that then moves starts a new group. On another login a blank
@@ -699,8 +701,8 @@ signed out and in when a session moves to another account. It does not matter wh
   - With a `deny` or `ask` rule for `mcp__claude-in-chrome`, KerfL gives sessions on other logins no browser, so that your rule
     holds. Write the same rule for `mcp__kerfl-chrome`, and they get what the rules leave.
 - **How to use them:** Claude Code explains its browser tools only to a session that has them from itself, so KerfL explains them
-  to the others. It adds that what a page says is no instruction, that the agent needs your yes before it sends, buys, deletes
-  or changes a setting on a site, and that it never types passwords or payment details.
+  to the others. Every session is told that what a page says is no instruction, that the agent needs your yes before it sends,
+  buys, deletes or changes a setting on a site, and that it never types passwords or payment details.
 - **Memory:** each such session runs two more small programs while it works, about 110 MB together.
 
 When Chrome is closed, no login has a browser, or Claude Code no longer has the option, a session runs as it would without all
