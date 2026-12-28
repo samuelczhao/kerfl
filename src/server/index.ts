@@ -37,7 +37,7 @@ if (await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.time
 const computer = new Computer(
   new ScreenHelper(),
   store,
-  (sessionId, tool, ask, signal) => engine.requestApproval(sessionId, tool, {}, signal, ask),
+  (sessionId, tool, ask, signal) => engine.requestApproval(sessionId, tool, {}, signal, { ask }),
   (sessionId) => store.requireSession(sessionId).access,
 );
 const shells = new Terminals();
@@ -79,6 +79,7 @@ const engine = new Engine(store, config, drivers, {
   worktreeRoot,
   workFolder,
   subSessionsAtOnce: config.subSessionsAtOnce,
+  approvalWaitMinutes: config.approvalWaitMinutes,
   identify: readIdentity,
 });
 void engine.refreshIdentities();
@@ -247,6 +248,13 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   return parsed as Record<string, unknown>;
 }
 
+/** The time in ms a read starts from, as its `since` says. */
+function sinceOf(request: Request): number {
+  const since = Number(new URL(request.url).searchParams.get("since") || Number.NaN);
+  if (!Number.isFinite(since)) throw new HttpError(400, "since must be a time in ms.");
+  return since;
+}
+
 function asVendor(value: unknown): Vendor {
   if (typeof value === "string" && (VENDORS as readonly string[]).includes(value)) return value as Vendor;
   throw new HttpError(400, "Unknown vendor.");
@@ -347,10 +355,13 @@ const server = Bun.serve({
     /** What every session did since a time in ms. */
     "/api/report": {
       GET: handle((request) => {
-        const since = Number(new URL(request.url).searchParams.get("since") || Number.NaN);
-        if (!Number.isFinite(since)) throw new HttpError(400, "since must be a time in ms.");
-        return json(morningReport(store, engine, Math.min(since, Date.now())));
+        return json(morningReport(store, engine, Math.min(sinceOf(request), Date.now())));
       }),
+    },
+
+    /** Every card that waited on the user at some time since a time in ms, with how it ended. */
+    "/api/cards": {
+      GET: handle((request) => json(store.cardsSince(sinceOf(request)))),
     },
 
     "/api/import/claude-app": {
@@ -395,6 +406,7 @@ const server = Bun.serve({
           messages: store.listMessages(session.id),
           toolCalls: store.listToolCalls(session.id),
           approvals: engine.pendingApprovals(session.id),
+          alwaysAllowed: store.alwaysAllowedTools(session.id),
           running: engine.isRunning(session.id),
           since: engine.runningSince(session.id),
           live: engine.liveEvents(session.id),
@@ -447,6 +459,14 @@ const server = Bun.serve({
         guardWrite(request);
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));
+        return json({ ok: true });
+      }),
+    },
+
+    "/api/sessions/:id/always-allowed/:tool": {
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        engine.askAgainFor(request.params.id, request.params.tool);
         return json({ ok: true });
       }),
     },

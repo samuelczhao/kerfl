@@ -40,6 +40,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | HTTP and server-sent events | `src/server/index.ts` |
 | Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
+| The record of cards: how one can end, and which held a session up | `src/server/cards.ts` |
 | The morning report: what goes into it and how it is grouped | `src/server/morning-report.ts` |
 | When the user counts as having been away, and the report's wording | `src/web/away.ts`, `src/web/report-words.ts` |
 | When the Mac is kept awake, and what the page says about it | `src/server/awake.ts` |

@@ -313,6 +313,10 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
   week back. A session you stopped before the start time is not listed there: you know about it, and otherwise every session
   you stopped and dropped would show for a week.
 
+- **Held up by a card**, below the entries, names the cards that ended after waiting 10 minutes or more, or without an
+  answer from you: KerfL restarted, the session was stopped, the time limit you set ran out, or its agent no longer
+  waited. A card that still waits stands in its session's entry.
+
 The report is put together from what KerfL has recorded. It asks no model, so it costs no usage, and it is only as good as
 what the agents wrote.
 
@@ -497,12 +501,14 @@ stands above the message box.
 KerfL also sends a session a note, marked as from KerfL, when one of its sub-sessions
 
 - failed a turn that is not reported to it, such as one you started there or one a restart cut off;
-- has waited 10 minutes for you to approve something or answer a question;
+- waits for you to approve something or answer a question, as soon as it asks, so that it is not taken for stuck;
 - has shown nothing for 30 minutes while it works, or for an hour while a command or background task runs.
 
-Each is told once. Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
+Each is told once. A note about a question you answered before the session could read it is dropped.
+
+Anything Claude Code or Codex prints counts as activity, thinking and a subagent's steps included,
 except the "still running" line Claude Code prints every 30 seconds during a command. Time the Mac sleeps does not count
-as quiet. The times are `APPROVAL_NOTICE_MS`, `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
+as quiet. The times are `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/server/engine.ts`.
 
 **Wake-ups.** With `wake_me`, any session can have KerfL send it a note up to a day later, for example to check a CI run.
 It arrives as a message marked as the session's own wake-up and starts a turn if the session is idle. Claude Code's own
@@ -538,7 +544,18 @@ firmly than on Claude.
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session
-waiting on you has an amber dot in the sidebar.
+waiting on you has an amber dot in the sidebar. An Always allow holds until the session is deleted, also after KerfL
+restarts. The tools it was clicked for are at the end of the session's access menu, where picking one has KerfL ask about
+it again.
+
+A card waits for as long as it takes. If you would rather have the agent carry on without the step, put
+`"approvalWaitMinutes": 30` in `~/.kerfl/config.json` and choose **Restart Engine**. KerfL then answers no to a card nobody
+answered in that time, and tells the agent to do the rest and say what it skipped. It never answers yes, it leaves
+questions, plans and requests to use apps alone, and time the Mac sleeps does not count.
+
+KerfL keeps a record of every card: the session, the tool, the command or file in short, when it was asked, and when
+and how it ended. `http://127.0.0.1:4455/api/cards?since=0` lists them; `since` is a time in ms and leaves out the cards
+that were over by then. The record goes when its session is deleted.
 
 What needs a question is decided by Claude Code, so your own Claude settings apply: a tool on your
 `permissions.allow` list is not asked about, with two exceptions. In Auto, Claude Code ignores a rule that allows
@@ -548,13 +565,17 @@ tool in `src/server/mcp.ts`.
 
 Accounts that share one `projects` folder reach it through such a link, and Claude Code counts `sed` and `cp` as
 edits even when they only read. So in Auto, KerfL gives those two the real path of what they read, through a
-Claude Code hook on Bash calls (`src/server/real-paths.ts`). It never changes a line that also runs anything
-besides commands that read local files.
+Claude Code hook on Bash calls (`src/server/real-paths.ts`). KerfL reads the line as well as it can and leaves alone
+whatever it cannot tell: a line that runs anything besides commands that read local files, and one with `date` or a
+bracket in double quotes unless all its words are plain. It is not a safety check and allows nothing by itself: Claude
+Code and auto mode still judge the line they get.
 
 Memory notes live in that `projects` folder too. KerfL tells Claude Code the real path of the session's memory
 folder (its `autoMemoryDirectory` setting), so writing and editing notes asks nothing and the notes stay in the
 same files. It leaves the setting out if your own settings choose a memory folder, or if the project has no folder
-there yet. Any other write through a link still asks.
+there yet. Once a conversation was summarized, KerfL also ends each message to the agent with that path, because the
+summary may name the folder through the link of an account the session ran on before, and the agent goes by the
+summary. Any other write through a link still asks.
 
 Tool calls are saved with the transcript. Click one to see its result.
 
@@ -702,6 +723,7 @@ accounts are tried in.
 - `env` is added to the CLI's environment, which is how an API key is supplied. The file is kept `0600`.
 - `lidClosed` says what happens [with the lid closed](#with-the-lid-closed).
 - `subSessionsAtOnce` says how many of one session's [sub-sessions](#sub-sessions) can be at work at the same time.
+- `approvalWaitMinutes` says how many minutes [a card that nobody answers](#approvals) may wait. Left out, there is no limit.
 - An account is shown by its login email, read from `claude auth status` and from the ID token in Codex's
   `auth.json`. `label` names an account that has no email, such as an API key; without one the login folder
   is shown.

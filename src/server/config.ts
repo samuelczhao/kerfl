@@ -22,6 +22,8 @@ export interface Settings extends Config {
   lidClosed: LidClosed;
   /** How many of one session's sub-sessions can be at work at the same time before it can start no more. */
   subSessionsAtOnce: number;
+  /** How many minutes a card that asks for a step waits before KerfL answers no to it, or null for as long as it takes. */
+  approvalWaitMinutes: number | null;
 }
 
 /** A closed laptop awake on battery drains, and gets hot in a bag, so that is for the user to choose. */
@@ -73,6 +75,13 @@ export function readSubSessionsAtOnce(raw: unknown): number {
   return SUB_SESSIONS_AT_ONCE;
 }
 
+/** Reads `approvalWaitMinutes` from `config.json`. A value KerfL cannot use is named in the log and sets no limit. */
+export function readApprovalWaitMinutes(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1) return raw;
+  if (raw !== undefined && raw !== null) console.error("config.json: approvalWaitMinutes has to be a whole number from 1. KerfL sets no limit.");
+  return null;
+}
+
 /**
  * Reads `config.json` from the KerfL home, writing one from the detected accounts on first run.
  * The file may hold API keys in an account's `env`, so it is kept readable by the owner only.
@@ -88,5 +97,11 @@ export function loadConfig(): Settings {
   const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
   const accounts = (parsed.accounts ?? []).filter((account) => VENDORS.includes(account.vendor));
   if (accounts.length === 0) throw new Error(`No accounts in ${path}. Add at least one.`);
-  return { port: parsed.port ?? 4455, accounts, lidClosed: readLidClosed(parsed.lidClosed), subSessionsAtOnce: readSubSessionsAtOnce(parsed.subSessionsAtOnce) };
+  return {
+    port: parsed.port ?? 4455,
+    accounts,
+    lidClosed: readLidClosed(parsed.lidClosed),
+    subSessionsAtOnce: readSubSessionsAtOnce(parsed.subSessionsAtOnce),
+    approvalWaitMinutes: readApprovalWaitMinutes(parsed.approvalWaitMinutes),
+  };
 }

@@ -1537,6 +1537,11 @@ select.quiet:hover:not(:disabled) {
   color: var(--text);
 }
 
+/* As wide as its longest access level, and not as an always allowed tool at its end. */
+#access-select {
+  max-width: 84px;
+}
+
 /* Right panel */
 
 #panel {
@@ -1993,6 +1998,12 @@ dialog select {
   margin: 26px 0 10px;
   font-size: 14px;
   font-weight: 600;
+}
+
+#report-list > .more {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 #report-list > .empty {

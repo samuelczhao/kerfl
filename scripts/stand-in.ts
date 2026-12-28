@@ -98,7 +98,7 @@ export function seed(): void {
 
 /**
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
- * asks for approval first, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
+ * asks for approval first, "ask to edit" does so for an edit, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
@@ -144,9 +144,10 @@ const answer = async (line) => {
     out({ type: "system", subtype: "init" });
   }
   if (said.includes("slowly")) await Bun.sleep(1500);
-  if (said.includes("ask me")) {
-    out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "ask1", name: "Bash", input: { command: "touch approved.txt", description: "Touch a file" } }] } });
-    const answer = await callTool("approve", { tool_name: "Bash", input: { command: "touch approved.txt" }, tool_use_id: "ask1" });
+  if (/ask me|ask to edit/.test(said)) {
+    const [name, input] = said.includes("ask me") ? ["Bash", { command: "touch approved.txt", description: "Touch a file" }] : ["Edit", { file_path: "approved.txt", old_string: "a", new_string: "b" }];
+    out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "ask1", name, input }] } });
+    const answer = await callTool("approve", { tool_name: name, input, tool_use_id: "ask1" });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ask1", content: "answer " + (answer.includes("allow") ? "allowed" : "denied") }] } });
     text = "the answer was " + (answer.includes("allow") ? "allowed" : "denied");
   } else if (said.includes("ask which")) {

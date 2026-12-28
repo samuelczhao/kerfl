@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AUTO_MODE_SETTINGS, turnSettings } from "../src/server/drivers/claude.ts";
-import { bashHookReply, memoryProject, realMemoryFolder, withRealPaths } from "../src/server/real-paths.ts";
+import { bashHookReply, memoryProject, memoryReminder, realMemoryFolder, withRealPaths } from "../src/server/real-paths.ts";
 import type { Account } from "../src/server/types.ts";
 
 let home = "";
@@ -48,6 +48,155 @@ test("a file that sed or cp reads through an account folder link is named by its
     ['F=LINK/x; grep -i a "$F"; sed -n \'/a/p\' "$F"', 'F=REAL/x; grep -i a "$F"; sed -n \'/a/p\' "$F"'],
   ];
   for (const [command, expected] of cases) expect(rewritten(command)).toBe(expected);
+});
+
+test("a bracket in double quotes is only text on a line that writes nothing, so what sed reads there is named by its real path", () => {
+  const cases: [string, string][] = [
+    [`echo "part (1)"; sed -n '/a/p' LINK/x`, `echo "part (1)"; sed -n '/a/p' REAL/x`],
+    ['sed -n "/foo(/,/bar/p" LINK/x | head -50', 'sed -n "/foo(/,/bar/p" REAL/x | head -50'],
+    [String.raw`sed -n "/^## (a)$/,\$p" LINK/x`, String.raw`sed -n "/^## (a)$/,\$p" REAL/x`],
+    ['sed -n "/foo(/p;5q" "LINK/a (1).txt" 2>/dev/null', 'sed -n "/foo(/p;5q" "REAL/a (1).txt" 2>/dev/null'],
+    [`grep -nE "^(a|b)" LINK/x; sed -n '/a/,/b/p' LINK/x`, `grep -nE "^(a|b)" LINK/x; sed -n '/a/,/b/p' REAL/x`],
+    [`grep -n "\\(a\\|b\\)" /tmp/x | head -5; sed -n 1,40p LINK/x`, `grep -n "\\(a\\|b\\)" /tmp/x | head -5; sed -n 1,40p REAL/x`],
+    [`date; cd "$HOME/a b" && ls -la; sed -n '/^== PART TWO (/,$p' LINK/x 2>&1 | head -c 30000`, `date; cd "$HOME/a b" && ls -la; sed -n '/^== PART TWO (/,$p' REAL/x 2>&1 | head -c 30000`],
+    [`sed -E 's/(a|b)/c/g' LINK/x | grep "c ("`, `sed -E 's/(a|b)/c/g' REAL/x | grep "c ("`],
+    ['jq -r ".[] | select(.a)" /tmp/x; sed -n 5p "LINK/x(1)"', 'jq -r ".[] | select(.a)" /tmp/x; sed -n 5p "REAL/x(1)"'],
+    [`uniq -c /tmp/x; sort -u "/tmp/a*"; echo "(a)"; sed -n 1p \${HOME}/.claude-b/projects/x`, `uniq -c /tmp/x; sort -u "/tmp/a*"; echo "(a)"; sed -n 1p REAL/x`],
+    [`rg -n "foo\\(" src; sed -n '/a/p' LINK/x | sort -k2,2n | uniq -c`, `rg -n "foo\\(" src; sed -n '/a/p' REAL/x | sort -k2,2n | uniq -c`],
+    [`echo "(a)"; sed -ne '/a/p' LINK/x`, `echo "(a)"; sed -ne '/a/p' REAL/x`],
+  ];
+  for (const [command, expected] of cases) expect(rewritten(command)).toBe(expected);
+});
+
+test("a line stays as it is when its double quotes could run a command", () => {
+  for (const quoted of [
+    "$(./deploy.sh)",
+    "($(./deploy.sh))",
+    "(`./deploy.sh`)",
+    "`./deploy.sh`",
+    "$((a[0]))",
+    "( $[a[0]]",
+    "( ${ ./deploy.sh; }",
+    "${ ./deploy.sh; }",
+    "${| ./deploy.sh; }",
+    "${(e)F}",
+    "( ${F@P}",
+    "${F@P}",
+    "( ${F:-a}",
+    "( ${!F}",
+    "( $F[1]",
+    "( $@",
+    "$\\\n(./deploy.sh)",
+    "\\\\$(./deploy.sh)",
+  ]) {
+    const command = `echo "${quoted}"; sed -n '/a/p' LINK/x`;
+    expect(rewritten(command)).toBe(command);
+  }
+});
+
+test("a line with date or a bracket in double quotes stays as it is when anything else on it writes, or may", () => {
+  for (const command of [
+    "cp LINK/x /tmp/out",
+    "cp</dev/null LINK/x /tmp/out",
+    "cp>/dev/null a /tmp/out; sed -n 1p LINK/x",
+    "printf '%n' 'x[$(touch /tmp/out)]'; sed -n 1p LINK/x",
+    "printf '%5n' 'x[`touch /tmp/out`]'; sed -n 1p LINK/x",
+    "echo ${F:='x[$(touch /tmp/out)]'} ${!F}; sed -n 1p LINK/x",
+    "cat < ${F:='x[$(touch /tmp/out)]'}${!F}; sed -n 1p LINK/x",
+    "echo $F; sed -n 1p LINK/x",
+    'echo "a $F"; sed -n 1p LINK/x',
+    'grep "^a$" /tmp/x; sed -n 1p LINK/x',
+    "cat *; sed -n 1p LINK/x",
+    "echo {a,b}; sed -n 1p LINK/x",
+    "sed -n 1p LINK/x > /tmp/out",
+    "sed -n 1p LINK/x > LINK/out",
+    "echo a > /tmp/out; sed -n 1p LINK/x",
+    "echo a >&2x; sed -n 1p LINK/x",
+    "echo a 2>/dev/nullx; sed -n 1p LINK/x",
+    "sed -i '' 's/a/b/' LINK/x",
+    "sed -n 'w /tmp/out' LINK/x",
+    "sed -n 's|a|b|w /tmp/out' LINK/x",
+    "sed -n 1p LINK/x -\\\ni",
+    "sed -n 1p LINK/x {-i,-e}",
+    "sed -n 1p LINK/x | sort -o /tmp/out",
+    "sed -n 1p LINK/x | sort {-o,/tmp/out}",
+    "sed -n 1p LINK/x | sort -$X /tmp/out",
+    "sed -n 1p LINK/x | sort *",
+    "sed -n 1p LINK/x | uniq - /tmp/out",
+    "uniq ./*; sed -n 1p LINK/x",
+    "uniq a?; sed -n 1p LINK/x",
+    "uniq a[bc]; sed -n 1p LINK/x",
+    "uniq a{,b}; sed -n 1p LINK/x",
+    "uniq a -v; sed -n 1p LINK/x",
+    "uniq - -v; sed -n 1p LINK/x",
+    "uniq -- -a -v; sed -n 1p LINK/x",
+    "sort a{,-o,x}; sed -n 1p LINK/x",
+    "sort ~/a*; sed -n 1p LINK/x",
+    "sed -n 1p LINK/x a{,-i}",
+    "sed -n 1p LINK/*",
+    "F=LINK/x; F=-i; sed 1p $F /tmp/in",
+    "F=LINK/x; sed -n 1p $F",
+    "PATH=/tmp/bin; sed -n 1p LINK/x",
+    "sed -n 1p LINK/x; file -C -m /tmp/magic",
+    "sed -n 1p LINK/x; printf -v F a",
+    "sed -n 1p < LINK/x",
+  ]) {
+    for (const start of ["date", 'echo "(a)"']) expect(rewritten(`${start}; ${command}`)).toBe(`${start}; ${command}`);
+  }
+  for (const command of [
+    "date > /tmp/out; sed -n 1p LINK/x",
+    "date >> LINK/out; sed -n 1p LINK/x",
+    "sed -n 1p LINK/x; date | sort -o /tmp/out",
+    'cp "LINK/a (1).txt" /tmp/out',
+    "cp LINK/x /tmp/out; echo \"done (1)\"",
+    "echo \"(a)\" > /tmp/out; sed -n '/a/p' LINK/x",
+    "echo \"(a)\" >> LINK/out; sed -n '/a/p' LINK/x",
+    "echo \"(a)\"; sed -n '/a/p' LINK/x | sort -o /tmp/out",
+    "sed -i '' \"s/(a)/b/\" LINK/x",
+    'sed -n "s|(a)|b|w /tmp/out" LINK/x',
+    'sed -n "s(a(b(w /tmp/out" LINK/x',
+    'sed -n "/(a/w /tmp/out" LINK/x',
+    'sed -n "/(/{p;w /tmp/out\n}" LINK/x',
+    'sed -n "/a\\\\\\/w out(/p" LINK/x',
+    'sed -n "/a(/p\nw /tmp/out" LINK/x',
+    'sed -n "s/[/]/(/w /tmp/out" LINK/x',
+    'sed "s/(a)/b/e" LINK/x',
+    'sed -n "/(a/p$F" LINK/x',
+    'sed -n "/(a/"p LINK/x',
+    "echo \"(a)\"; sed -n 's|a|b|w /tmp/out' LINK/x",
+    "echo \"(a)\"; sed -f /tmp/script LINK/x",
+    "echo \"(a)\"; sed -n '/a/p' LINK/x --in-place",
+    'F="x -i (a)"; sed 5p $F LINK/x',
+    "echo \"(a)\"; ./deploy.sh; sed -n '/a/p' LINK/x",
+    "(echo \"a\"); sed -n '/a/p' LINK/x",
+  ]) {
+    expect(rewritten(command)).toBe(command);
+  }
+});
+
+test("date counts as a reader only when it prints the time", () => {
+  for (const date of ["date", "date -u", 'date "+%H:%M (%Z)"', "date +%s", "date '+%F %T'", "date -u +\"%Y-%m-%d\"", "date -v-1d +%F", "date -Iseconds", "date -R"]) {
+    expect(rewritten(`${date}; sed -n '/a/p' LINK/x`)).toBe(`${date}; sed -n '/a/p' REAL/x`);
+  }
+  // Lines without `date` or a quoted bracket are judged as before.
+  for (const reader of ["uniq a{,b}", "uniq a -v", "sort ~/a*"]) expect(rewritten(`${reader}; sed -n 1p LINK/*`)).toBe(`${reader}; sed -n 1p REAL/*`);
+  for (const date of [
+    "date 010100002027",
+    "date -u 010100002027",
+    "date +%s 010100002027",
+    "date -s 2027-01-01",
+    "date --set=2027-01-01",
+    "date -us 2027-01-01",
+    "date -f %s 0 +%F",
+    "date $WHEN",
+    'date "$WHEN"',
+    "date +$WHEN",
+    "date $(./deploy.sh)",
+    'date "+$(./deploy.sh)"',
+  ]) {
+    const command = `${date}; sed -n '/a/p' LINK/x`;
+    expect(rewritten(command)).toBe(command);
+  }
 });
 
 test("a command that writes through the link, or only mentions it, is left as it is", () => {
@@ -110,6 +259,8 @@ test("a line that runs anything but local readers is left as it is, so what stop
     "echo $'it\\'s'; ./scripts/deploy.sh 'x'; sed -n '/a/p' LINK/x",
     "MODE=prod ./scripts/deploy.sh; sed -n '/a/p' LINK/x",
     "sed -n '/a/p' LINK/x > >(./scripts/deploy.sh)",
+    "rg --pre ./scripts/deploy.sh a; sed -n '/a/p' LINK/x",
+    "sort --compress-program=./scripts/deploy.sh /tmp/x; sed -n '/a/p' LINK/x",
   ]) {
     expect(rewritten(command)).toBe(command);
   }
@@ -180,4 +331,27 @@ test("the memory folder's real path is given only when the projects folder is a 
   writeFileSync(join(home, ".claude-b/settings.json"), JSON.stringify({ autoMemoryDirectory: "~/notes" }));
   expect(realMemoryFolder(linked, plain)).toBeNull();
   rmSync(join(home, ".claude-b/settings.json"));
+});
+
+test("a reminder names the memory folder by its real path, also on the account the links lead to, once notes are there", () => {
+  const cwd = join(home, "noted");
+  const memory = join(home, ".claude/projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+  mkdirSync(cwd);
+  const linked = accounts[1]!;
+  const main: Account = { id: "main", vendor: "claude", configDir: join(home, ".claude") };
+  mkdirSync(join(memory, ".."));
+  expect(memoryReminder(linked, [main, linked], cwd)).toBeNull();
+
+  mkdirSync(memory);
+  for (const account of [linked, main]) expect(memoryReminder(account, [main, linked], cwd)).toStartWith(`[From KerfL: your memory folder is ${memory}. `);
+  expect(memoryReminder(main, [main], cwd)).toBeNull();
+  expect(memoryReminder(linked, [main, linked], join(home, "gone"))).toBeNull();
+
+  const own: Account = { id: "own", vendor: "claude", configDir: join(home, ".claude-own") };
+  mkdirSync(join(own.configDir!, "projects"), { recursive: true });
+  expect(memoryReminder(own, [main, linked, own], cwd)).toBeNull();
+
+  writeFileSync(join(home, ".claude/settings.json"), JSON.stringify({ autoMemoryDirectory: "~/notes" }));
+  expect(memoryReminder(main, [main, linked], cwd)).toBeNull();
+  rmSync(join(home, ".claude/settings.json"));
 });

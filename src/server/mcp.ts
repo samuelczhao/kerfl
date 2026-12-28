@@ -376,7 +376,8 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     return engine.computer.call(sessionId, name, args, signal);
   }
   if (name === "approve") {
-    return text(JSON.stringify(await engine.requestApproval(sessionId, String(args.tool_name ?? "unknown tool"), args.input ?? {}, signal)));
+    const toolUseId = typeof args.tool_use_id === "string" ? args.tool_use_id : null;
+    return text(JSON.stringify(await engine.requestApproval(sessionId, String(args.tool_name ?? "unknown tool"), args.input ?? {}, signal, { toolUseId })));
   }
   if (name === "start_session") {
     if (typeof args.title !== "string" || typeof args.prompt !== "string" || !args.prompt.trim()) throw new Error("title and prompt are required.");
