@@ -1,10 +1,10 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heldUp, LONG_WAIT_MS, type CardRecord } from "../src/server/cards.ts";
-import type { Config } from "../src/server/config.ts";
-import { Engine } from "../src/server/engine.ts";
+import { readApprovalWaitMinutes, type Config } from "../src/server/config.ts";
+import { Engine, type EngineOptions } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access, Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
@@ -24,7 +24,7 @@ async function until(check: () => boolean): Promise<void> {
 }
 
 /** A session at work whose agent does nothing by itself, so that a test can ask for it. `finish` ends its turn. */
-async function atWork(path = ":memory:", access: Access = "ask") {
+async function atWork(path = ":memory:", access: Access = "ask", options: EngineOptions = {}) {
   const store = new Store(path);
   const { promise, resolve } = Promise.withResolvers<TurnResult>();
   let request: TurnRequest | null = null;
@@ -37,7 +37,7 @@ async function atWork(path = ":memory:", access: Access = "ask") {
       return promise;
     },
   };
-  const engine = new Engine(store, config, { claude });
+  const engine = new Engine(store, config, { claude }, options);
   const session = store.createSession({ title: "Release", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access });
   void engine.send(session.id, "ship it");
   await until(() => request !== null);
@@ -193,6 +193,67 @@ test("reading from a time on gives the cards that waited at some time since, and
   await until(() => !engine.isRunning(id));
   await engine.deleteSession(id);
   expect(cards()).toEqual([]);
+});
+
+/** Lets `minutes` go by from now, with KerfL looking after its sessions every half minute, as it does while the Mac is awake. */
+function pass(engine: Engine, minutes: number): void {
+  const start = Date.now();
+  for (let step = 1; step <= minutes * 2; step++) engine.lookAfterSessions(start + step * 30_000);
+}
+
+test("without a limit a card waits for as long as it takes", async () => {
+  const { engine, id, cards } = await atWork();
+  void engine.requestApproval(id, "Bash", { command: "make" });
+  pass(engine, 3 * 24 * 60);
+  expect(cards()[0]!.ending).toBeNull();
+  expect(engine.pendingApprovals(id)).toHaveLength(1);
+});
+
+test("with a limit, a step nobody answered in time is refused, and the agent told to go on with the rest", async () => {
+  const { engine, id, cards } = await atWork(":memory:", "ask", { approvalWaitMinutes: 30 });
+  const answer = engine.requestApproval(id, "Bash", { command: "make" });
+  pass(engine, 29);
+  expect(cards()[0]!.ending).toBeNull();
+  engine.lookAfterSessions(Date.now() + 29.5 * 60_000);
+  engine.lookAfterSessions(Date.now() + 30.1 * 60_000);
+  expect(await answer).toEqual({
+    behavior: "deny",
+    message:
+      "Not allowed for now: nobody answered in 30 minutes. Don't try to get this done another way. " +
+      "Carry on with the rest and say in your report what you skipped.",
+  });
+  expect(cards()[0]!.ending).toBe("ran_out");
+  expect(engine.pendingApprovals(id)).toEqual([]);
+  expect(engine.isRunning(id)).toBe(true);
+});
+
+test("questions, plans and requests to use apps have no limit", async () => {
+  const { engine, id, cards } = await atWork(":memory:", "ask", { approvalWaitMinutes: 1 });
+  void engine.requestApproval(id, "AskUserQuestion", { questions: [{ question: "Which colour?", options: [] }] });
+  void engine.requestApproval(id, "ExitPlanMode", { plan: "Build it." });
+  void engine.requestApproval(id, "Computer use", {}, undefined, { ask: { detail: "Notes: full control", allowLabel: "Allow", alwaysLabel: "Always" } });
+  void engine.requestApproval(id, "Edit", { file_path: "a.ts" });
+  pass(engine, 600);
+  expect(cards().map((card) => [card.tool, card.ending])).toEqual([["AskUserQuestion", null], ["ExitPlanMode", null], ["Computer use", null], ["Edit", "ran_out"]]);
+});
+
+test("time the Mac slept does not count towards the limit, so a card is still there in the morning", async () => {
+  const { engine, id, waiting, cards } = await atWork(":memory:", "ask", { approvalWaitMinutes: 30 });
+  const answer = engine.requestApproval(id, "Bash", { command: "make" });
+  engine.lookAfterSessions(Date.now() + 9 * 60 * 60_000);
+  expect(cards()[0]!.ending).toBeNull();
+  engine.resolveApproval(id, waiting(), "allow");
+  expect(await answer).toMatchObject({ behavior: "allow" });
+});
+
+test("config.json sets how long a card waits, which is without a limit unless it says a whole number of minutes", () => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  expect([undefined, null, 1, 45].map(readApprovalWaitMinutes)).toEqual([null, null, 1, 45]);
+  expect(log).not.toHaveBeenCalled();
+  expect([0, -3, 2.5, "20", true].map(readApprovalWaitMinutes)).toEqual([null, null, null, null, null]);
+  expect(log).toHaveBeenCalledTimes(5);
+  expect(log.mock.calls[0]![0]).toContain("approvalWaitMinutes has to be a whole number from 1");
+  log.mockRestore();
 });
 
 test("a card held a session up when it waited long or nobody answered it, and not while it still waits", () => {

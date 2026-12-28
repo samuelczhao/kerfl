@@ -79,6 +79,7 @@ const engine = new Engine(store, config, drivers, {
   worktreeRoot,
   workFolder,
   subSessionsAtOnce: config.subSessionsAtOnce,
+  approvalWaitMinutes: config.approvalWaitMinutes,
   identify: readIdentity,
 });
 void engine.refreshIdentities();

@@ -310,6 +310,13 @@ export interface AdoptingDriver extends Driver {
   adoptSession(nativeSessionId: string, from: Account, to: Account): Promise<boolean>;
 }
 
+interface OpenCard {
+  request: ApprovalRequest;
+  settle: (answer: ApprovalAnswer, ending: CardEnding) => void;
+  /** How long it has waited while the Mac was awake, counted only when there is a limit to it. */
+  waitedMs: number;
+}
+
 interface OpenTerminal {
   vendor: Vendor;
   accountId: string;
@@ -353,6 +360,8 @@ export interface EngineOptions {
   networkWait?: { delaysMs: number[]; budgetMs: number };
   /** How many of one session's sub-sessions can be at work at the same time, in place of `SUB_SESSIONS_AT_ONCE`. */
   subSessionsAtOnce?: number;
+  /** How many minutes a card that asks for a step waits before KerfL answers no to it. Left out, there is no limit. */
+  approvalWaitMinutes?: number | null;
   /** How a session waits for an account to have usage again, in place of `USAGE_WAIT`. */
   usageWait?: { marginMs: number; stepMs: number; retryMs: number[]; budgetMs: number };
 }
@@ -516,7 +525,7 @@ export class Engine {
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer, ending: CardEnding) => void }>();
+  private readonly approvals = new Map<string, OpenCard>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
@@ -935,8 +944,8 @@ export class Engine {
 
   /**
    * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has been quiet for too long.
-   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. The app calls this every
-   * few seconds; `now` is in ms.
+   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. Cards that waited for as
+   * long as the user's settings let them are answered no. The app calls this every few seconds; `now` is in ms.
    */
   lookAfterSessions(now = Date.now()): void {
     const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
@@ -945,6 +954,24 @@ export class Engine {
     for (const [sessionId, watch] of [...this.watches]) {
       const session = this.store.getSession(sessionId);
       if (session) this.lookAfterTurn(session, watch, passed, now);
+    }
+    if (this.options.approvalWaitMinutes) this.endLongWaits(this.options.approvalWaitMinutes, passed, now);
+  }
+
+  /**
+   * Answers no to each step nobody answered in `minutes`, so that its agent carries on without it. Never yes, and never
+   * to a question, a plan or a request to use apps, which only the user can settle.
+   */
+  private endLongWaits(minutes: number, passed: number, now: number): void {
+    for (const entry of [...this.approvals.values()]) {
+      const { id, tool, createdAt } = entry.request;
+      if (USER_INPUT_TOOLS.has(tool) || this.kerflAsks.has(id)) continue;
+      entry.waitedMs += Math.min(passed, Math.max(now - createdAt, 0));
+      if (entry.waitedMs < minutes * 60_000) continue;
+      const message =
+        `Not allowed for now: nobody answered in ${minutes} minute${minutes === 1 ? "" : "s"}. ` +
+        "Don't try to get this done another way. Carry on with the rest and say in your report what you skipped.";
+      entry.settle({ behavior: "deny", message }, "ran_out");
     }
   }
 
@@ -1825,7 +1852,7 @@ export class Engine {
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
         this.changed();
       };
-      this.approvals.set(request.id, { request, settle });
+      this.approvals.set(request.id, { request, settle, waitedMs: 0 });
       this.store.setTurnWaitingOnUser(sessionId, true);
       const cancelled = () => settle({ behavior: "deny", message: "The request was cancelled." }, this.running.get(sessionId)?.signal.aborted ? "stopped" : "withdrawn");
       signal?.addEventListener("abort", cancelled, { once: true });
