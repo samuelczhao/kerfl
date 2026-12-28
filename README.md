@@ -608,9 +608,9 @@ every build is the same program to macOS, and it asks once.
 4. **Restart Engine** in the KerfL menu, while no session is working. The certificate is a new signature too, so macOS asks
    one last time for anything you had allowed before and step 3 does not cover.
 
-Some things stay separate, and with the certificate each is asked once: controlling another app, for each app; the
-microphone and speech recognition; and Accessibility and Screen Recording for KerfL Screen, the helper that lets agents use
-desktop apps.
+Some things stay separate, and with the certificate each is asked once: the microphone and speech recognition; and
+Accessibility and Screen Recording for KerfL Screen, the helper that lets agents use desktop apps. Controlling another app
+with Apple events is separate too; whether macOS asks for it or refuses it without asking has not been tested.
 
 `codesign -d -r- ~/Applications/KerfL.app` shows what macOS goes by. It should name a `certificate`, not a `cdhash`.
 
