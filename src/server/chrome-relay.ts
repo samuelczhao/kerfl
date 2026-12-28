@@ -31,17 +31,15 @@ async function pass(from: ReadableStream<Uint8Array>, to: Bun.FileSink, change: 
 }
 
 /**
- * The program Claude Code starts as a session's browser tools when the user's Chrome is on another login: it runs
- * Claude Code's own tool server on that login, whose folder is the first argument, and passes everything on. Claude Code
- * names a conversation's tab group after the conversation, so a session keeps its tabs when it changes accounts.
+ * What Claude Code starts as a session's browser tools when the user's Chrome is on another login: it runs Claude Code's
+ * own tool server on that login, whose folder is `configDir`, passes everything on, and exits with it. Claude Code names
+ * a conversation's tab group after the conversation, so a session keeps its tabs when it changes accounts.
  */
-async function relay(): Promise<void> {
+export async function relay(configDir: string | null): Promise<never> {
   const sessionId = process.env.CLAUDE_CODE_SESSION_ID ?? randomUUID();
-  const { cmd, cwd, env } = browserServer(process.argv[2] ?? null);
+  const { cmd, cwd, env } = browserServer(configDir);
   const server = Bun.spawn(cmd, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
   void pass(Bun.stdin.stream(), server.stdin, (line) => withSession(line, sessionId)).then(() => server.stdin.end());
   await pass(server.stdout, Bun.stdout.writer(), withInstructions);
   process.exit(await server.exited);
 }
-
-if (import.meta.main) await relay();

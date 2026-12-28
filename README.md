@@ -698,7 +698,8 @@ signed out and in when a session moves to another account. It does not matter wh
 - **Memory:** each such session runs two more small programs while it works, about 110 MB together.
 
 When Chrome is closed, no login has a browser, or Claude Code no longer has the option, a session runs as it would without all
-this. Its agent knows why Chrome is out of reach, and when it tries all the same, the chat says so.
+this. Its agent knows why Chrome is out of reach, and when it tries all the same, the chat says so. The chat also says when the
+browser tools did not start in a session; KerfL then leaves them out until it next asks the logins.
 
 KerfL cannot see whether an organization switched the extension off for one of your accounts. Codex sessions have no access to
 your Chrome.

@@ -28,7 +28,7 @@ const PATIENCE_MS = 3_000;
 export const NOT_CONNECTED =
   "the Claude extension in it is not connected. Open Chrome, and check that the extension is signed in to one of the Claude logins KerfL uses; which one does not matter.";
 export const NO_TOOL_SERVER =
-  "the installed Claude Code did not start its browser tools for another login, so only a session on the login that the Claude extension in Chrome is signed in to can use it.";
+  "Claude Code's browser tools did not start for another login, so for now only a session on the login that the Claude extension in Chrome is signed in to can use it.";
 export const RULE_IN_THE_WAY =
   `the Claude settings here have a deny or ask rule for mcp__${OWN_SERVER}, which would not hold for the same tools under KerfL's name. Add the same rule for mcp__${CHROME_SERVER}, and sessions on every login get the tools the rules leave.`;
 
@@ -43,6 +43,8 @@ export interface ChromeFinder {
   route(account: Account, cwd: string): ChromeRoute;
   /** Has the next `look` ask again, because a browser call found no browser. */
   forget(): void;
+  /** Gives no session the tools on another login until the logins are asked again, because they did not start in one. */
+  notStarted(): void;
 }
 
 /**
@@ -112,6 +114,7 @@ export class ChromeLogins implements ChromeFinder {
   private readonly folders: (string | null)[];
   private browsers = new Map<string | null, Browsers>();
   private freshUntil = 0;
+  private startsForOthers = true;
   private asking: Promise<void> | null = null;
 
   constructor(
@@ -137,6 +140,7 @@ export class ChromeLogins implements ChromeFinder {
     const connected = [...having("here"), ...having("elsewhere")];
     if (isLogin(account) && connected.includes(folderOf(account))) return { reach: "own" };
     const [configDir] = connected;
+    if (configDir !== undefined && !this.startsForOthers) return { reach: "none", why: NO_TOOL_SERVER };
     if (configDir === undefined) return { reach: "none", why: having("failed").length === this.folders.length ? NO_TOOL_SERVER : NOT_CONNECTED };
     return ruleInTheWay(account, cwd) ? { reach: "none", why: RULE_IN_THE_WAY } : { reach: "login", configDir };
   }
@@ -145,9 +149,14 @@ export class ChromeLogins implements ChromeFinder {
     this.freshUntil = 0;
   }
 
+  notStarted(): void {
+    this.startsForOthers = false;
+  }
+
   private async askAll(): Promise<void> {
     const answers = await Promise.all(this.folders.map(async (folder) => [folder, await this.ask(folder)] as const));
     this.browsers = new Map(answers);
+    this.startsForOthers = true;
     const found = answers.some(([, browsers]) => browsers === "here" || browsers === "elsewhere");
     this.freshUntil = this.now() + (found ? FOUND_FRESH_MS : NONE_FRESH_MS);
   }
@@ -182,9 +191,15 @@ export function outOfReach(route: ChromeRoute | undefined): string {
   return `Chrome is out of reach: ${route?.reach === "none" ? route.why : NOT_CONNECTED} The next turn tries again.`;
 }
 
+/** Has the engine's program pass a session's browser calls on (see `relay`), and start no engine. */
+export const RELAY_FLAG = "--chrome-relay";
+/** The app's engine is compiled into one program, and its source files are not on disk. */
+const IS_COMPILED = import.meta.dir.startsWith("/$bunfs/");
+
 /** How Claude Code starts the browser tools on another login, for its `--mcp-config`. */
 export function chromeServerConfig(configDir: string | null): object {
-  // Bun reads settings from the folder it starts in, and there a project could have it run code of its own.
-  const args = ["--cwd=/", join(import.meta.dir, "chrome-relay.ts"), ...(configDir ? [configDir] : [])];
-  return { type: "stdio", command: process.execPath, args };
+  const engine = IS_COMPILED ? [process.execPath] : [process.execPath, join(import.meta.dir, "index.ts")];
+  // Bun, compiled in or not, reads settings from the folder it starts in, and there a project could have it run code of its own.
+  const args = ["-c", 'cd / && exec "$@"', CHROME_SERVER, ...engine, RELAY_FLAG, ...(configDir ? [configDir] : [])];
+  return { type: "stdio", command: "/bin/sh", args };
 }

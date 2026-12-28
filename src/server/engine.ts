@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Work } from "./awake.ts";
-import { foundNoBrowser, outOfReach, type ChromeFinder } from "./chrome.ts";
+import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from "./chrome.ts";
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
@@ -2423,6 +2423,12 @@ export class Engine {
     attachments: Attachment[],
     cutOff: CutOff | null,
   ): Promise<AttemptResult> {
+    const unread = cutOff?.unread ?? [];
+    const queuedBefore = this.queuedTexts(sessionId).length;
+    // Before the session is read, so that what the user changes during the wait, such as its access, counts for this turn.
+    if (this.options.chrome) await Promise.race([this.lookForChrome(sessionId), aborted(signal)]);
+    if (signal.aborted) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
+    const sentMeanwhile = this.queuedTexts(sessionId).length > queuedBefore;
     const session = this.store.requireSession(sessionId);
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];
@@ -2430,10 +2436,8 @@ export class Engine {
       this.system(sessionId, `${session.vendor} is not set up yet.`, true);
       return { end: "failed" };
     }
-    const unread = cutOff?.unread ?? [];
     if (this.isUnavailable(account.id)) return { retry: { ...NOTHING_DONE, unread }, usedUp: !(await this.failOver(session, account)) };
     const reviewed = session.reviewOf ? [session.cwd, (await this.options.workFolder?.(session.cwd))?.gitFolder].filter((path) => path !== undefined) : null;
-    if (this.options.chrome) await this.lookForChrome(sessionId);
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
@@ -2471,7 +2475,7 @@ export class Engine {
           return;
         }
         this.steering.set(sessionId, send);
-        if (cutOff) this.handOverWaiting(sessionId, unread);
+        if (cutOff || sentMeanwhile) this.handOverWaiting(sessionId, unread);
       },
       onAccessSetter: (set) => {
         if (set) this.accessSetters.set(sessionId, set);
@@ -2485,6 +2489,12 @@ export class Engine {
         this.emit(sessionId, { kind: "message", message });
       },
       onEvent: (event) => {
+        if (event.type === "no_browser_tools") {
+          this.options.chrome?.notStarted();
+          if (!toldOfChrome) this.system(sessionId, `Chrome is out of reach: ${NO_TOOL_SERVER}`);
+          toldOfChrome = true;
+          return;
+        }
         if (event.type === "usage") {
           this.state(account.id).usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt, checkedAt: Date.now() };
           this.saveAccount(account.id);

@@ -51,6 +51,8 @@ export type AgentEvent =
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
   | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
   | { type: "notice"; text: string }
+  /** The browser tools on another login (see `ChromeRoute`) did not start, so this turn has none. */
+  | { type: "no_browser_tools" }
   /** How many background tasks the agent has running, and whether it has answered everything and only waits on them. */
   | { type: "background"; tasks: number; idle: boolean };
 

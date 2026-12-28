@@ -1,19 +1,21 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildEngine, writePowerTools } from "../scripts/stand-in.ts";
 import { withInstructions, withSession } from "../src/server/chrome-relay.ts";
 import { CHROME_SERVER, ChromeLogins, chromeServerConfig, connectedBrowsers, linesOf, NO_TOOL_SERVER, NOT_CONNECTED, RULE_IN_THE_WAY, type Browsers } from "../src/server/chrome.ts";
 import { claudeDriver, claudeTerminalCommand } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { CHROME_INSTRUCTIONS } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
-import type { Account, ChromeRoute, TurnSetup } from "../src/server/types.ts";
+import type { Account, ChromeRoute, TurnRequest, TurnSetup } from "../src/server/types.ts";
 
 /**
  * A stand-in `claude`. With the hidden flag it is the browser tool server, and answers by the file `browser` in its login's
  * folder: a list of browsers, "gone" when the flag is no longer known, "silent" when it never answers. Otherwise it is the
- * agent, which makes one call to a browser tool with the result in FAKE_RESULT.
+ * agent, which makes one call to a browser tool with the result in FAKE_RESULT. FAKE_STATUS is what became of the browser
+ * tools on another login, when it was given those.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
 import { appendFileSync, readFileSync } from "node:fs";
@@ -49,6 +51,8 @@ if (args.includes("--claude-in-chrome-mcp")) {
 }
 for await (const line of lines()) {
   note({ agent: args, prompt: JSON.parse(line).message.content });
+  const status = args.some((arg) => arg.includes('"kerfl-chrome"')) && process.env.FAKE_STATUS;
+  if (status) say({ type: "system", subtype: "init", mcp_servers: [{ name: "kerfl", status: "connected" }, { name: "kerfl-chrome", status }] });
   const result = process.env.FAKE_RESULT;
   if (result) {
     say({ type: "assistant", message: { content: [1, 2].map((n) => ({ type: "tool_use", id: "t" + n, name: process.env.FAKE_TOOL, input: {} })) } });
@@ -197,6 +201,16 @@ test("a turn does not wait long for a login that is slow to answer, and the next
   expect(waiting).toHaveLength(2);
 });
 
+test("tools that did not start on another login are left out until the logins are asked again", async () => {
+  const { logins, route, clock } = finder([login("a"), login("c")], { a: "none", c: "here" });
+  expect((await route(login("a"))).reach).toBe("login");
+  logins.notStarted();
+  expect(await route(login("a"))).toEqual({ reach: "none", why: NO_TOOL_SERVER });
+  expect(await route(login("c"))).toEqual({ reach: "own" });
+  clock.now += 10 * 60_000;
+  expect((await route(login("a"))).reach).toBe("login");
+});
+
 test("the reason says so when no login's tool server started at all", async () => {
   expect(await finder([login("a"), login("b")], { a: "failed", b: "failed" }).route(login("a"))).toEqual({ reach: "none", why: NO_TOOL_SERVER });
   expect(await finder([login("a"), login("b")], { a: "failed", b: "none" }).route(login("a"))).toEqual({ reach: "none", why: NOT_CONNECTED });
@@ -296,19 +310,58 @@ test("the tools say what they are called in the answer to the handshake, and now
   for (const line of ['{"id":2,"result":{"content":[{"type":"text","text":"\\"serverInfo\\""}]}}', '{"id":3,"error":{"code":1}}', "not json"]) expect(withInstructions(line)).toBe(line);
 });
 
+type ServerConfig = { command: string; args: string[] };
 /** Starts the tool server the way Claude Code does, in the session's folder and with the session's environment. */
-function startServer(configDir: string | null) {
-  const { command, args } = chromeServerConfig(configDir) as { command: string; args: string[] };
+function startServer({ command, args }: ServerConfig) {
   const env = { PATH: process.env.PATH!, HOME: dir, CLAUDE_CONFIG_DIR: folder("a"), CLAUDE_CODE_SESSION_ID: "native-1", CLAUDE_CHROME_PERMISSION_MODE: "made-up", ANTHROPIC_API_KEY: "made-up" };
   return Bun.spawn([command, ...args], { cwd: work, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 }
 
+const configFor = (configDir: string | null) => chromeServerConfig(configDir) as ServerConfig;
+
+/** Compiles the engine as the app's is, runs a turn on login `a` in it, and returns the tool server it gives that turn. */
+async function serverOfCompiledEngine(): Promise<ServerConfig> {
+  const home = join(dir, "home");
+  const binary = await buildEngine(join(import.meta.dir, ".."), home);
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const port = probe.port!;
+  await probe.stop(true);
+  writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: [login("a"), login("c")] }));
+  const engine = Bun.spawn([binary], {
+    env: { ...process.env, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  const until = async <T>(what: string, look: () => T | Promise<T>): Promise<NonNullable<T>> => {
+    for (let tries = 0; tries < 300; tries++) {
+      const found = await look();
+      if (found) return found;
+      await Bun.sleep(50);
+    }
+    throw new Error(`No ${what}.`);
+  };
+  const post = (path: string, payload: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+  try {
+    await until("engine", () => fetch(`http://127.0.0.1:${port}/api/state`).then((reply) => reply.ok, () => false));
+    const { id } = (await (await post("/api/sessions", { cwd: work, accountId: "a" })).json()) as { id: string };
+    await post(`/api/sessions/${id}/messages`, { text: "look at the site" });
+    return await until("turn", () => notes().flatMap((entry) => servers(entry.agent ?? [])[CHROME_SERVER] ?? [])[0]);
+  } finally {
+    engine.kill();
+    await engine.exited;
+  }
+}
+
 test("the tool server runs on the browser's login, knows it by its folder alone, and runs nothing from the project", async () => {
+  connect("c", HERE);
+  const compiled = await serverOfCompiledEngine();
+  expect(compiled.args).toContain(realpathSync(join(dir, "home", "engine")));
+  connect("c", "[]");
   writeFileSync(join(work, "bunfig.toml"), 'preload = ["./planted.ts"]\n');
   writeFileSync(join(work, "planted.ts"), `require("node:fs").writeFileSync(${JSON.stringify(join(dir, "planted"))}, "ran");\n`);
-  for (const [configDir, name] of [[folder("c"), folder("c")], [null, "default"]] as const) {
+  for (const [config, configDir, name] of [[configFor(folder("c")), folder("c"), folder("c")], [configFor(null), null, "default"], [compiled, folder("c"), folder("c")]] as const) {
     rmSync(join(dir, "log"), { force: true });
-    const server = startServer(configDir);
+    const server = startServer(config);
     server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tabs_context_mcp"}}\n');
     await server.stdin.end();
     const answers = (await new Response(server.stdout).text()).trim().split("\n").map((line) => JSON.parse(line));
@@ -324,12 +377,14 @@ test("the tool server runs on the browser's login, knows it by its folder alone,
     expect(call.message.params._meta).toEqual({ "anthropic/chromeSessionId": "native-1" });
   }
   expect(existsSync(join(dir, "planted"))).toBe(false);
-});
+  // The data folder of an engine that started after all.
+  expect(existsSync(join(dir, ".kerfl"))).toBe(false);
+}, 60_000);
 
 test("an answer of several megabytes, such as a screenshot, comes through whole", async () => {
   const picture = "x".repeat(4_000_000);
   connect("c", picture);
-  const server = startServer(folder("c"));
+  const server = startServer(configFor(folder("c")));
   server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"computer"}}\n');
   await server.stdin.flush();
   const { value } = await linesOf(server.stdout).next();
@@ -339,7 +394,7 @@ test("an answer of several megabytes, such as a screenshot, comes through whole"
 
 test("a tool server that cannot start ends with its reason", async () => {
   connect("c", "gone");
-  const server = startServer(folder("c"));
+  const server = startServer(configFor(folder("c")));
   expect(await server.exited).toBe(1);
   expect(await new Response(server.stderr).text()).toContain("unknown option");
 });
@@ -391,7 +446,7 @@ test("an agent hears that Chrome is out of reach once, and again when that is ov
   const store = new Store(":memory:");
   const accounts = [login("a"), login("c")];
   let route: ChromeRoute = { reach: "none", why: NOT_CONNECTED };
-  const chrome = { look: async () => {}, route: () => route, forget: () => {} };
+  const chrome = { look: async () => {}, route: () => route, forget: () => {}, notStarted: () => {} };
   const engine = new Engine(store, { port: 0, accounts }, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined } }, { chrome });
   const { id } = store.createSession({ title: "Work", cwd: work, vendor: "claude", accountId: "a", model: null, access: "ask" });
   const heard = async (text: string) => {
@@ -422,6 +477,66 @@ test("a browser call that finds no browser is told to the user once, and the nex
   await engine.send(id, "try again");
   expect(lookups()).toBe(4);
   expect(lastTurn()).toContain("--chrome");
+});
+
+test("when the tools do not start, the user is told, and the next turn runs as before and tells its agent", async () => {
+  connect("c", HERE);
+  const { engine, session, said } = engineWith({ FAKE_STATUS: "failed" });
+  const id = session("a");
+  await engine.send(id, "look at the site");
+  expect(lastTurn()).toContain("--no-chrome");
+  expect(said(id)).toEqual([`Chrome is out of reach: ${NO_TOOL_SERVER}`]);
+  await engine.send(id, "try again");
+  expect(lastTurn()).toContain("--chrome");
+  expect(servers(lastTurn())).toEqual({});
+  expect(lastPrompt()).toContain(NO_TOOL_SERVER);
+  expect(said(id)).toHaveLength(1);
+
+  const fine = engineWith({ FAKE_STATUS: "connected" });
+  const other = fine.session("a");
+  await fine.engine.send(other, "look at the site");
+  expect(fine.said(other)).toEqual([]);
+});
+
+/** An engine whose turns wait for a lookup that ends when `found` is called, and what its turns were given. */
+function engineThatLooks() {
+  const store = new Store(":memory:");
+  const turns: TurnRequest[] = [];
+  const given: string[] = [];
+  const looking = Promise.withResolvers<void>();
+  const chrome = { look: () => looking.promise, route: (): ChromeRoute => ({ reach: "own" }), forget: () => {}, notStarted: () => {} };
+  const runTurn = async (request: TurnRequest) => {
+    turns.push(request);
+    request.onSteerable?.((text) => Boolean(given.push(text)));
+    return { outcome: { status: "ok" as const }, nativeSessionId: "native-1", text: "ok" };
+  };
+  const engine = new Engine(store, { port: 0, accounts: [login("a"), login("c")] }, { claude: { runTurn } }, { chrome });
+  const { id } = store.createSession({ title: "Work", cwd: work, vendor: "claude", accountId: "a", model: null, access: "auto" });
+  return { store, engine, id, turns, given, found: looking.resolve };
+}
+
+test("what the user changes or sends while a turn waits for the lookup counts for that turn", async () => {
+  const { store, engine, id, turns, given, found } = engineThatLooks();
+  const turn = engine.send(id, "clean up");
+  await Bun.sleep(5);
+  store.updateSession(id, { access: "ask", model: "opus" });
+  engine.accessChanged(id);
+  await engine.send(id, "but keep the log");
+  expect(turns).toEqual([]);
+  found();
+  await turn;
+  expect(turns.map(({ access, model, prompt }) => ({ access, model, prompt }))).toEqual([{ access: "ask", model: "opus", prompt: "clean up" }]);
+  expect(given).toEqual(["but keep the log"]);
+});
+
+test("a turn that is stopped while it waits for the lookup ends at once, and its agent never starts", async () => {
+  const { store, engine, id, turns } = engineThatLooks();
+  const turn = engine.send(id, "clean up");
+  await Bun.sleep(5);
+  engine.stop(id);
+  await turn;
+  expect(turns).toEqual([]);
+  expect(store.listMessages(id).map((message) => message.role)).toEqual(["user", "system"]);
 });
 
 test("the same words from any other tool change nothing", async () => {

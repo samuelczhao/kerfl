@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
 import { KeepAwake } from "./awake.ts";
-import { ChromeLogins } from "./chrome.ts";
+import { relay } from "./chrome-relay.ts";
+import { ChromeLogins, RELAY_FLAG } from "./chrome.ts";
 import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
 import { loadConfig, kerflHome } from "./config.ts";
 import { startingModel } from "./defaults.ts";
@@ -26,6 +27,9 @@ import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { TIDY_EVERY_MS, tidySubSessions } from "./tidy.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
+
+// In the app the engine is one compiled file, so it is also what passes a session's browser calls on. That never returns.
+if (process.argv[2] === RELAY_FLAG) await relay(process.argv[3] ?? null);
 
 const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));

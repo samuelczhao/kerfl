@@ -325,6 +325,9 @@ export class ClaudeStream {
     }
     if (event.type === "system" && !parent.parent) {
       if (event.subtype === "init") this.clearWakeTimer();
+      if (event.subtype === "init" && Array.isArray(event.mcp_servers) && event.mcp_servers.some((server) => server.name === CHROME_SERVER && server.status === "failed")) {
+        this.onEvent({ type: "no_browser_tools" });
+      }
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
         if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
         this.backgroundTasks = event.tasks.length;
