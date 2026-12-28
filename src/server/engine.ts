@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Work } from "./awake.ts";
+import type { CardEnding } from "./cards.ts";
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
@@ -511,7 +512,7 @@ export class Engine {
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
   /** `told` is set once the lead of the session was told that it waits on the user. */
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void; told?: boolean }>();
+  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer, ending: CardEnding) => void; told?: boolean }>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
@@ -790,6 +791,7 @@ export class Engine {
    * Then what waited to go to a session goes out as it would have when its turn ended.
    */
   recoverAfterRestart(): void {
+    this.store.cutOffCards();
     const leftForUser: { session: Session; why: string }[] = [];
     for (const turn of this.store.listOpenTurns()) {
       const session = this.store.getSession(turn.sessionId);
@@ -1727,9 +1729,16 @@ export class Engine {
 
   /**
    * Asks the user whether the agent in `sessionId` may make one tool call, and resolves with their answer.
-   * Resolves as a denial if the turn ends or `signal` aborts first.
+   * Resolves as a denial if the turn ends or `signal` aborts first. `ask` is set for a question KerfL asks itself, and
+   * `toolUseId` is the agent's own id of the call.
    */
-  requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal, ask?: KerflAsk): Promise<ApprovalAnswer> {
+  requestApproval(
+    sessionId: string,
+    tool: string,
+    input: unknown,
+    signal?: AbortSignal,
+    { ask, toolUseId = null }: { ask?: KerflAsk; toolUseId?: string | null } = {},
+  ): Promise<ApprovalAnswer> {
     const session = this.store.requireSession(sessionId);
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
     if (ask) return this.ask(sessionId, tool, ask, signal);
@@ -1751,7 +1760,7 @@ export class Engine {
       ...(plan !== undefined ? { plan } : {}),
       createdAt: Date.now(),
     };
-    return this.waitForAnswer(request, input, signal);
+    return this.waitForAnswer(request, input, toolUseId, signal);
   }
 
   private ask(sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal): Promise<ApprovalAnswer> {
@@ -1767,17 +1776,19 @@ export class Engine {
       createdAt: Date.now(),
     };
     this.kerflAsks.add(request.id);
-    return this.waitForAnswer(request, {}, signal);
+    return this.waitForAnswer(request, {}, null, signal);
   }
 
-  private waitForAnswer(request: ApprovalRequest, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
-    const sessionId = request.sessionId;
-    this.approvalInputs.set(request.id, input);
+  private waitForAnswer(request: ApprovalRequest, input: unknown, toolUseId: string | null, signal?: AbortSignal): Promise<ApprovalAnswer> {
+    const { id, sessionId, tool, summary, createdAt } = request;
+    this.approvalInputs.set(id, input);
+    this.store.addCard({ id, sessionId, tool, summary, toolUseId, askedAt: createdAt });
     return new Promise((resolve) => {
-      const settle = (answer: ApprovalAnswer) => {
+      const settle = (answer: ApprovalAnswer, ending: CardEnding) => {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
+        this.store.endCard(id, ending);
         this.noteActivity(sessionId);
         this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
@@ -1786,7 +1797,8 @@ export class Engine {
       };
       this.approvals.set(request.id, { request, settle });
       this.store.setTurnWaitingOnUser(sessionId, true);
-      signal?.addEventListener("abort", () => settle({ behavior: "deny", message: "The request was cancelled." }), { once: true });
+      const cancelled = () => settle({ behavior: "deny", message: "The request was cancelled." }, this.running.get(sessionId)?.signal.aborted ? "stopped" : "withdrawn");
+      signal?.addEventListener("abort", cancelled, { once: true });
       this.emit(sessionId, { kind: "approval", request });
       this.changed();
     });
@@ -1807,11 +1819,13 @@ export class Engine {
     const entry = this.approvals.get(approvalId);
     if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
     if (this.kerflAsks.has(approvalId)) {
-      if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." });
-      else entry.settle({ behavior: "allow", ...(decision === "allow_always" ? { always: true } : {}) });
+      if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." }, "refused");
+      else if (decision === "allow_always") entry.settle({ behavior: "allow", always: true }, "always_allowed");
+      else entry.settle({ behavior: "allow" }, "allowed");
       return;
     }
-    if (decision === "allow_always" && entry.request.canAlwaysAllow) {
+    const always = decision === "allow_always" && entry.request.canAlwaysAllow;
+    if (always) {
       const tools = this.alwaysAllowed.get(sessionId) ?? new Set();
       tools.add(entry.request.tool);
       this.alwaysAllowed.set(sessionId, tools);
@@ -1819,7 +1833,7 @@ export class Engine {
     if (decision === "deny") {
       const said = extra.message?.trim();
       const fallback = entry.request.plan !== undefined ? "The user wants to keep planning." : entry.request.questions ? "The user chose not to answer." : "The user denied this action.";
-      entry.settle({ behavior: "deny", message: said ? `${fallback} They said: ${said}` : fallback });
+      entry.settle({ behavior: "deny", message: said ? `${fallback} They said: ${said}` : fallback }, "refused");
       return;
     }
     const input = (this.approvalInputs.get(approvalId) ?? {}) as Record<string, unknown>;
@@ -1829,10 +1843,10 @@ export class Engine {
       this.changed();
     }
     if (entry.request.questions) {
-      entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } });
+      entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } }, "allowed");
       return;
     }
-    entry.settle({ behavior: "allow", updatedInput: input });
+    entry.settle({ behavior: "allow", updatedInput: input }, always ? "always_allowed" : "allowed");
   }
 
   /**
@@ -2003,7 +2017,7 @@ export class Engine {
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
       for (const entry of [...this.approvals.values()]) {
-        if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
+        if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." }, controller.signal.aborted ? "stopped" : "withdrawn");
       }
       if (end === "waiting_for_model_choice") this.waiting.add(sessionId);
       if (end === "failed") this.failed.set(sessionId, Date.now());

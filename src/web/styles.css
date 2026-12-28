@@ -1995,6 +1995,12 @@ dialog select {
   font-weight: 600;
 }
 
+#report-list > .more {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 #report-list > .empty {
   margin: 40px 0;
   color: var(--muted);

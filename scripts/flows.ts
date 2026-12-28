@@ -806,6 +806,8 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   const halted = night("Night halted");
   say(halted, "user", "Look at everything.", -0.5);
   say(halted, "system", "Stopped.", 0.1);
+  store.addCard({ id: "slow-card", sessionId: done, tool: "Bash", summary: "make tidy", toolUseId: null, askedAt: left + 2.1 * HOUR });
+  store["db"].run("UPDATE cards SET ended_at = ?, ending = 'allowed' WHERE id = 'slow-card'", [left + 2.9 * HOUR]);
 
   await comeBack(1);
   await page.waitForTimeout(500);
@@ -822,13 +824,17 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   await page.locator(banner).getByText("Open the report").click();
   await has(".report-entry");
   const shown = await run(() => [...document.querySelectorAll("#report-list h2, #report-list .report-entry > .report-row .title")].map((node) => node.textContent));
-  const wanted = ["Needs you", "Night lead", "Night finder", "Stuck", "Night failure", "Night halted", "Finished", "Night done"];
+  const wanted = ["Needs you", "Night lead", "Night finder", "Stuck", "Night failure", "Night halted", "Finished", "Night done", "Held up by a card"];
   check("the report groups the leads by what the user has to do", JSON.stringify(shown) === JSON.stringify(wanted), shown);
   check("an entry has the recap, or else the end of the last reply", (await has(".report-entry", "The docs are not written.")) && (await has(".report-entry strong", "tidy")));
   const halt = entry("Night halted").locator(".report-row");
   check("a session the user stopped says so, with a dot of its own", (await halt.innerText()).includes("You stopped it before it was done.") && (await halt.locator(".dot.stopped").count()) === 1);
   const cutRow = entry("Night done").locator(".report-sub .report-row");
   check("a sub-session its lead stopped is not folded into those done", (await cutRow.innerText()).includes("Its lead stopped it") && (await cutRow.locator(".dot.stopped").count()) === 1 && (await entry("Night done").locator(".report-fold").count()) === 0);
+  const heldUp = await run(() => [...document.querySelectorAll("#report-list h2")].find((node) => node.textContent === "Held up by a card")?.nextElementSibling?.textContent ?? "");
+  check("a card that waited long is named after the entries", heldUp.startsWith("Night doneYou answered after 48 minutes. Asked ") && heldUp.endsWith(". Bash: make tidy"), heldUp);
+  const recorded = await fetch(`${base}/api/cards?since=${left}`).then((reply) => reply.json());
+  check("the engine lists the cards since a time, and wants that time", recorded.length === 1 && recorded[0].title === "Night done" && (await fetch(`${base}/api/cards`)).status === 400, recorded);
   check("the offer is gone and the session underneath cannot be clicked", (await gone(banner)) && (await run(() => document.querySelector<HTMLElement>("#main")!.inert)));
 
   await entry("Night lead").locator("button", { hasText: "Ship it" }).click();

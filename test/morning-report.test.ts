@@ -393,3 +393,20 @@ test("archived leads stay out, and the user's own last message is reported", () 
   store.setArchived([id], NOW);
   expect(report().entries).toEqual([]);
 });
+
+test("cards that held a session up are named once they are over, the newest first, and those answered soon are not", () => {
+  const { store, answered, report } = night();
+  const id = answered("Release", "Shipped.");
+  const add = (summary: string, askedAt: number, endedAt: number | null, ending: string | null) => {
+    store.addCard({ id: summary, sessionId: id, tool: "Bash", summary, toolUseId: null, askedAt });
+    store["db"].run("UPDATE cards SET ended_at = ?, ending = ? WHERE id = ?", [endedAt, ending, summary]);
+  };
+  add("the evening before", LEFT - 3 * HOUR, LEFT - HOUR, "allowed");
+  add("asked before, answered since", LEFT - HOUR, LEFT + HOUR, "allowed");
+  add("soon", LEFT + HOUR, LEFT + HOUR + MINUTE, "allowed");
+  add("cut off", LEFT + 2 * HOUR, LEFT + 2 * HOUR + MINUTE, "cut_off");
+  add("still waits", LEFT + 3 * HOUR, null, null);
+
+  expect(report().cards.map((card) => card.summary)).toEqual(["cut off", "asked before, answered since"]);
+  expect(report().cards[0]).toMatchObject({ sessionId: id, title: "Release", tool: "Bash", ending: "cut_off" });
+});

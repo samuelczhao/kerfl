@@ -1,3 +1,5 @@
+import type { CardRecord } from "../server/cards.ts";
+import { duration } from "../server/clock.ts";
 import type { FolderStatus } from "../server/git.ts";
 import type { ReportGroup } from "../server/morning-report.ts";
 
@@ -35,6 +37,17 @@ export function accountWords(labels: string[]): string {
   const [first, ...later] = labels;
   if (!first) return "";
   return later.length === 0 ? `on ${first}` : `switched from ${first} to ${later.join(", then ")}`;
+}
+
+/** How a card that is over ended, and after how long. */
+export function cardWords({ askedAt, endedAt, ending }: CardRecord): string {
+  const waited = duration(endedAt! - askedAt);
+  if (ending === "refused") return `You said no after ${waited}.`;
+  if (ending === "ran_out") return `Not allowed: nobody answered in ${waited}.`;
+  if (ending === "cut_off") return "Never answered: KerfL restarted.";
+  if (ending === "stopped") return `Never answered: the session was stopped after ${waited}.`;
+  if (ending === "withdrawn") return `Never answered: the agent stopped waiting after ${waited}.`;
+  return `You answered after ${waited}.`;
 }
 
 /** A time in ms as the value of a `datetime-local` field, in the user's own time zone. */

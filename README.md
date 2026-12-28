@@ -309,6 +309,10 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
   week back. A session you stopped before the start time is not listed there: you know about it, and otherwise every session
   you stopped and dropped would show for a week.
 
+- **Held up by a card**, below the entries, names the cards that ended after waiting 10 minutes or more, or without an
+  answer from you: KerfL restarted, the session was stopped, or its agent no longer waited. A card that still waits
+  stands in its session's entry.
+
 The report is put together from what KerfL has recorded. It asks no model, so it costs no usage, and it is only as good as
 what the agents wrote.
 
@@ -535,6 +539,10 @@ firmly than on Claude.
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session
 waiting on you has an amber dot in the sidebar.
+
+KerfL keeps a record of every card: the session, the tool, the command or file in short, when it was asked, and when
+and how it ended. `http://127.0.0.1:4455/api/cards?since=0` lists them; `since` is a time in ms and leaves out the cards
+that were over by then. The record goes when its session is deleted.
 
 What needs a question is decided by Claude Code, so your own Claude settings apply: a tool on your
 `permissions.allow` list is not asked about, with two exceptions. In Auto, Claude Code ignores a rule that allows
