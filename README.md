@@ -552,8 +552,10 @@ tool in `src/server/mcp.ts`.
 
 Accounts that share one `projects` folder reach it through such a link, and Claude Code counts `sed` and `cp` as
 edits even when they only read. So in Auto, KerfL gives those two the real path of what they read, through a
-Claude Code hook on Bash calls (`src/server/real-paths.ts`). It never changes a line that also runs anything
-besides commands that read local files.
+Claude Code hook on Bash calls (`src/server/real-paths.ts`). KerfL reads the line as well as it can and leaves alone
+whatever it cannot tell: a line that runs anything besides commands that read local files, and one with `date` or a
+bracket in double quotes unless all its words are plain. It is not a safety check and allows nothing by itself: Claude
+Code and auto mode still judge the line they get.
 
 Memory notes live in that `projects` folder too. KerfL tells Claude Code the real path of the session's memory
 folder (its `autoMemoryDirectory` setting), so writing and editing notes asks nothing and the notes stay in the

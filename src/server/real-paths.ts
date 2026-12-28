@@ -15,11 +15,33 @@ interface Word {
   inside?: true;
 }
 
+/** One simple command: the variables it sets, and the program with its operands. */
+interface Command {
+  assigned: Word[];
+  run: Word[];
+}
+
 /** Commands that only read local files or print, `cp` aside, whose copy goes where the command says as before. */
 const LOCAL_READERS = new Set(
-  "sed cp cat head tail grep egrep fgrep rg wc sort uniq cut tr nl ls jq diff cd pwd echo printf basename dirname stat file true".split(" "),
+  "sed cp cat head tail grep egrep fgrep rg wc sort uniq cut tr nl ls jq diff cd pwd echo printf date basename dirname stat file true".split(" "),
 );
+/** What `date` may be given to print a time. Anything else could set the Mac's clock. */
+const DATE_PRINTS = /^(?:-[uR]|-I[a-z]*|-v[-+]?\d+[a-zA-Z]|["']?\+[^$]*)$/;
+/** Options that have a local reader run another program, set a variable of the shell or, for `file`, write its list of file types. */
+const DOES_MORE: Record<string, RegExp> = {
+  rg: /^--(pre|hostname-bin)(=|$)/,
+  sort: /^--co/,
+  printf: /^-v/,
+  file: /^-(-co|[a-zA-Z]*C)/,
+};
 const QUOTED = /\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g;
+/**
+ * What may run a command inside double quotes: a backtick, any `$` but that of a plain variable or `$?` or one that
+ * stands for itself, and a line that goes on after a backslash, which could take a `$` and its bracket apart.
+ */
+const MAY_RUN_IN_QUOTES = /`|\\\n|\$(?!\{\w+\}|\w+(?![\w[])|[?"/\s|)]|$)/;
+/** The same once nothing is left in single quotes. */
+const DOUBLE_QUOTED = /\\[\s\S]|"(?:\\[\s\S]|[^"\\])*"/g;
 /** Joining two outputs, one shell word with its quotes, or one character that ends a command or redirects it. */
 const TOKEN = /\d*>&\d|(?:'[^']*'|"(?:\\[\s\S]|[^"\\])*"|\\[\s\S]|[^\s'"\\|;&<>])+|[|;&<>\n]/g;
 /**
@@ -34,7 +56,24 @@ const WRITES: Record<string, RegExp> = {
 /** A word that is all variable, such as `$F` or `"${F}"`, and so may turn out to be an option or nothing. */
 const VARIABLE = /^"?\$\{?(?!HOME\b)(\w*)[^/]*$/;
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
-const CHANGES_FILES = /\bcp\s|>(?!\s*\/dev\/null|&\d)/;
+const SED_ADDRESS = String.raw`(?:/(?:\\.|[^/\\\n])*/|\+?\d+|\$)`;
+const SED_PRINT = `(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?!?)?[pdq=]`;
+/** No `[` in a substitution: `sed` takes a slash inside one as part of the pattern, so it would end elsewhere than here. */
+const SED_REPLACE = String.raw`(?:${SED_ADDRESS}(?:,${SED_ADDRESS})?!?)?s/(?:\\.|[^/\\\n])*/(?:\\.|[^/\\\n])*/[gp\d]*`;
+/** A `sed` script that only prints, skips and replaces what it prints, so that no `w` in it can be a command. */
+const SED_PRINTS = new RegExp(`^${SED_PRINT}(?:;${SED_PRINT})*$`);
+const SED_PRINTS_REPLACED = new RegExp(`^(?!.*\\[)(?:${SED_PRINT}|${SED_REPLACE})(?:;(?:${SED_PRINT}|${SED_REPLACE}))*$`);
+const CHANGES_FILES = /\bcp\s|>(?!(?:\s*\/dev\/null|&\d)(?:[\s;|&]|$))/;
+/** An option as it is written, with nothing in it for the shell to work out. */
+const PLAIN_OPTION = /^-(?:-?[\w=.,:+-]+)?$/;
+/**
+ * A word that the shell hands on as one word that is no option: all of it in quotes, or a path with no pattern in it.
+ * The home folder at its start is the only variable it may hold. The plus sign is for what `date` prints.
+ */
+const PLAIN_OPERAND =
+  /^\+?(?:'(?!-)[^']*'|"(?!-)(?:\$(?:HOME|\{HOME\})\/)?(?:\\[^$]|[^"\\$])*"|(?:[\w./~]|(?<=\+)%|\$(?:HOME|\{HOME\})\/)[^'"\\$*?[{]*)$/;
+/** What a shell's own `printf` can be led to run although it stands in single quotes. */
+const RUNS_IN_SINGLE_QUOTES = /^\+?'[^]*(?:\$\(|`|%n)/;
 
 /** `path` with its links followed, as far as it exists. */
 export function realPath(path: string): string {
@@ -64,13 +103,24 @@ function linksIn(folder: string): Link[] {
   }
 }
 
+/** A line without what is in its single quotes, where nothing means anything to the shell. */
+const withoutSingleQuoted = (line: string) => line.replace(QUOTED, (part) => (part.startsWith("'") ? "'" : part));
+
+/** Whether a line has a bracket in double quotes, where it is only text as long as nothing else in them runs a command. */
+function hasQuotedBracket(line: string): boolean {
+  const text = withoutSingleQuoted(line);
+  return !MAY_RUN_IN_QUOTES.test(text) && (text.match(DOUBLE_QUOTED) ?? []).some((part) => part.startsWith('"') && part.includes("("));
+}
+
 /**
  * The words of a line, one list per simple command, leaving out the files it is redirected to. Null for a line
  * with a comment, heredoc, subshell or command substitution, which could hide a command.
  */
 function simpleCommands(line: string): Word[][] | null {
-  const outsideQuotes = line.replace(QUOTED, (part) => (part.startsWith("'") ? "'" : part));
-  if (/<<|[(`]|\$'/.test(outsideQuotes)) return null;
+  const text = withoutSingleQuoted(line);
+  const withoutBrackets = () => text.replace(DOUBLE_QUOTED, (part) => (part.startsWith('"') ? part.replaceAll("(", "") : part));
+  const outsideQuotes = hasQuotedBracket(line) ? withoutBrackets() : text;
+  if (/<<|[(`]|\$'|\$\{[\s|]|@P\}/.test(outsideQuotes)) return null;
   const commands: Word[][] = [[]];
   let redirected = false;
   for (const { 0: text, index: at } of line.matchAll(TOKEN)) {
@@ -108,6 +158,60 @@ function mayWrite([program, ...operands]: Word[], plain: Set<string>): boolean {
   });
 }
 
+/** Whether a command is a local reader and used as one. */
+function isLocalReader([program, ...operands]: Word[]): boolean {
+  if (!program) return true;
+  if (!LOCAL_READERS.has(program.text)) return false;
+  if (program.text === "date") return operands.every(({ text }) => DATE_PRINTS.test(text));
+  const runs = DOES_MORE[program.text];
+  return !runs || !operands.some((word) => runs.test(withoutQuotes(word)));
+}
+
+/** A `sed` script as `sed` gets it from the shell, or null when that depends on a variable or on more than one quote. */
+function sedScript(text: string): string | null {
+  if (/^[\d,;pdq=]+$/.test(text)) return text;
+  const single = text.match(/^'([^']*)'$/)?.[1];
+  if (single !== undefined) return single;
+  const double = text.match(/^"((?:\\[\s\S]|[^"\\])*)"$/)?.[1];
+  if (double === undefined || /\$(?!\/|$)/.test(double.replace(/\\[\s\S]/g, ""))) return null;
+  return double.replace(/\\([\\$"`])/g, "$1");
+}
+
+/** Whether a `sed` command is seen to only print: its options are known ones, and so is all that its scripts do. */
+function sedOnlyPrints(operands: Word[]): boolean {
+  let scriptNext = false;
+  let hasScript = false;
+  for (const word of operands) {
+    if (!scriptNext && /^-(?:[nEru]+e?|e)$/.test(word.text)) {
+      scriptNext = word.text.endsWith("e");
+    } else if (scriptNext || !hasScript) {
+      const script = sedScript(word.text);
+      if (script === null || !(SED_PRINTS.test(script) || SED_PRINTS_REPLACED.test(script))) return false;
+      hasScript = true;
+      scriptNext = false;
+    } else if (!PLAIN_OPERAND.test(word.text)) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a line of local readers is plain enough to take it for one that only reads: no `cp`, no variable set, no file
+ * but `/dev/null` behind `>` and none behind `<`, and every word a plain option or a plain operand, a `sed` script that only prints
+ * aside.
+ */
+function onlyReads(line: string, commands: Command[]): boolean {
+  if (CHANGES_FILES.test(line) || line.includes("\\\n") || line.replace(QUOTED, "").includes("<")) return false;
+  return commands.every(({ assigned, run }) => {
+    const [program, ...operands] = run;
+    if (assigned.length > 0 || program?.text === "cp" || mayWrite(run, new Set())) return false;
+    if (operands.some(({ text }) => RUNS_IN_SINGLE_QUOTES.test(text))) return false;
+    if (program?.text === "sed") return sedOnlyPrints(operands);
+    // `uniq` writes to a second file, and takes even an option for one after its first file or after `--`.
+    if (program?.text === "uniq" && operands.some((word, at) => word.text === "--" || (!isOption(word) && at < operands.length - 1))) return false;
+    return operands.every(({ text }) => PLAIN_OPTION.test(text) || PLAIN_OPERAND.test(text));
+  });
+}
+
 /**
  * The files `sed` reads, or all but the last of `cp`'s, which is where it copies to. `cp` may copy a link as a link
  * and names the copy after it, so for `cp` the link itself does not count.
@@ -126,13 +230,18 @@ function readOperands([program, ...operands]: Word[]): Word[] {
  *
  * A line that runs anything but local readers is left alone, so that whatever stops it still stops it: when auto
  * mode has flagged a call that a hook then changes, Claude Code has the agent send it again instead of asking.
+ * One with `date` or a bracket in double quotes is changed only when each of its words is plain, see `onlyReads`.
+ *
+ * This reads the line as well as it can and is no guard: it allows nothing, and Claude Code and auto mode judge the
+ * line it hands on.
  */
 export function withRealPaths(line: string, accounts: Account[], home = homedir()): string {
-  const commands = simpleCommands(line)?.map((words) => {
+  const commands = simpleCommands(line)?.map((words): Command => {
     const program = words.findIndex(({ text }) => !ASSIGNMENT.test(text));
     return program < 0 ? { assigned: words, run: [] } : { assigned: words.slice(0, program), run: words.slice(program) };
   });
-  if (!commands?.every(({ run }) => !run[0] || LOCAL_READERS.has(run[0].text))) return line;
+  if (!commands?.every(({ run }) => isLocalReader(run))) return line;
+  if ((hasQuotedBracket(line) || commands.some(({ run }) => run[0]?.text === "date")) && !onlyReads(line, commands)) return line;
   const assigned = commands.flatMap((command) => command.assigned);
   const plain = plainVariables(assigned);
   const readOnly = commands.filter(({ run }) => !mayWrite(run, plain));
