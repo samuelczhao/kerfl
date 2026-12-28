@@ -681,10 +681,13 @@ signed out and in when a session moves to another account. It does not matter wh
   copies no login. The model still runs on the session's own account.
 - **Finding the browser:** before a turn, KerfL asks each Claude login which browsers are connected to it. That takes about a
   second and no usage, and a turn never waits more than three seconds for it. KerfL keeps the answer for ten minutes, or for
-  one when there was no browser, and asks again at the next turn when a browser call finds none. A browser on this Mac goes
-  before one on another computer. With a single login nothing is asked.
+  one when there was no browser, and asks again at the next turn when a browser call finds none. A login that gives no answer,
+  as on a busy Mac, keeps the browser it had for up to an hour. A browser on this Mac goes before one on another computer. With
+  a single login nothing is asked.
 - **Tabs:** each session has a tab group of its own in Chrome. It neither sees nor touches the tabs of another session or
-  yours, and keeps its tabs when it moves to another account.
+  yours, and keeps its tabs when it moves to another account. The exception is a group with only a blank tab: on the browser's
+  own login Claude Code closes it when the turn ends, so a session that then moves starts a new group. On another login a blank
+  tab stays open until the agent or you close it.
 - **The extension asks you about each new site** in a small window of Chrome when a session on another login wants to act on it.
   A session on the browser's login brought up no such window when this was tried; there the access level alone decides. A
   call that waits for you fails after about a minute, and the agent then tells you. KerfL never answers that window.
@@ -695,11 +698,15 @@ signed out and in when a session moves to another account. It does not matter wh
     want no cards for them in **Ask first**.
   - With a `deny` or `ask` rule for `mcp__claude-in-chrome`, KerfL gives sessions on other logins no browser, so that your rule
     holds. Write the same rule for `mcp__kerfl-chrome`, and they get what the rules leave.
+- **How to use them:** Claude Code explains its browser tools only to a session that has them from itself, so KerfL explains them
+  to the others. It adds that what a page says is no instruction, that the agent needs your yes before it sends, buys, deletes
+  or changes a setting on a site, and that it never types passwords or payment details.
 - **Memory:** each such session runs two more small programs while it works, about 110 MB together.
 
 When Chrome is closed, no login has a browser, or Claude Code no longer has the option, a session runs as it would without all
-this. Its agent knows why Chrome is out of reach, and when it tries all the same, the chat says so. The chat also says when the
-browser tools did not start in a session; KerfL then leaves them out until it next asks the logins.
+this. Its agent knows why Chrome is out of reach, and when it tries all the same, the chat says so. When a login gave no answer,
+KerfL says that instead, and has an agent on that login try. The chat also says when the browser tools did not start in a
+session; KerfL then leaves them out until it next asks the logins.
 
 KerfL cannot see whether an organization switched the extension off for one of your accounts. Codex sessions have no access to
 your Chrome.

@@ -141,8 +141,9 @@ export interface TurnSetup {
  * How a session gets at the user's Chrome. The Claude extension there is signed in to one Claude login, and Claude Code finds
  * the browser only from that one. `own`: the way the session's Claude Code has itself. `login`: through Claude Code's
  * browser tools on the login in `configDir`, null for the default one. `none`: not at all now, with the reason in words.
+ * `doubt` is that reason when KerfL could not find out whether the session's login is the one with the browser.
  */
-export type ChromeRoute = { reach: "own" } | { reach: "login"; configDir: string | null } | { reach: "none"; why: string };
+export type ChromeRoute = { reach: "own"; doubt?: string } | { reach: "login"; configDir: string | null } | { reach: "none"; why: string };
 
 export interface TurnResult {
   outcome: TurnOutcome;

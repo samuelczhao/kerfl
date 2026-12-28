@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { browserServer, linesOf } from "./chrome.ts";
 import { CHROME_INSTRUCTIONS } from "./roles.ts";
+import { truncate } from "./spawn.ts";
+
+/** Claude Code cuts what a server says about itself after this many characters. */
+const INSTRUCTIONS_CHARS = 4096;
 
 /**
  * Names the session in a call to a browser tool. The extension keeps a tab group per name and refuses a call to a tab
@@ -14,12 +18,17 @@ export function withSession(line: string, sessionId: string): string {
   return JSON.stringify({ ...message, params: { ...message.params, _meta: meta } });
 }
 
-/** Adds what the agent has to know about the tools to the server's answer to the handshake. */
+/**
+ * Adds what the agent has to know about the tools to the server's answer to the handshake, after what the server says there
+ * itself. That is shortened when both do not fit, since KerfL's part says what an agent must not do.
+ */
 export function withInstructions(line: string): string {
   if (!line.includes('"serverInfo"')) return line;
   const message = JSON.parse(line);
   if (!message.result?.serverInfo) return line;
-  return JSON.stringify({ ...message, result: { ...message.result, instructions: CHROME_INSTRUCTIONS } });
+  const own = String(message.result.instructions ?? "").trim();
+  const instructions = own ? `${truncate(own, INSTRUCTIONS_CHARS - CHROME_INSTRUCTIONS.length - 2)}\n\n${CHROME_INSTRUCTIONS}` : CHROME_INSTRUCTIONS;
+  return JSON.stringify({ ...message, result: { ...message.result, instructions } });
 }
 
 /** Copies lines from one stream to the other, each as `change` leaves it. */

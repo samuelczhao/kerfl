@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildEngine, writePowerTools } from "../scripts/stand-in.ts";
 import { withInstructions, withSession } from "../src/server/chrome-relay.ts";
-import { CHROME_SERVER, ChromeLogins, chromeServerConfig, connectedBrowsers, linesOf, NO_TOOL_SERVER, NOT_CONNECTED, RULE_IN_THE_WAY, type Browsers } from "../src/server/chrome.ts";
+import { CHROME_SERVER, ChromeLogins, chromeServerConfig, connectedBrowsers, linesOf, NO_ANSWER, NO_TOOL_SERVER, NOT_CONNECTED, RULE_IN_THE_WAY, type Browsers } from "../src/server/chrome.ts";
 import { claudeDriver, claudeTerminalCommand } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { CHROME_INSTRUCTIONS } from "../src/server/roles.ts";
@@ -107,7 +107,7 @@ const servers = (args: string[]): Record<string, any> => Object.assign({}, ...af
 /** A finder over made-up answers, with a clock that only moves by hand. */
 function finder(accounts: Account[], answers: Record<string, Browsers>) {
   const asked: (string | null)[] = [];
-  const clock = { now: 1_000_000 };
+  const clock = { now: Date.UTC(2026, 0, 1) };
   const logins = new ChromeLogins(
     accounts,
     async (configDir) => {
@@ -141,14 +141,26 @@ test("a browser on this Mac goes before one on another computer, and each login 
   expect(await finder([a, b, c], { a: "none", b: "elsewhere", c: "here" }).route(b)).toEqual({ reach: "own" });
 });
 
-test("an account that runs on a key is not asked for a browser, and its sessions use the one of a login", async () => {
-  const key: Account = { id: "key", vendor: "claude", env: { ANTHROPIC_API_KEY: "made-up" } };
-  const normal: Account = { id: "normal", vendor: "claude", env: { SOME_SETTING: "1" } };
+test("an account that runs on something else than its login is not asked for a browser, and its sessions use the one of a login", async () => {
   const codex: Account = { id: "x", vendor: "codex", configDir: folder("x") };
-  const { route, asked } = finder([key, codex, normal], { default: "here" });
-  expect(await route(key)).toEqual({ reach: "login", configDir: null });
-  expect(await route(normal)).toEqual({ reach: "own" });
-  expect(asked).toEqual([null]);
+  const instead = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_PROFILE", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  for (const name of instead) {
+    const other = login("a", { [name]: "1" });
+    const { route, asked } = finder([other, codex, login("c")], { a: "none", c: "here" });
+    expect(await route(other)).toEqual({ reach: "login", configDir: folder("c") });
+    expect(asked).toEqual([folder("c")]);
+  }
+});
+
+test("an account whose variables leave its login in place is asked like any other", async () => {
+  const beside = { ANTHROPIC_MODEL: "opus", ANTHROPIC_DEFAULT_OPUS_MODEL: "x", ANTHROPIC_CUSTOM_HEADERS: "X-Team: a", CLAUDE_CODE_USE_POWERSHELL_TOOL: "1", CLAUDE_CODE_USE_BEDROCK: "0", ANTHROPIC_API_KEY: "" };
+  for (const [name, value] of Object.entries(beside)) {
+    const account = login("c", { [name]: value });
+    const { route, asked } = finder([login("a"), account], { a: "none", c: "here" });
+    expect(await route(account)).toEqual({ reach: "own" });
+    expect(await route(login("a"))).toEqual({ reach: "login", configDir: folder("c") });
+    expect(asked).toEqual([folder("a"), folder("c")]);
+  }
 });
 
 test("with one login there is nothing to choose, so nothing is asked", async () => {
@@ -211,9 +223,67 @@ test("tools that did not start on another login are left out until the logins ar
   expect((await route(login("a"))).reach).toBe("login");
 });
 
-test("the reason says so when no login's tool server started at all", async () => {
-  expect(await finder([login("a"), login("b")], { a: "failed", b: "failed" }).route(login("a"))).toEqual({ reach: "none", why: NO_TOOL_SERVER });
-  expect(await finder([login("a"), login("b")], { a: "failed", b: "none" }).route(login("a"))).toEqual({ reach: "none", why: NOT_CONNECTED });
+test("a login that gives no answer keeps the browser it had for an hour, and is asked again after a minute", async () => {
+  const { route, asked, clock, answers } = finder([login("a"), login("c")], { a: "none", c: "here" });
+  await route(login("a"));
+  answers.c = "failed";
+  clock.now += 10 * 60_000;
+  expect(await route(login("a"))).toEqual({ reach: "login", configDir: folder("c") });
+  expect(await route(login("c"))).toEqual({ reach: "own" });
+  expect(asked).toHaveLength(4);
+  clock.now += 60_000;
+  await route(login("a"));
+  expect(asked).toHaveLength(6);
+
+  clock.now += 49 * 60_000;
+  expect(await route(login("a"))).toEqual({ reach: "none", why: NO_ANSWER });
+  expect(await route(login("c"))).toEqual({ reach: "own", doubt: NO_ANSWER });
+  answers.c = "here";
+  clock.now += 60_000;
+  expect(await route(login("a"))).toEqual({ reach: "login", configDir: folder("c") });
+});
+
+test("a browser that a call did not find is not kept when its login then gives no answer", async () => {
+  const { logins, route, answers } = finder([login("a"), login("c")], { a: "none", c: "here" });
+  await route(login("a"));
+  logins.forget();
+  answers.c = "failed";
+  expect(await route(login("a"))).toEqual({ reach: "none", why: NO_ANSWER });
+});
+
+test("a newer answer goes before one that was kept", async () => {
+  const { route, clock, answers } = finder([login("a"), login("b"), login("c")], { a: "none", b: "here", c: "none" });
+  await route(login("a"));
+  Object.assign(answers, { b: "failed", c: "here" });
+  clock.now += 10 * 60_000;
+  expect(await route(login("a"))).toEqual({ reach: "login", configDir: folder("c") });
+});
+
+test("no answer is not taken for no browser, and never tells a session on that login that Chrome is out of reach", async () => {
+  const [a, c] = [login("a"), login("c")];
+  const key = login("b", { ANTHROPIC_API_KEY: "made-up" });
+  const none = finder([a, c, key], { a: "failed", c: "failed" });
+  expect(await none.route(a)).toEqual({ reach: "own", doubt: NO_ANSWER });
+  expect(await none.route(key)).toEqual({ reach: "none", why: NO_ANSWER });
+  const one = finder([a, c], { a: "none", c: "failed" });
+  expect(await one.route(a)).toEqual({ reach: "none", why: NO_ANSWER });
+  expect(await one.route(c)).toEqual({ reach: "own", doubt: NO_ANSWER });
+  const other = finder([a, c], { a: "failed", c: "here" });
+  expect(await other.route(a)).toEqual({ reach: "login", configDir: folder("c") });
+  other.logins.notStarted();
+  expect(await other.route(a)).toEqual({ reach: "own", doubt: NO_TOOL_SERVER });
+});
+
+test("that a login had no browser no longer counts while a new answer takes its time", async () => {
+  let now = Date.UTC(2026, 0, 1);
+  let answer = async (): Promise<Browsers> => "none";
+  const logins = new ChromeLogins([login("a"), login("c")], () => answer(), () => now, 20);
+  await logins.look(login("c"));
+  expect(logins.route(login("c"), work)).toEqual({ reach: "none", why: NOT_CONNECTED });
+  answer = () => new Promise(() => {});
+  now += 60_000;
+  await logins.look(login("c"));
+  expect(logins.route(login("c"), work)).toEqual({ reach: "own", doubt: NO_ANSWER });
 });
 
 test("a deny or ask rule for Claude Code's browser tools is not got around under KerfL's name", async () => {
@@ -237,6 +307,26 @@ test("a deny or ask rule for Claude Code's browser tools is not got around under
   expect((await route(login("a"))).reach).toBe("login");
   writeFileSync(project, "not json");
   expect((await route(login("a"))).reach).toBe("login");
+});
+
+test("a rule in the main checkout's own settings holds in its subfolders and worktrees, as it does for Claude Code", async () => {
+  const [repo, tree] = [join(work, "repo"), join(work, "tree")];
+  for (const path of [join(repo, ".claude"), join(repo, "sub")]) mkdirSync(path, { recursive: true });
+  const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]).exitCode).toBe(0);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "x");
+  git("worktree", "add", "-q", tree);
+  const { logins } = finder([login("a"), login("c")], { a: "none", c: "here" });
+  await logins.look(login("a"));
+  const reach = () => [repo, join(repo, "sub"), tree].map((cwd) => logins.route(login("a"), cwd).reach);
+  const rule = JSON.stringify({ permissions: { deny: ["mcp__claude-in-chrome"] } });
+
+  expect(reach()).toEqual(["login", "login", "login"]);
+  writeFileSync(join(repo, ".claude", "settings.json"), rule);
+  expect(reach()).toEqual(["none", "login", "login"]);
+  rmSync(join(repo, ".claude", "settings.json"));
+  writeFileSync(join(repo, ".claude", "settings.local.json"), rule);
+  expect(reach()).toEqual(["none", "none", "none"]);
 });
 
 test("a login is asked for its browsers through Claude Code's own tool server", async () => {
@@ -295,6 +385,17 @@ test("a terminal gets the browser the way a turn does", () => {
   expect(other.slice(-2)).toEqual(["--", "catch up"]);
 });
 
+test("what the tool server says about itself stays, before what KerfL adds, and all of KerfL's part arrives", () => {
+  const instructions = (own: string) => JSON.parse(withInstructions(JSON.stringify({ id: 0, result: { serverInfo: {}, instructions: own } }))).result.instructions as string;
+  expect(instructions("Load the tools first.\n")).toBe(`Load the tools first.\n\n${CHROME_INSTRUCTIONS}`);
+  expect(instructions("  ")).toBe(CHROME_INSTRUCTIONS);
+  // Claude Code cuts a server's instructions there.
+  const long = instructions("x".repeat(5000));
+  expect(long).toHaveLength(4096);
+  expect(long).toStartWith("x".repeat(1000));
+  expect(long).toEndWith(`…\n\n${CHROME_INSTRUCTIONS}`);
+});
+
 test("a call says which session it is from, and everything else passes as it is", () => {
   const call = { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "navigate", arguments: { url: "https://example.com" }, _meta: { progressToken: 1 } } };
   expect(JSON.parse(withSession(JSON.stringify(call), "s-1"))).toEqual({ ...call, params: { ...call.params, _meta: { progressToken: 1, "anthropic/chromeSessionId": "s-1" } } });
@@ -305,8 +406,6 @@ test("the tools say what they are called in the answer to the handshake, and now
   const answer = { result: { protocolVersion: "1", capabilities: {}, serverInfo: { name: "Claude in Chrome" } }, jsonrpc: "2.0", id: 0 };
   expect(JSON.parse(withInstructions(JSON.stringify(answer)))).toEqual({ ...answer, result: { ...answer.result, instructions: CHROME_INSTRUCTIONS } });
   expect(CHROME_INSTRUCTIONS).toContain(`mcp__${CHROME_SERVER}__navigate`);
-  // Claude Code cuts a server's instructions there.
-  expect(CHROME_INSTRUCTIONS.length).toBeLessThan(2048);
   for (const line of ['{"id":2,"result":{"content":[{"type":"text","text":"\\"serverInfo\\""}]}}', '{"id":3,"error":{"code":1}}', "not json"]) expect(withInstructions(line)).toBe(line);
 });
 
@@ -429,14 +528,15 @@ test("a session on another login is given the browser, and so is one that moves 
 });
 
 test("without a browser, and without the flag, a turn runs as before and its agent is told why Chrome is out of reach", async () => {
-  for (const [browser, why] of [["[]", NOT_CONNECTED], ["gone", NO_TOOL_SERVER]] as const) {
+  const [out, doubt] = ["the user's Chrome is out of reach for now: ", "the user's Chrome may or may not be in reach of this session. "];
+  for (const [browser, start, why] of [["[]", out, NOT_CONNECTED], ["gone", doubt, NO_ANSWER]] as const) {
     for (const name of ["a", "c"]) connect(name, browser);
     const { engine, session, said } = engineWith();
     const id = session("a");
     await engine.send(id, "look at the site");
     expect(lastTurn()).toContain("--chrome");
     expect(servers(lastTurn())).toEqual({});
-    expect(lastPrompt()).toStartWith("look at the site\n\n[From KerfL: the user's Chrome is out of reach for now: ");
+    expect(lastPrompt()).toStartWith(`look at the site\n\n[From KerfL: ${start}`);
     expect(lastPrompt()).toContain(why);
     expect(said(id)).toEqual([]);
   }
@@ -462,6 +562,17 @@ test("an agent hears that Chrome is out of reach once, and again when that is ov
   expect(await heard("four")).toBe("four\n\n[From KerfL: the user's Chrome can be reached again.]");
   route = { reach: "own" };
   expect(await heard("five")).toBe("five");
+  route = { reach: "own", doubt: NO_ANSWER };
+  expect(await heard("six")).toContain(NO_ANSWER);
+  expect(await heard("seven")).toBe("seven");
+});
+
+test("a browser call that finds no browser on a login that gave no answer is told to the user as that", async () => {
+  for (const name of ["a", "c"]) connect(name, "gone");
+  const { engine, session, said } = engineWith({ FAKE_TOOL: "mcp__claude-in-chrome__navigate", FAKE_RESULT: LOST });
+  const id = session("a");
+  await engine.send(id, "look at the site");
+  expect(said(id)).toEqual([`Chrome is out of reach: ${NO_ANSWER} The next turn tries again.`]);
 });
 
 test("a browser call that finds no browser is told to the user once, and the next turn looks again", async () => {

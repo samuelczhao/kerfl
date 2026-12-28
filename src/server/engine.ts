@@ -15,7 +15,7 @@ import type { Notices } from "./notices.ts";
 import { realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
-import { chromeNews, sessionGuidance } from "./roles.ts";
+import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
@@ -521,8 +521,8 @@ export class Engine {
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
   private readonly alwaysAllowed = new Map<string, Set<string>>();
-  /** The reason why Chrome is out of reach that a session's agent was last told, until it hears that it is not any more. */
-  private readonly toldNoChrome = new Map<string, string>();
+  /** What a session's agent was last told of a Chrome that it may not reach, until it hears that it can. */
+  private readonly toldOfNoChrome = new Map<string, string>();
   private readonly identities = new Map<string, AccountIdentity>();
   private identitiesCheckedAt = 0;
   private identityRefresh: Promise<void> | null = null;
@@ -1604,7 +1604,7 @@ export class Engine {
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.alwaysAllowed.delete(sessionId);
-    this.toldNoChrome.delete(sessionId);
+    this.toldOfNoChrome.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
@@ -2455,9 +2455,9 @@ export class Engine {
     let handedOverSeq: number | null = null;
     let toldOfChrome = false;
     const setup = this.turnSetup(session);
-    const noChrome = setup.chrome?.reach === "none" && !reviewed ? setup.chrome.why : null;
+    const noChrome = reviewed ? null : chromeNote(setup.chrome);
     // What follows a command is taken as its arguments.
-    const news = prompt.startsWith("/") ? null : chromeNews(noChrome, this.toldNoChrome.get(sessionId) ?? null);
+    const news = prompt.startsWith("/") ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
     const result = await driver.runTurn({
       ...setup,
       prompt: withCatchUp(news ? `${prompt}\n\n${news}` : prompt, unseen),
@@ -2557,8 +2557,8 @@ export class Engine {
 
     const outcome = result.outcome;
     if (news && outcome.status === "ok") {
-      if (noChrome) this.toldNoChrome.set(sessionId, noChrome);
-      else this.toldNoChrome.delete(sessionId);
+      if (noChrome) this.toldOfNoChrome.set(sessionId, noChrome);
+      else this.toldOfNoChrome.delete(sessionId);
     }
     if (outcome.status === "ok") return { end: "ok" };
     if (outcome.status === "stopped") {

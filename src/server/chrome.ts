@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Command } from "./early.ts";
+import { memoryProject } from "./real-paths.ts";
 import { childEnv } from "./spawn.ts";
 import type { Account, ChromeRoute } from "./types.ts";
 
@@ -19,14 +20,18 @@ const SERVER_FLAG = "--claude-in-chrome-mcp";
 const FOUND_FRESH_MS = 10 * 60_000;
 /** Short, so that KerfL notices soon after the user opens Chrome. */
 const NONE_FRESH_MS = 60_000;
+/** For how long a login that had a browser counts as having it while it gives no newer answer, as on a busy Mac. */
+const TRUSTED_MS = 60 * 60_000;
 /** An answer takes under a second, and longer on a busy Mac. */
 const ASK_TIMEOUT_MS = 10_000;
 /** How long a turn waits for the answers before it starts with what was known. They then count for the next one. */
 const PATIENCE_MS = 3_000;
 
-/** Both are said after "Chrome is out of reach:", to the agent and to the user. */
+/** These are said after "Chrome is out of reach:", to the agent and to the user. */
 export const NOT_CONNECTED =
   "the Claude extension in it is not connected. Open Chrome, and check that the extension is signed in to one of the Claude logins KerfL uses; which one does not matter.";
+export const NO_ANSWER =
+  "KerfL could not find out which Claude login the Claude extension in it is signed in to, because Claude Code's browser tools gave no answer. The Mac may be too busy, or an update of Claude Code may have removed what KerfL uses.";
 export const NO_TOOL_SERVER =
   "Claude Code's browser tools did not start for another login, so for now only a session on the login that the Claude extension in Chrome is signed in to can use it.";
 export const RULE_IN_THE_WAY =
@@ -104,15 +109,28 @@ export async function connectedBrowsers(configDir: string | null, timeoutMs = AS
   }
 }
 
-/** An account that runs on a key or a cloud provider has no claude.ai login, which is what the extension signs in to. */
-const RUNS_WITHOUT_LOGIN = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_)/;
-const isLogin = (account: Account) => account.vendor === "claude" && !Object.keys(account.env ?? {}).some((name) => RUNS_WITHOUT_LOGIN.test(name));
+/**
+ * The variables that have Claude Code use something else than the claude.ai login in the account's folder, which is what
+ * the extension signs in to: a key, a token, another address or a cloud provider.
+ */
+const REPLACES_LOGIN =
+  /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|PROFILE|FEDERATION_RULE_ID)|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|MANTLE|VERTEX|FOUNDRY|GATEWAY|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD))$/;
+const SWITCHED_OFF = /^(|0|false|no|off)$/i;
+const isLogin = (account: Account) =>
+  account.vendor === "claude" && !Object.entries(account.env ?? {}).some(([name, value]) => REPLACES_LOGIN.test(name) && !SWITCHED_OFF.test(value));
 const folderOf = (account: Account) => account.configDir ?? null;
+
+/** What a login said of its browsers, and when. */
+interface Answer {
+  browsers: Browsers;
+  at: number;
+}
+const hasBrowser = ({ browsers }: Answer) => browsers === "here" || browsers === "elsewhere";
 
 /** Knows which of the configured Claude logins the user's Chrome is connected to. */
 export class ChromeLogins implements ChromeFinder {
   private readonly folders: (string | null)[];
-  private browsers = new Map<string | null, Browsers>();
+  private answers = new Map<string | null, Answer>();
   private freshUntil = 0;
   private startsForOthers = true;
   private asking: Promise<void> | null = null;
@@ -135,30 +153,47 @@ export class ChromeLogins implements ChromeFinder {
   }
 
   route(account: Account, cwd: string): ChromeRoute {
-    if (this.browsers.size === 0) return { reach: "own" };
-    const having = (browsers: Browsers) => this.folders.filter((folder) => this.browsers.get(folder) === browsers);
-    const connected = [...having("here"), ...having("elsewhere")];
-    if (isLogin(account) && connected.includes(folderOf(account))) return { reach: "own" };
-    const [configDir] = connected;
-    if (configDir !== undefined && !this.startsForOthers) return { reach: "none", why: NO_TOOL_SERVER };
-    if (configDir === undefined) return { reach: "none", why: having("failed").length === this.folders.length ? NO_TOOL_SERVER : NOT_CONNECTED };
-    return ruleInTheWay(account, cwd) ? { reach: "none", why: RULE_IN_THE_WAY } : { reach: "login", configDir };
+    if (this.answers.size === 0) return { reach: "own" };
+    const known = new Map(this.folders.map((folder) => [folder, this.known(folder)]));
+    const own = isLogin(account) ? known.get(folderOf(account)) : undefined;
+    if (own && hasBrowser(own)) return { reach: "own" };
+    // A session whose own login gave no answer may be on the very one with the browser, so it is told no more than that.
+    const without = (why: string): ChromeRoute => (own?.browsers === "failed" ? { reach: "own", doubt: why } : { reach: "none", why });
+
+    const [best] = [...known].filter(([, answer]) => hasBrowser(answer)).sort(([, a], [, b]) => Number(b.browsers === "here") - Number(a.browsers === "here") || b.at - a.at);
+    if (!best) return without([...known.values()].some(({ browsers }) => browsers === "failed") ? NO_ANSWER : NOT_CONNECTED);
+    if (!this.startsForOthers) return without(NO_TOOL_SERVER);
+    return ruleInTheWay(account, cwd) ? without(RULE_IN_THE_WAY) : { reach: "login", configDir: best[0] };
   }
 
+  /** Also stops trusting what the logins said before, which the browser call has just shown to be wrong. */
   forget(): void {
     this.freshUntil = 0;
+    for (const answer of this.answers.values()) answer.at = 0;
   }
 
   notStarted(): void {
     this.startsForOthers = false;
   }
 
+  /** What to go by for a login. That it has no browser counts only while it is recent, as the user may have opened Chrome since. */
+  private known(folder: string | null): Answer {
+    const answer = this.answers.get(folder) ?? { browsers: "failed", at: 0 };
+    return answer.browsers === "none" && this.now() >= this.freshUntil ? { ...answer, browsers: "failed" } : answer;
+  }
+
   private async askAll(): Promise<void> {
-    const answers = await Promise.all(this.folders.map(async (folder) => [folder, await this.ask(folder)] as const));
-    this.browsers = new Map(answers);
+    const at = this.now();
+    const answers = await Promise.all(this.folders.map(async (folder) => [folder, { browsers: await this.ask(folder), at }] as const));
+    this.answers = new Map(answers.map(([folder, answer]) => [folder, answer.browsers === "failed" ? (this.stillTrusted(folder) ?? answer) : answer]));
     this.startsForOthers = true;
-    const found = answers.some(([, browsers]) => browsers === "here" || browsers === "elsewhere");
-    this.freshUntil = this.now() + (found ? FOUND_FRESH_MS : NONE_FRESH_MS);
+    this.freshUntil = this.now() + (answers.some(([, answer]) => hasBrowser(answer)) ? FOUND_FRESH_MS : NONE_FRESH_MS);
+  }
+
+  /** The last answer of a login that gave none now, when it had a browser then and that is not long ago. */
+  private stillTrusted(folder: string | null): Answer | null {
+    const last = this.answers.get(folder);
+    return last && hasBrowser(last) && this.now() - last.at < TRUSTED_MS ? last : null;
   }
 }
 
@@ -170,6 +205,9 @@ const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settin
  */
 function ruleInTheWay(account: Account, cwd: string): boolean {
   const files = [MANAGED_SETTINGS, join(account.configDir ?? join(homedir(), ".claude"), "settings.json"), ...["settings.json", "settings.local.json"].map((name) => join(cwd, ".claude", name))];
+  // Claude Code reads this one from the main checkout too, for a session in a subfolder and for one in a worktree.
+  const checkout = memoryProject(cwd);
+  if (checkout) files.push(join(checkout, ".claude", "settings.local.json"));
   const rules = files.flatMap((file) => {
     try {
       const { deny = [], ask = [] } = JSON.parse(readFileSync(file, "utf8")).permissions ?? {};
@@ -188,7 +226,8 @@ export function foundNoBrowser(tool: string, result: string): boolean {
 
 /** What a conversation says, once a turn, when a browser call found no browser. */
 export function outOfReach(route: ChromeRoute | undefined): string {
-  return `Chrome is out of reach: ${route?.reach === "none" ? route.why : NOT_CONNECTED} The next turn tries again.`;
+  const why = route?.reach === "none" ? route.why : route?.reach === "own" ? route.doubt : null;
+  return `Chrome is out of reach: ${why ?? NOT_CONNECTED} The next turn tries again.`;
 }
 
 /** Has the engine's program pass a session's browser calls on (see `relay`), and start no engine. */
