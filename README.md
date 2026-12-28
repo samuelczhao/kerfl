@@ -558,7 +558,9 @@ besides commands that read local files.
 Memory notes live in that `projects` folder too. KerfL tells Claude Code the real path of the session's memory
 folder (its `autoMemoryDirectory` setting), so writing and editing notes asks nothing and the notes stay in the
 same files. It leaves the setting out if your own settings choose a memory folder, or if the project has no folder
-there yet. Any other write through a link still asks.
+there yet. Once a conversation was summarized, KerfL also ends each message to the agent with that path, because the
+summary may name the folder through the link of an account the session ran on before, and the agent goes by the
+summary. Any other write through a link still asks.
 
 Tool calls are saved with the transcript. Click one to see its result.
 

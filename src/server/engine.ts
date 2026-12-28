@@ -12,7 +12,7 @@ import { stopEarly } from "./early.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
-import { realPath } from "./real-paths.ts";
+import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { sessionGuidance } from "./roles.ts";
@@ -249,6 +249,8 @@ export function compactedNote(byUser: boolean, before: number | null, after: num
   const sizes = before && after ? ` (${tokenCount(before)} → ${tokenCount(after)} tokens)` : "";
   return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
 }
+
+const COMPACTED_NOTE = /^(Conversation compacted|The conversation was getting long, so it was compacted)\b/;
 
 /** What a card asks of the user, as in "waits for the user to …". */
 function wantedOfUser(request: ApprovalRequest): string {
@@ -1069,11 +1071,20 @@ export class Engine {
 
   /** Puts a message into the running turn and the transcript; false, with nothing done, when the agent can take no more. */
   private steer(sessionId: string, role: "user" | "note", text: string, attachments: Attachment[] = []): boolean {
-    if (!this.steering.get(sessionId)?.(asGiven(role, text), attachments)) return false;
+    if (!this.giveAgent(sessionId, role, text, attachments)) return false;
     const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
     this.emit(sessionId, { kind: "message", message });
     this.steered.get(sessionId)?.push(message);
     return true;
+  }
+
+  /** Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more. */
+  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[]): boolean {
+    const send = this.steering.get(sessionId);
+    if (!send) return false;
+    const given = asGiven(role, text);
+    const reminder = this.afterSummary(this.store.requireSession(sessionId), given, this.store.listMessages(sessionId));
+    return send(reminder ? `${given}\n\n${reminder}` : given, attachments);
   }
 
   /**
@@ -1082,7 +1093,7 @@ export class Engine {
    */
   private handOverWaiting(sessionId: string, unread: Message[]): void {
     for (const message of unread) {
-      this.steering.get(sessionId)?.(asGiven(message.role, message.text), message.attachments ?? []);
+      this.giveAgent(sessionId, message.role, message.text, message.attachments ?? []);
       this.steered.get(sessionId)?.push(message);
     }
     const queued = this.queuedTexts(sessionId);
@@ -2394,6 +2405,17 @@ export class Engine {
   }
 
   /**
+   * What a message to the agent ends with once the session's conversation was summarized, or null. It goes with every
+   * message and not only the next one, since a later summary may drop it. After a slash command it would be taken for
+   * the command's arguments. A reviewer keeps no notes.
+   */
+  private afterSummary(session: Session, prompt: string, messages: Message[]): string | null {
+    if (session.vendor !== "claude" || session.reviewOf || prompt.startsWith("/")) return null;
+    if (!messages.some(({ role, text }) => role === "system" && COMPACTED_NOTE.test(text))) return null;
+    return memoryReminder(this.account(session.accountId), this.config.accounts, session.cwd);
+  }
+
+  /**
    * Runs one attempt on the session's current account, or moves to another same-vendor account and asks for a retry.
    * `cutOff` says where the attempt before it left off, when this one takes over from it.
    */
@@ -2419,7 +2441,9 @@ export class Engine {
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
-    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const messages = this.store.listMessages(sessionId);
+    const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const reminder = this.afterSummary(session, prompt, messages);
     const steered: Message[] = [];
     this.steered.set(sessionId, steered);
     this.onlyWaiting.delete(sessionId);
@@ -2433,7 +2457,7 @@ export class Engine {
     let handedOverSeq: number | null = null;
     const result = await driver.runTurn({
       ...this.turnSetup(session),
-      prompt: withCatchUp(prompt, unseen),
+      prompt: [withCatchUp(prompt, unseen), ...(reminder ? [reminder] : [])].join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),

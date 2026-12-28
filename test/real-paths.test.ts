@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AUTO_MODE_SETTINGS, turnSettings } from "../src/server/drivers/claude.ts";
-import { bashHookReply, memoryProject, realMemoryFolder, withRealPaths } from "../src/server/real-paths.ts";
+import { bashHookReply, memoryProject, memoryReminder, realMemoryFolder, withRealPaths } from "../src/server/real-paths.ts";
 import type { Account } from "../src/server/types.ts";
 
 let home = "";
@@ -180,4 +180,27 @@ test("the memory folder's real path is given only when the projects folder is a 
   writeFileSync(join(home, ".claude-b/settings.json"), JSON.stringify({ autoMemoryDirectory: "~/notes" }));
   expect(realMemoryFolder(linked, plain)).toBeNull();
   rmSync(join(home, ".claude-b/settings.json"));
+});
+
+test("a reminder names the memory folder by its real path, also on the account the links lead to, once notes are there", () => {
+  const cwd = join(home, "noted");
+  const memory = join(home, ".claude/projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+  mkdirSync(cwd);
+  const linked = accounts[1]!;
+  const main: Account = { id: "main", vendor: "claude", configDir: join(home, ".claude") };
+  mkdirSync(join(memory, ".."));
+  expect(memoryReminder(linked, [main, linked], cwd)).toBeNull();
+
+  mkdirSync(memory);
+  for (const account of [linked, main]) expect(memoryReminder(account, [main, linked], cwd)).toStartWith(`[From KerfL: your memory folder is ${memory}. `);
+  expect(memoryReminder(main, [main], cwd)).toBeNull();
+  expect(memoryReminder(linked, [main, linked], join(home, "gone"))).toBeNull();
+
+  const own: Account = { id: "own", vendor: "claude", configDir: join(home, ".claude-own") };
+  mkdirSync(join(own.configDir!, "projects"), { recursive: true });
+  expect(memoryReminder(own, [main, linked, own], cwd)).toBeNull();
+
+  writeFileSync(join(home, ".claude/settings.json"), JSON.stringify({ autoMemoryDirectory: "~/notes" }));
+  expect(memoryReminder(main, [main, linked], cwd)).toBeNull();
+  rmSync(join(home, ".claude/settings.json"));
 });

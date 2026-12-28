@@ -206,14 +206,43 @@ const LONGEST_PROJECT_NAME = 200;
  * Null, which leaves the setting out, when there is no link, the user chose a memory folder in their own settings,
  * or the project's folder is not where it should be, so that a misjudged name never starts notes in a new folder.
  */
-export function realMemoryFolder(account: Account, cwd: string): string | null {
-  const { configDir } = account;
-  const projects = configDir ? linksIn(configDir).find(({ link }) => link === join(configDir, "projects")) : undefined;
-  const project = projects ? memoryProject(cwd) : null;
-  if (!projects || !project || choseMemoryFolder(configDir!)) return null;
+export function realMemoryFolder({ configDir }: Account, cwd: string): string | null {
+  const projects = configDir ? linkedProjects(configDir) : null;
+  return projects ? memoryFolderIn(projects, configDir!, cwd) : null;
+}
+
+/** Where an account folder's `projects` leads when it is a link, else null. */
+function linkedProjects(configDir: string): string | null {
+  return linksIn(configDir).find(({ link }) => link === join(configDir, "projects"))?.real ?? null;
+}
+
+function memoryFolderIn(projects: string, configDir: string, cwd: string): string | null {
+  const project = choseMemoryFolder(configDir) ? null : memoryProject(cwd);
+  if (!project) return null;
   const name = project.replace(/[^a-zA-Z0-9]/g, "-");
-  const folder = join(projects.real, name);
+  const folder = join(projects, name);
   return name.length <= LONGEST_PROJECT_NAME && existsSync(folder) ? join(folder, "memory") : null;
+}
+
+/**
+ * Names a session's memory folder again by its real path, for a conversation that was summarized. The summary may
+ * name the folder through the link of an account the session ran on before, and the agent goes by that rather than by
+ * its settings, so each note it writes there is asked about. The session's account may be the one the links lead to,
+ * which needs no setting of its own.
+ *
+ * Null when no account reaches the folder through a link, there are no notes in it yet, or `realMemoryFolder` would
+ * leave the folder to Claude Code for another reason.
+ */
+export function memoryReminder(account: Account, accounts: Account[], cwd: string): string | null {
+  const configDir = account.configDir ?? join(homedir(), ".claude");
+  const projects = realPath(join(configDir, "projects"));
+  if (!accounts.some((other) => other.configDir && linkedProjects(other.configDir) === projects)) return null;
+  const folder = memoryFolderIn(projects, configDir, cwd);
+  if (!folder || !existsSync(folder)) return null;
+  return (
+    `[From KerfL: your memory folder is ${folder}. The summary of this conversation may name it by another path, through a link. ` +
+    "Read and write your notes by the path given here only: through the link, the user is asked about each one.]"
+  );
 }
 
 function choseMemoryFolder(configDir: string): boolean {
