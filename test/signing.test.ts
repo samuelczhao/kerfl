@@ -4,7 +4,7 @@
  * and macOS asks nothing.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,7 +42,9 @@ const passesFor = (path: string, requirement: string) => run(["codesign", "--ver
 beforeAll(() => {
   if (!onMac) return;
   cpSync(join(import.meta.dir, "../scripts"), join(folder, "scripts"), { recursive: true });
+  cpSync(join(import.meta.dir, "../mac"), join(folder, "mac"), { recursive: true });
   run(["git", "init", "--quiet"]);
+  run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--quiet", "--allow-empty", "-m", "test"]);
   run(["security", "create-keychain", "-p", "test", keychain]);
   const made = run(["bash", "scripts/make-signing-identity.sh", "--no-first-signature", name]);
   if (made.exitCode !== 0) throw new Error(made.stderr);
@@ -80,4 +82,31 @@ test.if(onMac)("making the identity again keeps the one there is", () => {
   const again = run(["bash", "scripts/make-signing-identity.sh", "--no-first-signature", name]);
   expect(again.stdout).toContain(`"${name}" is already in your keychain`);
   expect(run(["security", "find-identity", "-p", "codesigning", keychain]).stdout).toBe(before);
+});
+
+test.if(onMac)("KerfL Screen is signed by the next build when its signature was refused in this one", () => {
+  const bin = join(folder, "bin");
+  const refuse = join(folder, "refuse");
+  mkdirSync(bin);
+  const standIn = (program: string, script: string) => {
+    writeFileSync(join(bin, program), `#!/bin/bash\n${script}\n`);
+    chmodSync(join(bin, program), 0o755);
+  };
+  // The compilers and iconutil only leave a small program where their output goes, which keeps this quick.
+  const compile = `while [ $# -gt 1 ]; do case "$1" in -o|--outfile) cp /usr/bin/true "$2" ;; esac; shift; done`;
+  for (const program of ["bun", "swiftc", "iconutil"]) standIn(program, compile);
+  standIn("codesign", `if [ -e "${refuse}" ]; then echo "errSecInternalComponent" >&2; exit 1; fi\nexec /usr/bin/codesign "$@"`);
+  const installed = join(folder, "installed", "KerfL.app");
+  const buildApp = () =>
+    run(["bash", "scripts/build-app.sh"], { PATH: `${bin}:${process.env.PATH}`, KERFL_APP_DIR: join(folder, "installed") });
+
+  writeFileSync(refuse, "");
+  expect(buildApp().exitCode).not.toBe(0);
+  expect(existsSync(installed)).toBe(false);
+
+  rmSync(refuse);
+  expect(buildApp().exitCode).toBe(0);
+  const screen = join(installed, "Contents", "Helpers", "KerfL Screen.app");
+  expect(run(["codesign", "-d", "-r-", screen]).stdout).toContain('identifier "app.kerfl.screen" and certificate');
+  expect(run(["codesign", "--verify", "--strict", screen]).exitCode).toBe(0);
 });

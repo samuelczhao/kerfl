@@ -32,12 +32,17 @@ if [ "$sign_identity" != "-" ]; then helper_hash="$helper_hash-${sign_identity:0
 helper="$build/screen/$helper_hash/KerfL Screen.app"
 if [ ! -d "$helper" ]; then
   echo "Compiling KerfL Screen"
+  # It is kept only once it is signed, or a signature that was refused would leave an unsigned one for later builds.
+  fresh="$build/screen-unsigned/KerfL Screen.app"
+  rm -rf "$build/screen-unsigned"
+  mkdir -p "$fresh/Contents/MacOS" "$fresh/Contents/Resources"
+  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$fresh/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
+  cp mac/ScreenInfo.plist "$fresh/Contents/Info.plist"
+  cp "$app/Contents/Resources/KerfL.icns" "$fresh/Contents/Resources/KerfL.icns"
+  sign --identifier app.kerfl.screen "$fresh"
   rm -rf "$build/screen"
-  mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources"
-  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$helper/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
-  cp mac/ScreenInfo.plist "$helper/Contents/Info.plist"
-  cp "$app/Contents/Resources/KerfL.icns" "$helper/Contents/Resources/KerfL.icns"
-  sign --identifier app.kerfl.screen "$helper"
+  mkdir -p "$(dirname "$helper")"
+  mv "$fresh" "$helper"
 fi
 mkdir -p "$app/Contents/Helpers"
 ditto "$helper" "$app/Contents/Helpers/KerfL Screen.app"
