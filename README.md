@@ -69,6 +69,9 @@ either can break it.
    send notifications. Opening it also sets up the engine, a background service that starts when you log in and keeps running
    after you quit the window; see [Mac app](#mac-app).
 
+   macOS forgets what you allowed KerfL each time you build it, unless you make a certificate for it first. That takes one
+   command; see [Keep what you allowed](#keep-what-you-allowed).
+
 | If you see | Then |
 |---|---|
 | `No accounts in …/config.json` | KerfL found neither `~/.claude` nor `~/.codex`. Sign in to an agent, delete that file and start again. |
@@ -176,7 +179,8 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
   takes your next message only when its turn ends. What you say in its terminal view does not come back into the chat.
 - **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
 - **New accounts are not picked up.** KerfL looks for logins only the first time it starts; after that you edit `config.json`.
-- **macOS may ask again** for the microphone and speech recognition after a rebuild, because each build is signed afresh.
+- **macOS asks again after a rebuild** for the folders, the microphone and whatever else you allowed, unless you
+  [sign KerfL with a certificate](#keep-what-you-allowed).
 - **Archived sessions keep their worktrees** under `~/.kerfl/worktrees`, which takes up space, also when KerfL archived
   them by itself. Deleting a session removes them.
 - **Nothing updates KerfL,** and nothing tells you that there is a new version.
@@ -576,10 +580,47 @@ While a turn is running or waits for usage, a wake-up is set, or a terminal is o
 so the Mac does not fall asleep on its own. [With the lid closed](#with-the-lid-closed) says what happens then.
 
 In the app, the microphone button listens through macOS's speech recognizer, and copy buttons use the Mac's
-clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone. It
-may ask again after a rebuild, because each build is signed afresh.
+clipboard. The first time you dictate, macOS asks to let KerfL use speech recognition and the microphone.
 
 Rebuilding (`bun run app`) replaces the app; the engine keeps the old build until you restart it.
+
+### Keep what you allowed
+
+macOS asks before a program reads your Documents, Desktop or Downloads, a network volume, your photos or your Apple Music
+library. Whatever an agent runs counts as KerfL there: the engine started it, and macOS files the engine under the
+`KerfL.app` it is in. It keeps your answer together with the app's signature. `bun run app` signs ad hoc unless you say
+otherwise, and an ad hoc signature is new in every build, so macOS asks for all of it again. Signed with a certificate,
+every build is the same program to macOS, and it asks once.
+
+1. **Make the certificate, once.** Run this yourself, in a terminal:
+
+   ```bash
+   bash scripts/make-signing-identity.sh
+   ```
+
+   It puts a self-signed certificate, "KerfL Local Signing", in your login keychain. macOS then shows a dialog: *codesign
+   wants to sign using key "KerfL Local Signing" in your keychain.* Type the password you log in to your Mac with and click
+   **Always Allow**. With **Allow** it asks again at every build.
+2. **Build:** `bun run app`.
+3. **To skip the questions about files,** open System Settings → Privacy & Security → Full Disk Access and switch on KerfL.
+   If it is not in the list, add `KerfL.app` from `~/Applications` with **+**. This goes far: every agent can then read all
+   your files, your mail, messages and browser data included. Leave it out and macOS asks once for each folder.
+4. **Restart Engine** in the KerfL menu, while no session is working. The certificate is a new signature too, so macOS asks
+   one last time for anything you had allowed before and step 3 does not cover.
+
+Some things stay separate, and with the certificate each is asked once: controlling another app, for each app; the
+microphone and speech recognition; and Accessibility and Screen Recording for KerfL Screen, the helper that lets agents use
+desktop apps.
+
+`codesign -d -r- ~/Applications/KerfL.app` shows what macOS goes by. It should name a `certificate`, not a `cdhash`.
+
+- **The name of the identity** is in `.sign-identity`, which git ignores and all worktrees of the repository share.
+  `KERFL_SIGN_IDENTITY` goes before it, and `KERFL_SIGN_IDENTITY=-` signs one build ad hoc. Any code-signing identity in
+  your keychain will do.
+- **After Always Allow, any program that runs as you can sign with this certificate,** and one that signs itself as KerfL
+  gets what you allowed KerfL.
+- **To undo it,** delete "KerfL Local Signing" in Keychain Access, and the file `.sign-identity`. A new certificate is a new
+  signature, so macOS asks again.
 
 ## With the lid closed
 
