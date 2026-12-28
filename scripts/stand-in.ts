@@ -107,6 +107,14 @@ const FAKE_CLAUDE = `#!/usr/bin/env bun
 if (process.argv[2] === "auth") { console.log(JSON.stringify({ loggedIn: true, email: (process.env.CLAUDE_CONFIG_DIR ?? "x").split("/").pop() + "@example.com" })); process.exit(0); }
 const out = (event) => process.stdout.write(JSON.stringify({ session_id: "native-1", ...event }) + "\\n");
 if (process.argv.includes("json")) { await Bun.stdin.text(); out({ type: "result", subtype: "success", is_error: false, result: "{}" }); process.exit(0); }
+if (process.argv.includes("--claude-in-chrome-mcp")) {
+  // KerfL asks each login for its browsers this way. Every one has a browser of its own here, so nothing about it shows.
+  for await (const line of console) {
+    const { id } = JSON.parse(line);
+    if (id) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: '[{"isLocal":true}]' }] } }));
+  }
+  process.exit(0);
+}
 const mcpAt = process.argv.indexOf("--mcp-config");
 if (!process.argv.includes("-p") && !process.argv.includes("--print")) { console.log("fake terminal ready"); process.stdin.on("data", (d) => console.log("typed:" + String(d).trim())); await new Promise(() => {}); }
 const callTool = async (name, args) => {

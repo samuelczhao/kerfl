@@ -157,7 +157,7 @@ advice:
 | **Full access is on the menu.** It turns off every question, and Codex's sandbox too. | Do not pick it. Sub-sessions get their parent's level, so it spreads to them. |
 | **Sessions move between your accounts by themselves**, and Claude Code's question about which account a conversation belongs to is turned off. | Keep one account per vendor in `~/.kerfl/config.json`; there is then nothing to move to. Read your vendors' terms before you list more than one: some forbid getting around usage limits. |
 | **In Auto, `sed` and `cp` that only read are given real paths**, so that Claude Code does not ask about them (see [Approvals](#approvals)). | It does nothing unless your account folders are linked to each other. To take it out, remove `hooks` from `turnSettings` in `src/server/drivers/claude.ts`. |
-| **Claude may use your Chrome**, if you installed the Claude in Chrome extension. | Remove `"--chrome"` in `src/server/drivers/claude.ts`. |
+| **Claude may use your Chrome**, if you installed the Claude in Chrome extension, on every Claude login and not only the one the extension is signed in to (see [Your Chrome](#your-chrome)). | For the other logins, remove `chrome: new ChromeLogins(…)` in `src/server/index.ts`. For all, also change `"--chrome"` to `"--no-chrome"` in `src/server/drivers/claude.ts`. |
 
 **Your own Claude settings count too,** in `~/.claude/settings.json` or a project's `.claude/settings.json`. A tool under
 `permissions.allow` runs without a card, even in **Ask first**. A rule under `permissions.ask` brings the card back, and one
@@ -167,7 +167,9 @@ under `permissions.deny` keeps the agent from the tool at every level, Full acce
 
 KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 
-- **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print.
+- **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print. The
+  most likely to go is [your Chrome](#your-chrome) in sessions on another login, which hangs on an option that is not
+  documented.
 - **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
 - **On battery, closing the lid stops the work.** Plugged in, a closed laptop goes on working and runs warmer; on battery it
   sleeps, through wake-ups and usage resets too, unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost
@@ -667,3 +669,36 @@ accounts are tried in.
 
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
+
+## Your Chrome
+
+Claude works in your own Chrome through the Claude extension, which is signed in to one Claude account. Claude Code by itself
+finds the browser only from that account. With KerfL a session on any of your Claude logins can use it, so nothing has to be
+signed out and in when a session moves to another account. It does not matter which of the logins the extension is on.
+
+- **How:** Claude Code can run its browser tools as a program of their own (`claude --claude-in-chrome-mcp`). A session on
+  another login gets that program running on the browser's login. KerfL points it there by the login's folder; it reads and
+  copies no login. The model still runs on the session's own account.
+- **Finding the browser:** before a turn, KerfL asks each Claude login which browsers are connected to it. That takes about a
+  second and no usage, and a turn never waits more than three seconds for it. KerfL keeps the answer for ten minutes, or for
+  one when there was no browser, and asks again at the next turn when a browser call finds none. A browser on this Mac goes
+  before one on another computer. With a single login nothing is asked.
+- **Tabs:** each session has a tab group of its own in Chrome. It neither sees nor touches the tabs of another session or
+  yours, and keeps its tabs when it moves to another account.
+- **The extension asks you about each new site** in a small window of Chrome when a session on another login wants to act on it.
+  A session on the browser's login brought up no such window when this was tried; there the access level alone decides. A
+  call that waits for you fails after about a minute, and the agent then tells you. KerfL never answers that window.
+- **The tools have another name there:** `mcp__kerfl-chrome__navigate` instead of `mcp__claude-in-chrome__navigate`, and so on,
+  because Claude Code keeps its own name to itself. The access level applies to both, but a rule in your Claude settings only
+  to the name it is written for:
+  - An `allow` rule for `mcp__claude-in-chrome` does not cover them. Add `mcp__kerfl-chrome` to `permissions.allow` too if you
+    want no cards for them in **Ask first**.
+  - With a `deny` or `ask` rule for `mcp__claude-in-chrome`, KerfL gives sessions on other logins no browser, so that your rule
+    holds. Write the same rule for `mcp__kerfl-chrome`, and they get what the rules leave.
+- **Memory:** each such session runs two more small programs while it works, about 110 MB together.
+
+When Chrome is closed, no login has a browser, or Claude Code no longer has the option, a session runs as it would without all
+this. Its agent knows why Chrome is out of reach, and when it tries all the same, the chat says so.
+
+KerfL cannot see whether an organization switched the extension off for one of your accounts. Codex sessions have no access to
+your Chrome.

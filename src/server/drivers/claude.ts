@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { CHROME_SERVER, chromeServerConfig } from "../chrome.ts";
 import { noteLeaving, startEarly, type Command } from "../early.ts";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
@@ -13,6 +14,7 @@ import type {
   Account,
   AccountTrouble,
   AgentEvent,
+  ChromeRoute,
   CommandRun,
   Driver,
   FinishVerdict,
@@ -79,6 +81,15 @@ export function turnSettings(toolServerUrl: string | null, memoryFolder: string 
 function toolServerArgs(url: string): string[] {
   const servers = { mcpServers: { kerfl: { type: "http", url, alwaysLoad: true } } };
   return ["--mcp-config", JSON.stringify(servers), "--allowedTools", "mcp__kerfl"];
+}
+
+/**
+ * Turns on Claude Code's own browser tools, or puts the same tools on the login the user's Chrome is signed in to in their
+ * place. Those are not on the list of tools allowed without asking, as Claude Code's own are not either.
+ */
+function chromeArgs(chrome: ChromeRoute | undefined): string[] {
+  if (chrome?.reach !== "login") return ["--chrome"];
+  return ["--no-chrome", "--mcp-config", JSON.stringify({ mcpServers: { [CHROME_SERVER]: chromeServerConfig(chrome.configDir) } })];
 }
 
 /** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
@@ -618,7 +629,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   if (request.effort) cmd.push("--effort", request.effort);
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
-  cmd.push("--chrome");
+  cmd.push(...chromeArgs(request.chrome));
   if (request.catchUp) cmd.push("--", request.catchUp);
   // KerfL moves conversations between accounts itself, so Claude Code need not stop to ask whose this one is.
   const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
@@ -850,7 +861,7 @@ const REVIEWER_ARGS = ["--strict-mcp-config", "--tools", "Bash,Read,Grep,Glob,We
 function turnCommand(request: TurnSetup): Command {
   const memoryFolder = realMemoryFolder(request.account, request.cwd);
   const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl, memoryFolder);
-  const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", ...(request.reviewedFolders ? REVIEWER_ARGS : ["--chrome"]), ...permissions];
+  const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", ...(request.reviewedFolders ? REVIEWER_ARGS : chromeArgs(request.chrome)), ...permissions];
   for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
   if (request.model) cmd.push("--model", request.model);
   if (request.effort) cmd.push("--effort", request.effort);

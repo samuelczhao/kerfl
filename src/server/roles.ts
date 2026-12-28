@@ -1,13 +1,15 @@
+import { CHROME_SERVER } from "./chrome.ts";
 import type { Session } from "./types.ts";
 
 /**
- * How every session's agent should use a browser and desktop apps. KerfL turns on Claude in Chrome, which works
- * for the login the Chrome extension is signed into, and serves its own computer-use tools for native apps.
+ * How every session's agent should use a browser and desktop apps. KerfL gives a session on any Claude login the tools of
+ * Claude in Chrome (see `CHROME_INSTRUCTIONS`), and serves its own computer-use tools for native apps.
  */
 const BROWSER_GUIDANCE =
-  "For a website, use Claude in Chrome (the claude-in-chrome tools): it acts in the user's own Chrome, where they are signed in. " +
+  `For a website, use Claude in Chrome (the claude-in-chrome tools, which are called ${CHROME_SERVER} in some sessions): it acts in the user's own Chrome, where they are signed in. ` +
   "Do not open a separate browser with Playwright for a site that needs the user's sign-ins, since it has none of them; Playwright is for pages on this computer, such as a local dev server. " +
-  "If Claude in Chrome says the extension is not connected, tell the user that this login cannot reach their Chrome and stop there.\n\n" +
+  "If Claude in Chrome says the extension is not connected, stop there and tell the user that their Chrome is out of reach, and what it takes: Chrome open, with the Claude extension in it signed in to one of the Claude logins KerfL uses, whichever this session runs on. " +
+  "KerfL looks for their Chrome again when your next turn starts.\n\n" +
   "For desktop apps on the user's Mac, such as Signal, Notes or Finder, use KerfL's computer_ tools (kerfl server). " +
   "First ask with computer_request_access, naming the apps and why; the user answers in KerfL. Then read with computer_read, which returns the app's text and works while it is behind other windows, " +
   "or look with computer_screenshot; act with computer_click, computer_type, computer_key and computer_scroll. Prefer reading and element ids over screenshots and pixels. " +
@@ -91,6 +93,7 @@ function notifyGuidance(notifyUrl: string): string {
 /**
  * The standing guidance for a session's agent, by whether it leads or was started by another session. `notifyUrl` is
  * where its scripts send notifications; what names it comes last, so that all before it is the same for every session.
+ * Claude Code keeps to the guidance a conversation began with, so nothing in it may depend on what changes later.
  */
 export function sessionGuidance(session: Pick<Session, "parentId">, notifyUrl: string | null = null): string {
   const guidance = session.parentId ? SUB_GUIDANCE : LEAD_GUIDANCE;
@@ -103,3 +106,24 @@ export function sessionGuidance(session: Pick<Session, "parentId">, notifyUrl: s
  */
 export const TOOL_SERVER_INSTRUCTIONS =
   "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, notifications, showing the user files, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";
+
+/**
+ * What the browser tools say about themselves in a session that has them on another login. Claude Code explains its own
+ * browser tools and says nothing about these, and it passes this on also in a conversation that began without them.
+ */
+export const CHROME_INSTRUCTIONS =
+  `These are the tools of Claude in Chrome: they act in the user's own Chrome, where the user is signed in. In this session they are called mcp__${CHROME_SERVER}__*, such as mcp__${CHROME_SERVER}__navigate, because the extension in Chrome is signed in to another of the user's Claude logins. ` +
+  "Use these names also where a skill or another instruction says mcp__claude-in-chrome__*.\n" +
+  "Start with tabs_context_mcp and createIfEmpty: true, which gives this session its own group of tabs; you see and use only the tabs in it. Close the ones you opened when you no longer need them. " +
+  "Avoid what opens a JavaScript dialog (alert, confirm, prompt), since the page then answers no more calls.\n" +
+  "Before you act on a site that is new to it, the extension asks the user in a small window of Chrome, and the call fails after about a minute without an answer. Only the user may answer there: tell them that the window waits for them.";
+
+/**
+ * What a turn's prompt adds when it changed whether the user's Chrome can be reached, or null when it did not. `why` is the
+ * reason it is out of reach now, and `told` the one the agent knows of; null for either when it can be reached.
+ */
+export function chromeNews(why: string | null, told: string | null): string | null {
+  if (why === told) return null;
+  if (why === null) return "[From KerfL: the user's Chrome can be reached again.]";
+  return `[From KerfL: the user's Chrome is out of reach for now: ${why} This matters only if the work needs a website as the user sees it; then tell them this. KerfL looks again when your next turn starts.]`;
+}

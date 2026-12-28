@@ -131,7 +131,16 @@ export interface TurnSetup {
   guidance?: string | null;
   /** Set for a reviewer's turn: the folders that hold the work under review, which nothing the agent does may change. */
   reviewedFolders?: string[];
+  /** How the agent reaches the user's Chrome; the vendor's own way when left out. */
+  chrome?: ChromeRoute;
 }
+
+/**
+ * How a session gets at the user's Chrome. The Claude extension there is signed in to one Claude login, and Claude Code finds
+ * the browser only from that one. `own`: the way the session's Claude Code has itself. `login`: through Claude Code's
+ * browser tools on the login in `configDir`, null for the default one. `none`: not at all now, with the reason in words.
+ */
+export type ChromeRoute = { reach: "own" } | { reach: "login"; configDir: string | null } | { reach: "none"; why: string };
 
 export interface TurnResult {
   outcome: TurnOutcome;
@@ -155,6 +164,8 @@ export interface TerminalRequest {
   toolServerUrl: string | null;
   /** Standing instructions for the agent's role in KerfL, added to its system prompt. */
   guidance?: string | null;
+  /** How the agent reaches the user's Chrome; the vendor's own way when left out. */
+  chrome?: ChromeRoute;
 }
 
 /** How to start a vendor's own interactive app. `nativeSessionId` is the conversation it will write to, when that is known up front. */

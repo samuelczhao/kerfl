@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import index from "../web/index.html";
 import { KeepAwake } from "./awake.ts";
+import { ChromeLogins } from "./chrome.ts";
 import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
 import { loadConfig, kerflHome } from "./config.ts";
 import { startingModel } from "./defaults.ts";
@@ -58,6 +59,7 @@ const notices = new Notices(store, program ? postThrough(program) : null, () => 
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
+  chrome: new ChromeLogins(config.accounts),
   notices,
   notifyUrl: (sessionId) => `http://127.0.0.1:${port}/api/sessions/${sessionId}/notify`,
   shell: {
@@ -186,8 +188,10 @@ async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
     const size = await terminals.swapOut(sessionId, `${reason} Moving to the next account…`);
     if (!size) return;
     await engine.terminalClosed(sessionId);
-    if (await engine.leaveAccount(sessionId, trouble)) startTerminal(sessionId, size, { continueLastRequest: true });
-    else terminals.release(sessionId, 0);
+    if (await engine.leaveAccount(sessionId, trouble)) {
+      await engine.lookForChrome(sessionId);
+      startTerminal(sessionId, size, { continueLastRequest: true });
+    } else terminals.release(sessionId, 0);
   } catch (error) {
     console.error(`[${sessionId}]`, error);
     terminals.release(sessionId, 1);
@@ -788,6 +792,7 @@ const server = Bun.serve({
         if (terminals.isOpen(sessionId)) terminals.resize(sessionId, size);
         else if (!movingTerminals.has(sessionId)) {
           if (!(await engine.leaveAccount(sessionId))) throw new Error("This account cannot be used right now, and no other one is available.");
+          await engine.lookForChrome(sessionId);
           if (!terminals.isOpen(sessionId)) startTerminal(sessionId, size);
         }
         const attached = terminals.attach(sessionId, {
