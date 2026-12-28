@@ -8,6 +8,9 @@ app="$build/KerfL.app"
 dest="${KERFL_APP_DIR:-$HOME/Applications}/KerfL.app"
 label=app.kerfl.engine
 
+. scripts/signing.sh
+choose_identity
+
 rm -rf "$app" "$build/KerfL.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -23,30 +26,39 @@ swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" -o "$build/make
 iconutil -c icns -o "$app/Contents/Resources/KerfL.icns" "$build/KerfL.iconset"
 
 # KerfL Screen keeps its own signature from build to build: macOS ties its Screen Recording and
-# Accessibility permissions to that signature, so it is rebuilt only when its source changes.
+# Accessibility permissions to that signature, so it is rebuilt only when its source or its signer changes.
 helper_hash=$(cat mac/screen-helper.swift mac/ScreenInfo.plist | shasum -a 256 | cut -c1-16)
+if [ "$sign_identity" != "-" ]; then helper_hash="$helper_hash-${sign_identity:0:8}"; fi
 helper="$build/screen/$helper_hash/KerfL Screen.app"
 if [ ! -d "$helper" ]; then
   echo "Compiling KerfL Screen"
+  # It is kept only once it is signed, or a signature that was refused would leave an unsigned one for later builds.
+  fresh="$build/screen-unsigned/KerfL Screen.app"
+  rm -rf "$build/screen-unsigned"
+  mkdir -p "$fresh/Contents/MacOS" "$fresh/Contents/Resources"
+  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$fresh/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
+  cp mac/ScreenInfo.plist "$fresh/Contents/Info.plist"
+  cp "$app/Contents/Resources/KerfL.icns" "$fresh/Contents/Resources/KerfL.icns"
+  sign --identifier app.kerfl.screen "$fresh"
   rm -rf "$build/screen"
-  mkdir -p "$helper/Contents/MacOS" "$helper/Contents/Resources"
-  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$helper/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
-  cp mac/ScreenInfo.plist "$helper/Contents/Info.plist"
-  cp "$app/Contents/Resources/KerfL.icns" "$helper/Contents/Resources/KerfL.icns"
-  codesign --force --sign - --identifier app.kerfl.screen "$helper"
+  mkdir -p "$(dirname "$helper")"
+  mv "$fresh" "$helper"
 fi
 mkdir -p "$app/Contents/Helpers"
 ditto "$helper" "$app/Contents/Helpers/KerfL Screen.app"
 
 version="0.1.$(git rev-list --count HEAD)"
 sed "s/__VERSION__/$version/g" mac/Info.plist > "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/Resources/kerfl-engine"
-codesign --force --sign - "$app"
+sign --identifier "$label" "$app/Contents/Resources/kerfl-engine"
+sign "$app"
 
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"
 ditto "$app" "$dest"
 echo "Installed $dest ($version)"
+if [ "$sign_identity" = "-" ]; then
+  echo "This build is signed ad hoc, so macOS will ask again for everything you allowed KerfL. To be asked once, see \"Keep what you allowed\" in README.md."
+fi
 
 if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
   echo "The engine is still running the previous build. Use KerfL → Restart Engine when no session is working."

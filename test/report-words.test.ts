@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import type { CardRecord } from "../src/server/cards.ts";
 import type { FolderStatus } from "../src/server/git.ts";
-import { accountWords, countWords, fieldTime, folderWords } from "../src/web/report-words.ts";
+import { accountWords, cardWords, countWords, fieldTime, folderWords } from "../src/web/report-words.ts";
 
 const folder = (filesChanged: number, base: Partial<NonNullable<FolderStatus["base"]>> | null): FolderStatus => ({
   branch: "work",
@@ -27,6 +28,18 @@ test("the accounts say where a session ran and whether it switched", () => {
   expect(accountWords([])).toBe("");
   expect(accountWords(["Work"])).toBe("on Work");
   expect(accountWords(["Work", "Home", "Work"])).toBe("switched from Work to Home, then Work");
+});
+
+test("a card that is over says how it ended, and after how long where that is known", () => {
+  const card = (ending: CardRecord["ending"]) =>
+    cardWords({ id: "card", sessionId: "s", title: "Release", tool: "Bash", summary: "make", toolUseId: null, askedAt: 0, endedAt: 3 * 3_600_000, ending });
+  expect(card("allowed")).toBe("You answered after 3 hours.");
+  expect(card("always_allowed")).toBe("You answered after 3 hours.");
+  expect(card("refused")).toBe("You said no after 3 hours.");
+  expect(card("ran_out")).toBe("Not allowed: nobody answered in 3 hours.");
+  expect(card("cut_off")).toBe("Never answered: KerfL restarted.");
+  expect(card("stopped")).toBe("Never answered: the session was stopped after 3 hours.");
+  expect(card("withdrawn")).toBe("Never answered: the agent stopped waiting after 3 hours.");
 });
 
 test("a time fills the start field in the user's own time zone and reads back the same", () => {

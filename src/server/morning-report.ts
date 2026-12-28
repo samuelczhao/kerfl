@@ -1,3 +1,4 @@
+import { heldUp, type CardRecord } from "./cards.ts";
 import { clock, duration } from "./clock.ts";
 import { EDIT_TOOLS, PROPOSAL_LIFETIME_MS, STOPPED, type ApprovalRequest, type Engine } from "./engine.ts";
 import { finishLineStatus, saysBlocked } from "./finish-line.ts";
@@ -86,6 +87,8 @@ export interface MorningReport {
   entries: ReportEntry[];
   /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. */
   earlier: Pick<ReportSession, "id" | "title" | "state" | "at">[];
+  /** Cards that held a session up and are over since the report's start, the newest first. One that still waits is in its entry. */
+  cards: CardRecord[];
 }
 
 /** Whether a reply's last sentence is a question, as far as its question mark tells. */
@@ -350,5 +353,6 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     lastSentAt: lastSentAt >= since ? lastSentAt : null,
     entries: found.map(({ entry }) => entry),
     earlier: earlier.sort((a, b) => b.at - a.at),
+    cards: store.cardsSince(since).filter(heldUp).reverse(),
   };
 }

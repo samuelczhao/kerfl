@@ -42,12 +42,14 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | HTTP and server-sent events | `src/server/index.ts` |
 | Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
+| The record of cards: how one can end, and which held a session up | `src/server/cards.ts` |
 | The morning report: what goes into it and how it is grouped | `src/server/morning-report.ts` |
 | When the user counts as having been away, and the report's wording | `src/web/away.ts`, `src/web/report-words.ts` |
 | When the Mac is kept awake, and what the page says about it | `src/server/awake.ts` |
 | The macOS programs that keep it awake, with the lid closed too, and undoing what they set | `src/server/mac-sleep.ts` |
 | UI | `src/web/` |
 | Mac app window, menus and engine service | `mac/main.swift`, built by `scripts/build-app.sh` |
+| How the Mac app is signed, and making a certificate for it | `scripts/signing.sh`, `scripts/make-signing-identity.sh` |
 | Posting a notification, from the window app or on its own for the engine, and what macOS allows | `mac/notice.swift` |
 
 ## Run your copy beside the one you use
@@ -63,6 +65,13 @@ file restarts it, and a change to the page shows at once. It does find your real
 **The Mac app is different:** there can be only one. `KERFL_APP_DIR=/tmp/kerfl-app bun run app` builds yours in another folder and
 leaves the installed one alone, which shows whether it compiles. Opening that copy makes the background service run its engine
 instead of yours, with your real sessions. To go back, quit it and open the app in `~/Applications`.
+
+**Sign the app you use with a certificate,** or macOS asks again after each build for every folder and permission you
+allowed: run `bash scripts/make-signing-identity.sh` once, yourself, because macOS asks for your password. The README says
+[what it does](README.md#keep-what-you-allowed). Without one the build is signed ad hoc and otherwise works the same.
+`test/signing.test.ts` makes a certificate in a keychain of its own in the temp folder; no test should touch the login
+keychain. Keep the ids `app.kerfl.KerfL`, `app.kerfl.engine` and `app.kerfl.screen`, and keep the engine inside `KerfL.app`:
+macOS goes by them too.
 
 ## Check your change
 

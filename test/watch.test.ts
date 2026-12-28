@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
-import { APPROVAL_NOTICE_MS, Engine, MAX_WAKE_UPS, QUIET_IN_STEP_NOTICE_MS, QUIET_NOTICE_MS } from "../src/server/engine.ts";
+import { Engine, MAX_WAKE_UPS, QUIET_IN_STEP_NOTICE_MS, QUIET_NOTICE_MS } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { LEAD_GUIDANCE, SUB_GUIDANCE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
@@ -109,9 +109,10 @@ test("a sub-session a restart left for the user is told to its lead once, and th
   }, path);
   const lead = before.newSession("Lead");
   const sub = before.newSession("Deploy", lead.id);
+  void before.engine.send(lead.id, "run the night");
   void before.engine.send(sub.id, "ship it");
   await until(() => before.engine.pendingApprovals(sub.id).length === 1);
-  void before.engine.send(lead.id, "run the night");
+  expect(before.engine.hasMessagesWaiting(lead.id)).toBe(true);
 
   const after = setup(() => reply("Done."), path);
   after.engine.recoverAfterRestart();
@@ -128,21 +129,41 @@ test("a sub-session a restart left for the user is told to its lead once, and th
   expect(again.notes(lead.id)).toHaveLength(1);
 });
 
-test("a lead hears once about each card its sub-session has waited on for 10 minutes", async () => {
+test("a lead hears at once of each card its sub-session waits on, that this is not being stuck, and to leave it running", async () => {
   const ctx = await working();
   void ctx.engine.requestApproval(ctx.sub.id, "Bash", { command: "git push" }, ctx.request.signal);
-  ctx.pass(APPROVAL_NOTICE_MS / MINUTE - 1);
-  expect(ctx.notes(ctx.lead.id)).toEqual([]);
-
+  expect(ctx.notes(ctx.lead.id)).toEqual([
+    `[From KerfL: your sub-session "Audit" (${ctx.sub.id}) is waiting for the user to approve Bash: git push. ` +
+      "It is not stuck: only the user can answer that, in KerfL, and its turn goes on once they do. Leave it running.]",
+  ]);
+  await until(() => !ctx.engine.isRunning(ctx.lead.id));
   ctx.pass(90);
   expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
-  expect(ctx.notes(ctx.lead.id)[0]).toStartWith(`[From KerfL: your sub-session "Audit" (${ctx.sub.id}) has waited 10 minutes for the user to approve Bash: git push.`);
 
   ctx.engine.resolveApproval(ctx.sub.id, ctx.engine.pendingApprovals(ctx.sub.id)[0]!.id, "allow");
   void ctx.engine.requestApproval(ctx.sub.id, "AskUserQuestion", { questions: [{ question: "Which branch?", options: [] }] }, ctx.request.signal);
-  await until(() => !ctx.engine.isRunning(ctx.lead.id));
-  ctx.pass(1);
-  expect(ctx.notes(ctx.lead.id)[1]).toContain("for the user to answer its question: Which branch?");
+  expect(ctx.notes(ctx.lead.id)[1]).toContain("is waiting for the user to answer its question: Which branch?");
+});
+
+test("a lead at work hears only of the cards that still wait once it can take messages", async () => {
+  let finish = () => {};
+  const ctx = setup((asked) => {
+    if (asked.prompt.includes("[From KerfL")) return reply("Noted.");
+    return asked.prompt === "plan it" ? new Promise((resolve) => (finish = () => resolve(reply("Planned.")))) : never();
+  });
+  const lead = ctx.newSession("Lead");
+  const sub = ctx.newSession("Audit", lead.id);
+  void ctx.engine.send(lead.id, "plan it");
+  void ctx.engine.send(sub.id, "audit the tests");
+  await until(() => ctx.calls.length === 2);
+  for (const command of ["ls", "git push", "ls"]) void ctx.engine.requestApproval(sub.id, "Bash", { command });
+  const [first, push] = ctx.engine.pendingApprovals(sub.id);
+  for (const answered of [first!, push!]) ctx.engine.resolveApproval(sub.id, answered.id, "allow");
+  expect(ctx.notes(lead.id)).toEqual([]);
+
+  finish();
+  await until(() => ctx.notes(lead.id).length > 0);
+  expect(ctx.notes(lead.id)[0]!.match(/approve Bash: [^.]*/g)).toEqual(["approve Bash: ls"]);
 });
 
 test("a lead hears once when a working sub-session shows nothing for 30 minutes, and again only after it showed something", async () => {
@@ -195,6 +216,7 @@ test("a main session has no lead to tell", async () => {
   void ctx.engine.send(session.id, "work");
   await until(() => ctx.calls.length === 1);
   ctx.pass(120);
+  void ctx.engine.requestApproval(session.id, "Bash", { command: "git push" });
   expect(ctx.store.listMessages(session.id)).toHaveLength(1);
 });
 

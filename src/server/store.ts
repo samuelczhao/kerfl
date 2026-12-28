@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import type { CardEnding, CardRecord } from "./cards.ts";
 import type {
   Access,
   Attachment,
@@ -70,6 +71,15 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS notices (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS cards (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, tool_use_id TEXT,
+        asked_at INTEGER NOT NULL, ended_at INTEGER, ending TEXT
+      );
+      CREATE INDEX IF NOT EXISTS cards_by_end ON cards (ended_at);
+      CREATE TABLE IF NOT EXISTS always_allowed (
+        session_id TEXT NOT NULL, tool TEXT NOT NULL, allowed_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, tool)
       );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
@@ -584,6 +594,55 @@ export class Store {
 
   deleteNotice(id: number): void {
     this.db.query("DELETE FROM notices WHERE id = ?").run(id);
+  }
+
+  /** The tools the user clicked Always allow for in a session, in the order of the clicks. */
+  alwaysAllowedTools(sessionId: string): string[] {
+    const rows = this.db.query("SELECT tool FROM always_allowed WHERE session_id = ? ORDER BY allowed_at, rowid").all(sessionId) as { tool: string }[];
+    return rows.map((row) => row.tool);
+  }
+
+  allowToolAlways(sessionId: string, tool: string): void {
+    this.db.query("INSERT OR IGNORE INTO always_allowed (session_id, tool, allowed_at) VALUES (?, ?, ?)").run(sessionId, tool, Date.now());
+  }
+
+  /** Takes an Always allow back. */
+  askAgainFor(sessionId: string, tool: string): void {
+    this.db.query("DELETE FROM always_allowed WHERE session_id = ? AND tool = ?").run(sessionId, tool);
+  }
+
+  /** Records a card as the user is shown it. */
+  addCard(card: Pick<CardRecord, "id" | "sessionId" | "tool" | "summary" | "toolUseId" | "askedAt">): void {
+    this.db
+      .query("INSERT INTO cards (id, session_id, tool, summary, tool_use_id, asked_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(card.id, card.sessionId, card.tool, card.summary, card.toolUseId, card.askedAt);
+  }
+
+  endCard(id: string, ending: CardEnding): void {
+    this.db.query("UPDATE cards SET ended_at = ?, ending = ? WHERE id = ?").run(Date.now(), ending, id);
+  }
+
+  /** Ends the cards that still waited when KerfL last stopped. */
+  cutOffCards(): void {
+    this.db.query("UPDATE cards SET ended_at = ?, ending = 'cut_off' WHERE ended_at IS NULL").run(Date.now());
+  }
+
+  /** The cards that ended at `since`, in ms, or later, and those that still wait, oldest first. */
+  cardsSince(since: number): CardRecord[] {
+    const rows = this.db
+      .query("SELECT c.*, s.title FROM cards AS c JOIN sessions AS s ON s.id = c.session_id WHERE c.ended_at >= ? OR c.ended_at IS NULL ORDER BY c.asked_at, c.rowid")
+      .all(since) as Record<string, any>[];
+    return rows.map((row) => ({
+      id: row.id,
+      sessionId: row.session_id,
+      title: row.title,
+      tool: row.tool,
+      summary: row.summary,
+      toolUseId: row.tool_use_id,
+      askedAt: row.asked_at,
+      endedAt: row.ended_at,
+      ending: row.ending,
+    }));
   }
 
   /** The steps the session's agent started from `since`, in ms, on, without what they printed, oldest first. */

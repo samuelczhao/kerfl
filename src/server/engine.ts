@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Work } from "./awake.ts";
+import type { CardEnding } from "./cards.ts";
 import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from "./chrome.ts";
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
@@ -12,7 +13,7 @@ import { stopEarly } from "./early.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
-import { realPath } from "./real-paths.ts";
+import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
@@ -67,8 +68,6 @@ export const PROPOSAL_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
 const REPORT_CHARS = 6000;
 const JUDGE_TIMEOUT_MS = 60_000;
 const REASON_CHARS = 600;
-/** How long a sub-session waits on the user before its lead is told. */
-export const APPROVAL_NOTICE_MS = 10 * 60 * 1000;
 /** How long a working sub-session's agent shows nothing at all before its lead is told. */
 export const QUIET_NOTICE_MS = 30 * 60 * 1000;
 /** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
@@ -251,12 +250,17 @@ export function compactedNote(byUser: boolean, before: number | null, after: num
   return byUser ? `Conversation compacted${sizes}.` : `The conversation was getting long, so it was compacted${sizes}.`;
 }
 
+const COMPACTED_NOTE = /^(Conversation compacted|The conversation was getting long, so it was compacted)\b/;
+
 /** What a card asks of the user, as in "waits for the user to …". */
 function wantedOfUser(request: ApprovalRequest): string {
   if (request.questions) return `answer its question: ${request.summary}`;
   if (request.plan !== undefined) return `approve its plan: ${request.summary}`;
   return `approve ${request.tool}${request.summary ? `: ${request.summary}` : ""}`;
 }
+
+/** Ends each notice to a lead that its sub-session waits on the user. */
+const LEAVE_IT_RUNNING = "It is not stuck: only the user can answer that, in KerfL, and its turn goes on once they do. Leave it running.]";
 
 function contextInWords(session: Session): string | null {
   const { contextUsed: used, contextWindow: window } = session;
@@ -289,6 +293,8 @@ export type UiEvent = (
   | { kind: "message"; message: Message }
   | { kind: "approval"; request: ApprovalRequest }
   | { kind: "approval_resolved"; id: string }
+  /** The tools the user always allowed in the session, after one was added or taken back. */
+  | { kind: "always_allowed"; tools: string[] }
   | { kind: "agent"; event: AgentEvent }
   /** `since` is when the running turn started, in ms; null while idle. */
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
@@ -304,6 +310,13 @@ export type UiEvent = (
 /** A driver that can make a conversation begun under one account resumable under another of the same vendor. */
 export interface AdoptingDriver extends Driver {
   adoptSession(nativeSessionId: string, from: Account, to: Account): Promise<boolean>;
+}
+
+interface OpenCard {
+  request: ApprovalRequest;
+  settle: (answer: ApprovalAnswer, ending: CardEnding) => void;
+  /** How long it has waited while the Mac was awake, counted only when there is a limit to it. */
+  waitedMs: number;
 }
 
 interface OpenTerminal {
@@ -351,6 +364,8 @@ export interface EngineOptions {
   networkWait?: { delaysMs: number[]; budgetMs: number };
   /** How many of one session's sub-sessions can be at work at the same time, in place of `SUB_SESSIONS_AT_ONCE`. */
   subSessionsAtOnce?: number;
+  /** How many minutes a card that asks for a step waits before KerfL answers no to it. Left out, there is no limit. */
+  approvalWaitMinutes?: number | null;
   /** How a session waits for an account to have usage again, in place of `USAGE_WAIT`. */
   usageWait?: { marginMs: number; stepMs: number; retryMs: number[]; budgetMs: number };
 }
@@ -514,13 +529,11 @@ export class Engine {
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
   private readonly terminals = new Map<string, OpenTerminal>();
-  /** `told` is set once the lead of the session was told that it waits on the user. */
-  private readonly approvals = new Map<string, { request: ApprovalRequest; settle: (answer: ApprovalAnswer) => void; told?: boolean }>();
+  private readonly approvals = new Map<string, OpenCard>();
   /** Pending approvals that KerfL asks itself, answered with `always` instead of a tool's input. */
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
-  private readonly alwaysAllowed = new Map<string, Set<string>>();
   /** What a session's agent was last told of a Chrome that it may not reach, until it hears that it can. */
   private readonly toldOfNoChrome = new Map<string, string>();
   private readonly identities = new Map<string, AccountIdentity>();
@@ -796,6 +809,9 @@ export class Engine {
    * Then what waited to go to a session goes out as it would have when its turn ended.
    */
   recoverAfterRestart(): void {
+    this.store.cutOffCards();
+    // No card waits any more, so a lead that did not read of one yet need not.
+    for (const id of this.inbox.keys()) this.dropFromInbox(id, (text) => text.endsWith(LEAVE_IT_RUNNING));
     const leftForUser: { session: Session; why: string }[] = [];
     for (const turn of this.store.listOpenTurns()) {
       const session = this.store.getSession(turn.sessionId);
@@ -933,9 +949,9 @@ export class Engine {
   }
 
   /**
-   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has waited on the user or
-   * been quiet for too long. How long a lead has been quiet is counted too, for the morning report, but nobody is told.
-   * The app calls this every few seconds; `now` is in ms.
+   * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has been quiet for too long.
+   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. Cards that waited for as
+   * long as the user's settings let them are answered no. The app calls this every few seconds; `now` is in ms.
    */
   lookAfterSessions(now = Date.now()): void {
     const passed = Math.min(Math.max(now - this.lookedAt, 0), LONGEST_LOOK_MS);
@@ -944,6 +960,24 @@ export class Engine {
     for (const [sessionId, watch] of [...this.watches]) {
       const session = this.store.getSession(sessionId);
       if (session) this.lookAfterTurn(session, watch, passed, now);
+    }
+    if (this.options.approvalWaitMinutes) this.endLongWaits(this.options.approvalWaitMinutes, passed, now);
+  }
+
+  /**
+   * Answers no to each step nobody answered in `minutes`, so that its agent carries on without it. Never yes, and never
+   * to a question, a plan or a request to use apps, which only the user can settle.
+   */
+  private endLongWaits(minutes: number, passed: number, now: number): void {
+    for (const entry of [...this.approvals.values()]) {
+      const { id, tool, createdAt } = entry.request;
+      if (USER_INPUT_TOOLS.has(tool) || this.kerflAsks.has(id)) continue;
+      entry.waitedMs += Math.min(passed, Math.max(now - createdAt, 0));
+      if (entry.waitedMs < minutes * 60_000) continue;
+      const message =
+        `Not allowed for now: nobody answered in ${minutes} minute${minutes === 1 ? "" : "s"}. ` +
+        "Don't try to get this done another way. Carry on with the rest and say in your report what you skipped.";
+      entry.settle({ behavior: "deny", message }, "ran_out");
     }
   }
 
@@ -967,14 +1001,7 @@ export class Engine {
       watch.quietMs = 0;
       return;
     }
-    const pending = [...this.approvals.values()].filter((entry) => entry.request.sessionId === session.id);
-    for (const entry of pending) {
-      if (entry.told || now - entry.request.createdAt < APPROVAL_NOTICE_MS) continue;
-      entry.told = true;
-      const waited = duration(now - entry.request.createdAt);
-      this.tellLead(session, `has waited ${waited} for the user to ${wantedOfUser(entry.request)}. Only the user can answer that, in KerfL; its turn goes on once they do.`);
-    }
-    if (pending.length > 0 || watch.offline || this.usageWaits.has(session.id)) {
+    if (this.pendingApprovals(session.id).length > 0 || watch.offline || this.usageWaits.has(session.id)) {
       watch.quietMs = 0;
       return;
     }
@@ -1026,6 +1053,28 @@ export class Engine {
     if (session.parentId && !session.reviewOf) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
   }
 
+  /**
+   * Tells a sub-session's lead at once that it waits on the user, since a lead that only sees it do nothing takes it
+   * for stuck and stops it. Returns what takes the notice back if the lead did not get it by the time the card is over.
+   */
+  private tellLeadOfCard(request: ApprovalRequest): () => void {
+    const session = this.store.requireSession(request.sessionId);
+    if (!session.parentId || session.reviewOf) return () => {};
+    const lead = session.parentId;
+    const notice = `[From KerfL: your sub-session "${session.title}" (${session.id}) is waiting for the user to ${wantedOfUser(request)}. ${LEAVE_IT_RUNNING}`;
+    this.deliver(lead, notice);
+    let dropped = false;
+    return () => this.dropFromInbox(lead, (text) => !dropped && (dropped = text === notice));
+  }
+
+  private dropFromInbox(sessionId: string, unwanted: (text: string) => boolean): void {
+    const texts = this.inbox.get(sessionId) ?? [];
+    const kept = texts.filter((text) => !unwanted(text));
+    if (kept.length === texts.length) return;
+    if (kept.length > 0) this.inbox.set(sessionId, kept);
+    else this.inbox.delete(sessionId);
+  }
+
   /** Why the session's last turn failed, as its conversation says. */
   private failureReason(sessionId: string): string {
     const said = this.store.listMessages(sessionId).findLast((message) => message.error);
@@ -1073,11 +1122,20 @@ export class Engine {
 
   /** Puts a message into the running turn and the transcript; false, with nothing done, when the agent can take no more. */
   private steer(sessionId: string, role: "user" | "note", text: string, attachments: Attachment[] = []): boolean {
-    if (!this.steering.get(sessionId)?.(asGiven(role, text), attachments)) return false;
+    if (!this.giveAgent(sessionId, role, text, attachments)) return false;
     const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
     this.emit(sessionId, { kind: "message", message });
     this.steered.get(sessionId)?.push(message);
     return true;
+  }
+
+  /** Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more. */
+  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[]): boolean {
+    const send = this.steering.get(sessionId);
+    if (!send) return false;
+    const given = asGiven(role, text);
+    const reminder = this.afterSummary(this.store.requireSession(sessionId), given, this.store.listMessages(sessionId));
+    return send(reminder ? `${given}\n\n${reminder}` : given, attachments);
   }
 
   /**
@@ -1086,7 +1144,7 @@ export class Engine {
    */
   private handOverWaiting(sessionId: string, unread: Message[]): void {
     for (const message of unread) {
-      this.steering.get(sessionId)?.(asGiven(message.role, message.text), message.attachments ?? []);
+      this.giveAgent(sessionId, message.role, message.text, message.attachments ?? []);
       this.steered.get(sessionId)?.push(message);
     }
     const queued = this.queuedTexts(sessionId);
@@ -1603,7 +1661,6 @@ export class Engine {
     for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
-    this.alwaysAllowed.delete(sessionId);
     this.toldOfNoChrome.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
@@ -1735,16 +1792,23 @@ export class Engine {
 
   /**
    * Asks the user whether the agent in `sessionId` may make one tool call, and resolves with their answer.
-   * Resolves as a denial if the turn ends or `signal` aborts first.
+   * Resolves as a denial if the turn ends or `signal` aborts first. `ask` is set for a question KerfL asks itself, and
+   * `toolUseId` is the agent's own id of the call.
    */
-  requestApproval(sessionId: string, tool: string, input: unknown, signal?: AbortSignal, ask?: KerflAsk): Promise<ApprovalAnswer> {
+  requestApproval(
+    sessionId: string,
+    tool: string,
+    input: unknown,
+    signal?: AbortSignal,
+    { ask, toolUseId = null }: { ask?: KerflAsk; toolUseId?: string | null } = {},
+  ): Promise<ApprovalAnswer> {
     const session = this.store.requireSession(sessionId);
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
     if (ask) return this.ask(sessionId, tool, ask, signal);
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
     if (this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
-    if (!asksUser && (session.access === "full" || this.alwaysAllowed.get(sessionId)?.has(tool))) return Promise.resolve({ behavior: "allow" });
+    if (!asksUser && (session.access === "full" || this.store.alwaysAllowedTools(sessionId).includes(tool))) return Promise.resolve({ behavior: "allow" });
 
     const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
     const plan = tool === "ExitPlanMode" ? String((input as { plan?: unknown } | null)?.plan ?? "") : undefined;
@@ -1759,7 +1823,7 @@ export class Engine {
       ...(plan !== undefined ? { plan } : {}),
       createdAt: Date.now(),
     };
-    return this.waitForAnswer(request, input, signal);
+    return this.waitForAnswer(request, input, toolUseId, signal);
   }
 
   private ask(sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal): Promise<ApprovalAnswer> {
@@ -1775,28 +1839,34 @@ export class Engine {
       createdAt: Date.now(),
     };
     this.kerflAsks.add(request.id);
-    return this.waitForAnswer(request, {}, signal);
+    return this.waitForAnswer(request, {}, null, signal);
   }
 
-  private waitForAnswer(request: ApprovalRequest, input: unknown, signal?: AbortSignal): Promise<ApprovalAnswer> {
-    const sessionId = request.sessionId;
-    this.approvalInputs.set(request.id, input);
+  private waitForAnswer(request: ApprovalRequest, input: unknown, toolUseId: string | null, signal?: AbortSignal): Promise<ApprovalAnswer> {
+    const { id, sessionId, tool, summary, createdAt } = request;
+    this.approvalInputs.set(id, input);
+    this.store.addCard({ id, sessionId, tool, summary, toolUseId, askedAt: createdAt });
     return new Promise((resolve) => {
-      const settle = (answer: ApprovalAnswer) => {
+      let takeNoticeBack = () => {};
+      const settle = (answer: ApprovalAnswer, ending: CardEnding) => {
         this.approvalInputs.delete(request.id);
         this.kerflAsks.delete(request.id);
         if (!this.approvals.delete(request.id)) return;
+        this.store.endCard(id, ending);
+        takeNoticeBack();
         this.noteActivity(sessionId);
         this.store.setTurnWaitingOnUser(sessionId, this.pendingApprovals(sessionId).length > 0);
         resolve(answer);
         this.emit(sessionId, { kind: "approval_resolved", id: request.id });
         this.changed();
       };
-      this.approvals.set(request.id, { request, settle });
+      this.approvals.set(request.id, { request, settle, waitedMs: 0 });
       this.store.setTurnWaitingOnUser(sessionId, true);
-      signal?.addEventListener("abort", () => settle({ behavior: "deny", message: "The request was cancelled." }), { once: true });
+      const cancelled = () => settle({ behavior: "deny", message: "The request was cancelled." }, this.running.get(sessionId)?.signal.aborted ? "stopped" : "withdrawn");
+      signal?.addEventListener("abort", cancelled, { once: true });
       this.emit(sessionId, { kind: "approval", request });
       this.changed();
+      takeNoticeBack = this.tellLeadOfCard(request);
     });
   }
 
@@ -1815,19 +1885,20 @@ export class Engine {
     const entry = this.approvals.get(approvalId);
     if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
     if (this.kerflAsks.has(approvalId)) {
-      if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." });
-      else entry.settle({ behavior: "allow", ...(decision === "allow_always" ? { always: true } : {}) });
+      if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." }, "refused");
+      else if (decision === "allow_always") entry.settle({ behavior: "allow", always: true }, "always_allowed");
+      else entry.settle({ behavior: "allow" }, "allowed");
       return;
     }
-    if (decision === "allow_always" && entry.request.canAlwaysAllow) {
-      const tools = this.alwaysAllowed.get(sessionId) ?? new Set();
-      tools.add(entry.request.tool);
-      this.alwaysAllowed.set(sessionId, tools);
+    const always = decision === "allow_always" && entry.request.canAlwaysAllow;
+    if (always) {
+      this.store.allowToolAlways(sessionId, entry.request.tool);
+      this.emit(sessionId, { kind: "always_allowed", tools: this.store.alwaysAllowedTools(sessionId) });
     }
     if (decision === "deny") {
       const said = extra.message?.trim();
       const fallback = entry.request.plan !== undefined ? "The user wants to keep planning." : entry.request.questions ? "The user chose not to answer." : "The user denied this action.";
-      entry.settle({ behavior: "deny", message: said ? `${fallback} They said: ${said}` : fallback });
+      entry.settle({ behavior: "deny", message: said ? `${fallback} They said: ${said}` : fallback }, "refused");
       return;
     }
     const input = (this.approvalInputs.get(approvalId) ?? {}) as Record<string, unknown>;
@@ -1837,10 +1908,17 @@ export class Engine {
       this.changed();
     }
     if (entry.request.questions) {
-      entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } });
+      entry.settle({ behavior: "allow", updatedInput: { ...input, answers: extra.answers ?? {} } }, "allowed");
       return;
     }
-    entry.settle({ behavior: "allow", updatedInput: input });
+    entry.settle({ behavior: "allow", updatedInput: input }, always ? "always_allowed" : "allowed");
+  }
+
+  /** Takes back the user's Always allow for a tool in a session, so that its next use asks as before the click. */
+  askAgainFor(sessionId: string, tool: string): void {
+    this.store.requireSession(sessionId);
+    this.store.askAgainFor(sessionId, tool);
+    this.emit(sessionId, { kind: "always_allowed", tools: this.store.alwaysAllowedTools(sessionId) });
   }
 
   /**
@@ -2011,7 +2089,7 @@ export class Engine {
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
       for (const entry of [...this.approvals.values()]) {
-        if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." });
+        if (entry.request.sessionId === sessionId) entry.settle({ behavior: "deny", message: "The turn ended." }, controller.signal.aborted ? "stopped" : "withdrawn");
       }
       if (end === "waiting_for_model_choice") this.waiting.add(sessionId);
       if (end === "failed") this.failed.set(sessionId, Date.now());
@@ -2411,6 +2489,17 @@ export class Engine {
   }
 
   /**
+   * What a message to the agent ends with once the session's conversation was summarized, or null. It goes with every
+   * message and not only the next one, since a later summary may drop it. After a slash command it would be taken for
+   * the command's arguments. A reviewer keeps no notes.
+   */
+  private afterSummary(session: Session, prompt: string, messages: Message[]): string | null {
+    if (session.vendor !== "claude" || session.reviewOf || prompt.startsWith("/")) return null;
+    if (!messages.some(({ role, text }) => role === "system" && COMPACTED_NOTE.test(text))) return null;
+    return memoryReminder(this.account(session.accountId), this.config.accounts, session.cwd);
+  }
+
+  /**
    * Runs one attempt on the session's current account, or moves to another same-vendor account and asks for a retry.
    * `cutOff` says where the attempt before it left off, when this one takes over from it.
    */
@@ -2441,7 +2530,9 @@ export class Engine {
 
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
-    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const messages = this.store.listMessages(sessionId);
+    const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const reminder = this.afterSummary(session, prompt, messages);
     const steered: Message[] = [];
     this.steered.set(sessionId, steered);
     this.onlyWaiting.delete(sessionId);
@@ -2460,7 +2551,7 @@ export class Engine {
     const news = prompt.startsWith("/") ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
     const result = await driver.runTurn({
       ...setup,
-      prompt: withCatchUp(news ? `${prompt}\n\n${news}` : prompt, unseen),
+      prompt: [withCatchUp(prompt, unseen), news, reminder].filter((part) => part !== null).join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),

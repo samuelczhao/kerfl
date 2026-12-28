@@ -11,7 +11,7 @@ import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent,
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
-import { accountWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
+import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
 import { settledEnd } from "./settled.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -50,6 +50,8 @@ interface SessionDetail {
   messages: Message[];
   toolCalls: ToolCall[];
   approvals: ApprovalRequest[];
+  /** The tools the user clicked Always allow for in this session. */
+  alwaysAllowed: string[];
   running: boolean;
   /** When the running turn started, in ms. */
   since: number | null;
@@ -550,6 +552,34 @@ function renderSelects(): void {
   fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
   if (current) accessSelect.value = current.access;
+}
+
+/** What an entry of the access menu that takes back an Always allow starts with, before the tool's name. */
+const ASK_AGAIN = "ask-again:";
+
+/** Lists the tools always allowed in the open session at the end of its access menu, where a pick has KerfL ask again. */
+function showAlwaysAllowed(tools: string[]): void {
+  accessSelect.querySelector("optgroup")?.remove();
+  if (tools.length === 0) return;
+  const group = el("optgroup");
+  group.label = "Always allowed here";
+  for (const tool of tools) {
+    const option = el("option", undefined, `Ask again for ${toolTitle(tool)}`);
+    option.value = ASK_AGAIN + tool;
+    group.append(option);
+  }
+  accessSelect.append(group);
+}
+
+async function askAgainFor(tool: string): Promise<void> {
+  if (!current) return;
+  accessSelect.value = current.access;
+  try {
+    await api(`/api/sessions/${current.id}/always-allowed/${encodeURIComponent(tool)}`, "DELETE");
+    note(`${toolTitle(tool)} is no longer always allowed here.`);
+  } catch (error) {
+    note(errorText(error));
+  }
 }
 
 const contextMeter = $("context-meter");
@@ -2691,6 +2721,8 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "approval_resolved") {
     approvals = approvals.filter((request) => request.id !== event.id);
     renderApprovals();
+  } else if (event.kind === "always_allowed") {
+    showAlwaysAllowed(event.tools);
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
   } else if (event.kind === "queue") {
@@ -3014,6 +3046,7 @@ function forgetSession(session: SessionRow): void {
   running = false;
   terminalOpen = false;
   approvals = [];
+  showAlwaysAllowed([]);
   queued = [];
   todos = [];
   items = [];
@@ -3088,6 +3121,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   workingSince = data.since ?? 0;
   resetLiveView();
   approvals = data.approvals;
+  showAlwaysAllowed(data.alwaysAllowed ?? []);
   queued = data.queued ?? [];
   todos = data.todos ?? [];
   items = data.items ?? [];
@@ -3914,7 +3948,11 @@ modelSelect.addEventListener("change", () => {
 });
 
 effortSelect.addEventListener("change", () => void patchSession({ effort: (effortSelect.value || null) as Session["effort"] }));
-accessSelect.addEventListener("change", () => void patchSession({ access: accessSelect.value as Session["access"] }));
+accessSelect.addEventListener("change", () => {
+  const picked = accessSelect.value;
+  if (picked.startsWith(ASK_AGAIN)) void askAgainFor(picked.slice(ASK_AGAIN.length));
+  else void patchSession({ access: picked as Session["access"] });
+});
 
 /** The modes ⇧Tab steps through, in Claude Code's order; read-only and full access are picked by hand. */
 const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];
@@ -4243,6 +4281,9 @@ const REPORT_SETTLE_MS = 2000;
 const REPORT_EVERY_MS = 60_000;
 /** A start time typed or picked counts once the field has not changed for this long, on Enter, or when the user leaves it. */
 const START_SETTLE_MS = 800;
+/** How many cards that held a session up the report names, and what it calls those that ask for no tool. */
+const CARDS_SHOWN = 6;
+const CARD_KINDS: Record<string, string> = { AskUserQuestion: "Question", ExitPlanMode: "Plan" };
 const GROUP_DOTS: Record<ReportGroup, string> = { needs_you: "amber", stuck: "red", finished: "green", working: "working" };
 
 const presence = () => readPresence(localStorage.getItem(PRESENCE_KEY));
@@ -4525,20 +4566,31 @@ function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, 
   return node;
 }
 
+/** A row under the entries that says one thing about a session and opens it. */
+function reportLink(sessionId: string, title: string, reason: string): HTMLElement {
+  const row = el("button", "attention-row");
+  row.type = "button";
+  row.dataset.session = sessionId;
+  const words = el("span", "grow");
+  words.append(el("span", "title", title), el("span", "reason", reason));
+  row.append(el("span", "dot"), words);
+  row.addEventListener("click", () => void openSession(sessionId));
+  return row;
+}
+
 /** What has waited since before the report's start, as rows that open the session. */
 function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
   if (earlier.length === 0) return [];
-  const rows = earlier.map((item) => {
-    const row = el("button", "attention-row");
-    row.type = "button";
-    row.dataset.session = item.id;
-    const words = el("span", "grow");
-    words.append(el("span", "title", item.title), el("span", "reason", `${item.state} Since ${when(item.at)}.`));
-    row.append(el("span", "dot"), words);
-    row.addEventListener("click", () => void openSession(item.id));
-    return row;
-  });
-  return [el("h2", undefined, "Waiting since before that"), ...rows];
+  return [el("h2", undefined, "Waiting since before that"), ...earlier.map((item) => reportLink(item.id, item.title, `${item.state} Since ${when(item.at)}.`))];
+}
+
+/** The cards that held a session up, each as a row that opens it. The engine's `/api/cards` lists every card. */
+function cardRows(cards: MorningReport["cards"]): HTMLElement[] {
+  if (cards.length === 0) return [];
+  // The command comes last, since a long one is cut off at the edge.
+  const rows = cards.slice(0, CARDS_SHOWN).map((card) => reportLink(card.sessionId, card.title, `${cardWords(card)} Asked ${when(card.askedAt)}. ${CARD_KINDS[card.tool] ?? toolTitle(card.tool)}: ${card.summary}`));
+  const more = cards.length - rows.length;
+  return [el("h2", undefined, "Held up by a card"), ...rows, ...(more > 0 ? [el("p", "more", `And ${more} more before that.`)] : [])];
 }
 
 function renderReport(): void {
@@ -4551,7 +4603,7 @@ function renderReport(): void {
     return inGroup.length > 0 ? [el("h2", undefined, GROUP_TITLES[group]), ...inGroup.map((entry) => reportEntry(entry, cards))] : [];
   });
   const nothing = el("p", "empty", "No session did anything in that time. Pick an earlier start to see more.");
-  showRows(reportList, [...(entries.length > 0 ? groups : [nothing]), ...earlierRows(earlier)]);
+  showRows(reportList, [...(entries.length > 0 ? groups : [nothing]), ...cardRows(report.cards), ...earlierRows(earlier)]);
   reportCards = cards;
   // A card that is kept moves into the entry drawn anew, which takes the focus from it.
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
