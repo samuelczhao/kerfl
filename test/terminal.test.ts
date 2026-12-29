@@ -83,7 +83,7 @@ test("reading a Claude conversation back keeps typed prompts and replies after t
   expect(await claudeTurnsSince(reader, "missing", 0)).toBeNull();
 });
 
-const config: Config = { port: 0, accounts: [{ id: "claude-a", vendor: "claude" }, { id: "codex-a", vendor: "codex" }] };
+const config: Config = { port: 0, accounts: [{ id: "claude-a", vendor: "claude" }, { id: "codex-a", vendor: "codex", configDir: "/nowhere/codex-a" }] };
 
 function terminalEngine(turns: NativeTurn[] | null) {
   const store = new Store(":memory:");
@@ -406,7 +406,7 @@ test("checking usage takes a reading on each logged-in account and clears a limi
       return { outcome: { status: "ok" }, usage: { window: "seven_day", utilization: 0.4, resetsAt: 1797728400 } };
     },
   };
-  const accounts: Account[] = [...twoClaudes, { id: "claude-c", vendor: "claude", configDir: "/tmp/claude-c" }, { id: "codex-a", vendor: "codex" }];
+  const accounts: Account[] = [...twoClaudes, { id: "claude-c", vendor: "claude", configDir: "/tmp/claude-c" }, { id: "codex-a", vendor: "codex", configDir: "/nowhere/codex-a" }];
   const engine = new Engine(store, { port: 0, accounts }, { claude });
   const session = store.createSession({ title: "Other", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "ask" });
   await engine.leaveAccount(session.id, { status: "limit", resetsAt: null, detail: "limit" });

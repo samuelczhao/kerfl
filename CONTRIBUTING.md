@@ -31,11 +31,16 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
 | Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
 | The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
+| Reading web pages: the tool, its limits, and the processes each page gets | `src/server/page-reader.ts`, `src/server/page-processes.ts` |
+| What that process does: download, windowless browser, steps, and what is left to Chrome | `src/server/page-read.ts` |
+| Which addresses may be opened, and HTML turned into Markdown | `src/server/page-address.ts`, `src/server/page-text.ts` |
 | Computer use: which apps a session may use, and how far | `src/server/computer.ts` |
 | Which apps count as browsers, or as websites saved from one, by what macOS and the apps themselves say | `src/server/browsers.ts` |
 | Who signed an app, whether it still is as they signed it, and which app a disguised copy really is | `src/server/origins.ts`, and `src/server/programs.ts` for what runs in a process |
 | The command-line sign-ins KerfL knows, the notice when one has run out, and what the sessions hear | `src/server/sign-ins.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
+| Accounts on a gateway: which they are, what they run, who may put sessions there, and what its refusals mean | `src/server/gateway.ts` |
+| Keys that `config.json` only names: looking them up, and keeping them out of what a CLI prints | `src/server/secrets.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
 | A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
@@ -83,7 +88,7 @@ macOS goes by them too.
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About half a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report, a sign-in that ran out. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 

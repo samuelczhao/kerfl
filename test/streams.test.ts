@@ -58,6 +58,16 @@ test("Codex: messages, commands and the thread id are read from the event stream
   expect(events.map((event) => event.type)).toEqual(["tool", "tool_result", "text"]);
 });
 
+test("Codex: a remark that is no failure, such as on a model it does not know, shows its words as a step", () => {
+  const events: AgentEvent[] = [];
+  const stream = new CodexStream((event) => events.push(event));
+  const message = "Model metadata for `made-up/large` not found. Defaulting to fallback metadata.";
+  stream.push(JSON.stringify({ type: "item.completed", item: { id: "i1", type: "error", message } }));
+
+  expect(events[0]).toMatchObject({ type: "tool", name: "error", summary: message });
+  expect(stream.outcome(cleanExit)).toEqual({ status: "ok" });
+});
+
 test("Codex: a failed turn that mentions the usage limit counts as out of usage", () => {
   const stream = new CodexStream(() => {});
   stream.push(JSON.stringify({ type: "turn.failed", error: { message: "You've hit your usage limit. Try again later." } }));
@@ -89,7 +99,7 @@ test("catch-up leaves the prompt alone when nothing was missed", () => {
 test("the next account is chosen within the same vendor only", () => {
   const accounts: Account[] = [
     { id: "claude-a", vendor: "claude", label: "A" },
-    { id: "codex-a", vendor: "codex", label: "C" },
+    { id: "codex-a", vendor: "codex", label: "C", configDir: "/nowhere/codex-a" },
     { id: "claude-b", vendor: "claude", label: "B" },
   ];
 

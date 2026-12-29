@@ -143,6 +143,41 @@ test("skips a session whose conversation file is in no account folder", async ()
   const result = await importClaudeAppSessions(store, [{ id: "empty", vendor: "claude", configDir: mkdtempSync(join(tmpdir(), "kerfl-empty-")) }], await listClaudeAppSessions(app), () => false);
   expect(result.opened).toBe(0);
   expect(result.skipped.map((skip) => skip.title)).toEqual(["Parent", "Child"]);
+  expect(result.skipped[0]!.reason).toBe("its conversation file is not in any Claude account folder");
+});
+
+test("a login that is kept out of the pool is looked through like any other, also when every login is", async () => {
+  const { app, accounts } = fixture();
+  const sessions = await listClaudeAppSessions(app);
+  const alone: Account = { ...accounts[0]!, id: "kept", failover: false };
+  const other: Account = { id: "claude-b", vendor: "claude", configDir: mkdtempSync(join(tmpdir(), "kerfl-empty-")) };
+  for (const logins of [[alone], [other, alone], [alone, { ...other, failover: false }]]) {
+    const store = new Store(":memory:");
+    expect(await importClaudeAppSessions(store, logins, sessions, () => false)).toEqual({ opened: 2, updated: 0, skipped: [] });
+    expect(store.listSessions().map(({ accountId }) => accountId)).toEqual(["kept", "kept"]);
+  }
+  // Two logins can share a folder. The session goes to the one it can move away from.
+  const store = new Store(":memory:");
+  await importClaudeAppSessions(store, [alone, { ...accounts[0]!, id: "pooled" }], sessions, () => false);
+  expect(store.listSessions().map(({ accountId }) => accountId)).toEqual(["pooled", "pooled"]);
+});
+
+test("a conversation that is only in the folder of an account on a gateway is left out, and the reason says so", async () => {
+  const { app, accounts } = fixture();
+  const sessions = await listClaudeAppSessions(app);
+  const env = { ANTHROPIC_BASE_URL: "https://gateway.example/api" };
+  const login: Account = { id: "claude-b", vendor: "claude", configDir: mkdtempSync(join(tmpdir(), "kerfl-empty-")) };
+  for (const failover of [undefined, true]) {
+    const gateway: Account = { ...accounts[0]!, id: "router", label: "Router", env, failover };
+    const store = new Store(":memory:");
+    const { opened, skipped } = await importClaudeAppSessions(store, [gateway, login], sessions, () => false);
+    expect(opened).toBe(0);
+    const reason = "its conversation file is only in the folder of Router, which goes through a gateway, and KerfL brings none over from there";
+    expect(skipped).toEqual([{ title: "Parent", reason }, { title: "Child", reason }]);
+    // In a login's folder too, it is brought over from there.
+    expect((await importClaudeAppSessions(store, [gateway, ...accounts], sessions, () => false)).opened).toBe(2);
+    expect(store.listSessions().map(({ accountId }) => accountId)).toEqual(["claude-a", "claude-a"]);
+  }
 });
 
 test("reading a conversation keeps its tool steps after the message they answered, and typed text sent with a picture", () => {

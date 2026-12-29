@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CHROME_SERVER, chromeServerConfig } from "../chrome.ts";
+import { kerflHome } from "../config.ts";
+import { smallModel } from "../defaults.ts";
 import { noteLeaving, startEarly, type Command } from "../early.ts";
+import { gatewayOf, gatewayTrouble, hasAuto, realModels, type Gateway } from "../gateway.ts";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
 import { ASK_FIRST } from "../roles.ts";
+import { PieceByPiece, wasLookedUp } from "../secrets.ts";
 import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
@@ -62,14 +66,21 @@ const AUTO_MODE = {
 };
 export const AUTO_MODE_SETTINGS = JSON.stringify(AUTO_MODE);
 
+/**
+ * For an account without Auto (see `hasAuto`). Claude Code would use auto mode's judge in plan mode too, and let what it
+ * passes run while the user has only asked for a plan.
+ */
+const NO_AUTO_MODE = { disableAutoMode: "disable" };
+
 const HOOK_TIMEOUT_SECONDS = 5;
 
 /**
- * Auto mode's rules, KerfL's hook on Bash calls when there is a server to answer it (see `bashHookReply`), and the
+ * Auto mode's rules, or its switch where the account has no Auto, KerfL's hook on Bash calls when there is a server to answer it (see `bashHookReply`), and the
  * real path of the memory folder when there is one (see `realMemoryFolder`).
  */
-export function turnSettings(toolServerUrl: string | null, memoryFolder: string | null = null): string {
-  const settings = memoryFolder ? { ...AUTO_MODE, autoMemoryDirectory: memoryFolder } : AUTO_MODE;
+export function turnSettings(toolServerUrl: string | null, memoryFolder: string | null = null, auto = true): string {
+  const mode = auto ? AUTO_MODE : NO_AUTO_MODE;
+  const settings = memoryFolder ? { ...mode, autoMemoryDirectory: memoryFolder } : mode;
   if (!toolServerUrl) return JSON.stringify(settings);
   const hook = { type: "http", url: new URL("/hooks/bash", toolServerUrl).href, timeout: HOOK_TIMEOUT_SECONDS };
   return JSON.stringify({ ...settings, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [hook] }] } });
@@ -94,9 +105,9 @@ function chromeArgs(chrome: ChromeRoute | undefined): string[] {
 }
 
 /** Auto mode's settings go in whatever the mode, so a switch to auto in the middle of a turn uses them too. */
-function modeArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null): string[] {
+function modeArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null, auto: boolean): string[] {
   const mode = access === "full" ? "bypassPermissions" : cliMode(access);
-  return ["--permission-mode", mode, "--settings", turnSettings(toolServerUrl, memoryFolder)];
+  return ["--permission-mode", mode, "--settings", turnSettings(toolServerUrl, memoryFolder, auto)];
 }
 
 function cliMode(access: Exclude<Access, "full">): string {
@@ -114,7 +125,6 @@ function modeRequest(access: Access): string | null {
   return `${JSON.stringify({ type: "control_request", request_id: `kerfl-mode-${crypto.randomUUID()}`, request })}\n`;
 }
 
-const TITLE_MODEL = "haiku";
 const TITLE_INPUT_CHARS = 2000;
 const TITLE_MAX_CHARS = 60;
 const TITLE_PROMPT =
@@ -211,8 +221,8 @@ export function scratchFolders(): string[] {
 }
 
 /** With no tool server to carry the question to the user, anything that would ask is refused instead. */
-function permissionArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null): string[] {
-  const mode = modeArgs(access, toolServerUrl, memoryFolder);
+function permissionArgs(access: Access, toolServerUrl: string | null, memoryFolder: string | null, auto: boolean): string[] {
+  const mode = modeArgs(access, toolServerUrl, memoryFolder, auto);
   if (!toolServerUrl) return access === "full" ? mode : [...mode, "--permission-prompts", "none"];
   return [...mode, "--permission-prompt-tool", APPROVAL_TOOL];
 }
@@ -244,6 +254,31 @@ const WAIT_OUT_OVERLOAD = {
 /** The try at which an overload has lasted about 10 seconds and is worth telling the user about. */
 const OVERLOAD_NOTICE_ATTEMPT = 5;
 
+/** A gateway that is busy may have no company left that serves the model, which hours of waiting do not change. */
+const GATEWAY_WAIT_MINUTES = 30;
+/** The try after which a key a gateway does not know is taken for wrong, a few seconds in; Claude Code goes on for 3 minutes. */
+const WRONG_KEY_ATTEMPT = 3;
+
+/** What Claude Code writes around a gateway's words when it passes them on, and what it says when it keeps them to itself. */
+const AROUND_GATEWAY_WORDS = /^(Failed to authenticate\. )?API Error: (Request rejected \(\d+\) · |\d{3} )?| This is a server-side issue, usually temporary[\s\S]*$/g;
+const UNREADABLE_ANSWER = /^API Error: API returned an empty or malformed response/;
+
+/** Claude Code's own keys, which it needs and its agent does not. */
+const OWN_KEYS = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/**
+ * Has Claude Code leave its own key out of the environment of the commands its agent runs, for a gateway's key and for any
+ * that KerfL looked up. It runs the file this names before each command. Its own setting for this,
+ * `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, would also change what the agent may do without asking.
+ */
+function withoutOwnKeys(account: Account): Record<string, string> {
+  if (!gatewayOf(account) && !OWN_KEYS.some((name) => wasLookedUp(account.env?.[name]))) return {};
+  const path = join(kerflHome(), "no-keys.sh");
+  const script = `unset ${OWN_KEYS.join(" ")}\n`;
+  if (!existsSync(path) || readFileSync(path, "utf8") !== script) writeFileSync(path, script, { mode: 0o600 });
+  return { CLAUDE_ENV_FILE: path };
+}
+
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
@@ -267,10 +302,14 @@ export class ClaudeStream {
    * up while background tasks run but answers none of them, so the turn has to be cut off here.
    */
   refused: AccountTrouble | null = null;
+  /** Keeps a key out of the reply while it is still being written, when a piece may hold only half of it. */
+  private readonly pieces = new PieceByPiece();
+  /** Set once a gateway turned the agent's own request away, which ends the turn for the same reason. */
+  turnedAway: TurnOutcome | null = null;
   /** The background tasks that were still running when the account turned the agent away. */
   lostTasks = 0;
   private limit: { resetsAt: number | null; detail: string } | null = null;
-  private result: { isError: boolean; text: string } | null = null;
+  private result: { isError: boolean; text: string; status: number | null } | null = null;
   private sent = 1;
   private results = 0;
   private taken = 0;
@@ -300,6 +339,8 @@ export class ClaudeStream {
     private readonly wakeGraceMs = WAKE_GRACE_MS,
     private readonly onCommand: (run: CommandRun) => void = () => {},
     private readonly onMoreNews: () => void = () => {},
+    /** The gateway the account goes through, with the real name of the model that is asked for there. */
+    private readonly through: { gateway: Gateway; model: string | null } | null = null,
   ) {}
 
   /** Hands the reply written so far to `onReply`, when there is one, so it is saved before whatever comes next. */
@@ -345,7 +386,8 @@ export class ClaudeStream {
       } else if (event.subtype === "task_notification" && !UNANSWERED_TASK_ENDS.has(String(event.status)) && !this.openCalls.has(event.tool_use_id)) {
         this.finishedMidAnswer = true;
       }
-      if (event.subtype === "api_retry" && event.error === "overloaded" && event.attempt >= OVERLOAD_NOTICE_ATTEMPT && !this.toldOverloaded) {
+      if (event.subtype === "api_retry" && this.through) this.gatewayRetry(event.error_status, event.attempt);
+      else if (event.subtype === "api_retry" && event.error === "overloaded" && event.attempt >= OVERLOAD_NOTICE_ATTEMPT && !this.toldOverloaded) {
         this.toldOverloaded = true;
         this.onEvent({ type: "notice", text: `The API is overloaded. This turn keeps trying for up to ${OVERLOAD_WAIT_HOURS} hours.` });
       }
@@ -365,9 +407,11 @@ export class ClaudeStream {
       if (parent.parent) return;
       if (streamed.type === "message_start" && this.compaction === "unknown") this.compaction = "due";
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
-        this.onEvent({ type: "text_delta", text: String(streamed.delta.text) });
-      } else if (streamed.type === "content_block_start" && streamed.content_block?.type === "thinking") {
-        this.onEvent({ type: "thinking" });
+        const text = this.pieces.push(String(streamed.delta.text));
+        if (text) this.onEvent({ type: "text_delta", text });
+      } else if (streamed.type === "content_block_start") {
+        this.pieces.reset();
+        if (streamed.content_block?.type === "thinking") this.onEvent({ type: "thinking" });
       }
     } else if (event.type === "assistant") {
       if (event.message?.model === "<synthetic>") {
@@ -382,6 +426,7 @@ export class ClaudeStream {
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
           if (!parent.parent) {
+            this.pieces.reset();
             this.text += (this.text ? "\n\n" : "") + block.text;
             this.said = true;
           }
@@ -442,7 +487,7 @@ export class ClaudeStream {
     } else if (event.type === "system" && event.subtype === "informational" && event.content) {
       this.onEvent({ type: "notice", text: truncate(String(event.content), 300) });
     } else if (event.type === "result") {
-      this.result = { isError: Boolean(event.is_error), text: String(event.result ?? "") };
+      this.result = { isError: Boolean(event.is_error), text: String(event.result ?? ""), status: typeof event.api_error_status === "number" ? event.api_error_status : null };
       if (!this.result.isError && !this.said && this.synthetic.trim()) {
         this.text = this.synthetic;
         this.said = true;
@@ -457,7 +502,9 @@ export class ClaudeStream {
         this.onEvent({ type: "context", used: this.context.used, window });
       }
       this.refused = this.result.isError ? this.refusal(this.result.text) : null;
-      if (this.refused) {
+      const trouble = this.gatewayRefusal();
+      if (trouble?.gateway === "refused") this.turnedAway = trouble;
+      if (this.refused || this.turnedAway) {
         this.lostTasks = this.backgroundTasks;
         if (this.lostTasks > 0) this.onEvent({ type: "background", tasks: 0, idle: false });
         this.endInput();
@@ -559,17 +606,46 @@ export class ClaudeStream {
   /** The account trouble behind a failed result, or null when it failed for another reason. */
   private refusal(errorText: string): AccountTrouble | null {
     if (this.limit) return { status: "limit", ...this.limit };
+    if (this.through) return null;
     if (LIMIT_TEXT.test(errorText)) return { status: "limit", resetsAt: null, detail: errorText };
     if (LOGGED_OUT_TEXT.test(errorText)) return { status: "logged_out", detail: errorText };
     return null;
   }
 
+  /** What went wrong at the gateway when the last result is its no, and null for any other result. */
+  private gatewayRefusal(): Extract<TurnOutcome, { status: "error" }> | null {
+    if (!this.through || !this.result?.isError || this.limit) return null;
+    const { text, status } = this.result;
+    if (LOGGED_OUT_TEXT.test(text) && status === null) {
+      return { status: "error", detail: "Claude Code found no key for the gateway. Give the account ANTHROPIC_AUTH_TOKEN in config.json.", gateway: "refused" };
+    }
+    if (status === null && !UNREADABLE_ANSWER.test(text)) return null;
+    const passedOn = status !== null && text.includes("API Error:") ? text.replace(AROUND_GATEWAY_WORDS, "") : "";
+    return gatewayTrouble({ status, said: passedOn, model: this.through.model }, this.through.gateway);
+  }
+
+  /** Claude Code asks a gateway again after most kinds of no, and prints nothing but the status meanwhile. */
+  private gatewayRetry(status: unknown, attempt: number): void {
+    if (typeof status !== "number") return;
+    if (status === 401 && attempt >= WRONG_KEY_ATTEMPT) {
+      this.turnedAway = gatewayTrouble({ status, said: "", model: this.through!.model }, this.through!.gateway);
+    } else if ((status === 429 || status >= 500) && attempt >= OVERLOAD_NOTICE_ATTEMPT && !this.toldOverloaded) {
+      this.toldOverloaded = true;
+      const what = status === 429 ? "The gateway's rate limit is reached" : "The gateway, or the company behind it, is failing";
+      this.onEvent({ type: "notice", text: `${what} (${status}). This turn keeps trying for up to ${GATEWAY_WAIT_MINUTES} minutes.` });
+    }
+  }
+
   outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
     if (exit.aborted) return { status: "stopped" };
     if (this.refused) return this.refused;
+    if (this.turnedAway) return this.turnedAway;
     if (this.limit) return { status: "limit", ...this.limit };
     const errorText = this.result?.isError ? this.result.text : "";
     const evidence = `${errorText}\n${exit.stderrTail}`;
+    if (this.through && (this.result?.isError || exit.exitCode !== 0)) {
+      return this.gatewayRefusal() ?? { status: "error", detail: truncate(errorText || exit.stderrTail || `claude exited ${exit.exitCode}`, 600) };
+    }
     if (this.result?.isError || exit.exitCode !== 0) {
       if (LOGGED_OUT_TEXT.test(evidence)) return { status: "logged_out", detail: errorText || "Not logged in" };
       return { status: "error", detail: truncate(errorText || exit.stderrTail || `claude exited ${exit.exitCode}`, 600) };
@@ -623,7 +699,8 @@ const LOCAL_COMMAND_TEXT = /^<(command-|local-command-|bash-|task-notification)/
  */
 export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand {
   const cmd = ["claude", "--permission-mode", TERMINAL_MODE[request.access]];
-  if (request.access === "auto") cmd.push("--settings", AUTO_MODE_SETTINGS);
+  if (!hasAuto(request.account)) cmd.push("--settings", JSON.stringify(NO_AUTO_MODE));
+  else if (request.access === "auto") cmd.push("--settings", AUTO_MODE_SETTINGS);
   let nativeSessionId = request.nativeSessionId;
   if (!nativeSessionId || request.forkNative) {
     const fresh = randomUUID();
@@ -640,7 +717,7 @@ export function claudeTerminalCommand(request: TerminalRequest): TerminalCommand
   cmd.push(...chromeArgs(request.chrome));
   if (request.catchUp) cmd.push("--", request.catchUp);
   // KerfL moves conversations between accounts itself, so Claude Code need not stop to ask whose this one is.
-  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
+  const extra: Record<string, string> = { TERM: "xterm-256color", COLORTERM: "truecolor", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1", ...withoutOwnKeys(request.account) };
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   return { cmd, env: childEnv(request.account, extra), nativeSessionId };
 }
@@ -665,9 +742,11 @@ const TROUBLE_TAIL_BYTES = 512 * 1024;
 
 /**
  * Looks at the end of a Claude Code conversation file for the entry Claude Code writes when the plan's
- * usage limit rejects a request, or when the login is gone.
+ * usage limit rejects a request, or when the login is gone. A gateway has neither: there Claude Code writes the latter
+ * for a key whose spending limit is reached, and the app itself shows why.
  */
 export async function claudeAccountTrouble(account: Account, nativeSessionId: string, sinceMs: number): Promise<AccountTrouble | null> {
+  if (gatewayOf(account)) return null;
   const path = await claudeSessionFile(account, nativeSessionId);
   if (!path) return null;
   const file = Bun.file(path);
@@ -824,7 +903,7 @@ export function parseClaudeCommands(line: string): SlashCommand[] | null {
     });
 }
 
-/** One answer from a small model with no tools, settings or saved session: `input` goes in as JSON, as data. */
+/** One answer from the account's small model (see `smallModel`) with no tools, settings or saved session: `input` goes in as JSON, as data. */
 async function askSmallModel(account: Account, systemPrompt: string, input: unknown, signal: AbortSignal): Promise<string | null> {
   let answer: string | null = null;
   await runLines({
@@ -832,7 +911,7 @@ async function askSmallModel(account: Account, systemPrompt: string, input: unkn
       "claude",
       "-p",
       "--model",
-      TITLE_MODEL,
+      smallModel(account),
       "--output-format",
       "json",
       "--no-session-persistence",
@@ -868,7 +947,9 @@ const REVIEWER_ARGS = ["--strict-mcp-config", "--tools", "Bash,Read,Grep,Glob,We
 /** What a turn's process is started with. The prompt is not in it: that goes to the process's stdin. */
 function turnCommand(request: TurnSetup): Command {
   const memoryFolder = realMemoryFolder(request.account, request.cwd);
-  const permissions = request.planOnly ? ["--permission-mode", "plan"] : permissionArgs(request.access, request.toolServerUrl, memoryFolder);
+  const auto = hasAuto(request.account);
+  const planOnly = ["--permission-mode", "plan", ...(auto ? [] : ["--settings", JSON.stringify(NO_AUTO_MODE)])];
+  const permissions = request.planOnly ? planOnly : permissionArgs(request.access, request.toolServerUrl, memoryFolder, auto);
   const cmd = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--replay-user-messages", "--verbose", ...(request.reviewedFolders ? REVIEWER_ARGS : chromeArgs(request.chrome)), ...permissions];
   for (const folder of scratchFolders()) cmd.push("--add-dir", folder);
   if (request.model) cmd.push("--model", request.model);
@@ -880,7 +961,8 @@ function turnCommand(request: TurnSetup): Command {
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-  const extra: Record<string, string> = request.planOnly ? {} : { ...WAIT_OUT_OVERLOAD };
+  const extra: Record<string, string> = { ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
+  if (!request.planOnly && gatewayOf(request.account)) extra.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(GATEWAY_WAIT_MINUTES * 60 * 1000);
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   // A reviewer is not to know what the agent it reviews has noted for later sessions.
   if (request.reviewedFolders) extra.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
@@ -907,7 +989,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       if (event.type === "usage") usage = { window: event.window, utilization: event.utilization, resetsAt: event.resetsAt };
     });
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "plan"];
-    cmd.push("--model", "haiku", "--effort", "low", "--tools", "", "--no-session-persistence");
+    cmd.push("--model", smallModel(account), "--effort", "low", "--tools", "", "--no-session-persistence");
     const exit = await runLines({
       cmd,
       cwd: tmpdir(),
@@ -958,7 +1040,9 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       request.onSteerable?.(null);
       request.onAccessSetter?.(null);
     };
-    const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand, request.onMoreNews);
+    const gateway = gatewayOf(request.account);
+    const through = gateway && { gateway, model: realModels(request.account)[request.model ?? ""] ?? request.model };
+    const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand, request.onMoreNews, through);
     const exit = await runLines({
       ...turnCommand(request),
       stdin: userLine(request.prompt, request.attachments),
@@ -970,7 +1054,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
         if (ask) pipe?.write(ask);
       },
       finished: () => stream.done,
-      cutOff: () => stream.refused !== null,
+      cutOff: () => stream.refused !== null || stream.turnedAway !== null,
       keepStdinOpen: (opened) => {
         pipe = opened;
         request.onSteerable?.((text, attachments) => {

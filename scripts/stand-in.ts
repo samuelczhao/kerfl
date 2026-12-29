@@ -101,6 +101,7 @@ export function seed(): void {
  * asks for approval first, "ask to edit" does so for an edit, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
  * "needs aws" runs a command that finds that the AWS sign-in has run out. "use apps" asks for two desktop apps.
+ * "spend it all" is turned away as a gateway without credit left does it.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
  */
@@ -116,7 +117,8 @@ if (process.argv.includes("--claude-in-chrome-mcp")) {
   }
   process.exit(0);
 }
-const mcpAt = process.argv.indexOf("--mcp-config");
+// KerfL's own tools come last: an account without a browser of its own gets one lent in a config before them.
+const mcpAt = process.argv.lastIndexOf("--mcp-config");
 if (!process.argv.includes("-p") && !process.argv.includes("--print")) { console.log("fake terminal ready"); process.stdin.on("data", (d) => console.log("typed:" + String(d).trim())); await new Promise(() => {}); }
 const callTool = async (name, args) => {
   const url = JSON.parse(process.argv[mcpAt + 1]).mcpServers.kerfl.url;
@@ -153,6 +155,10 @@ const answer = async (line) => {
     out({ type: "system", subtype: "init" });
   }
   if (said.includes("slowly")) await Bun.sleep(1500);
+  if (said.includes("spend it all")) {
+    out({ type: "result", subtype: "success", is_error: true, api_error_status: 402, result: "API Error: 402 Insufficient credits." });
+    return;
+  }
   if (/ask me|ask to edit/.test(said)) {
     const [name, input] = said.includes("ask me") ? ["Bash", { command: "touch approved.txt", description: "Touch a file" }] : ["Edit", { file_path: "approved.txt", old_string: "a", new_string: "b" }];
     out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "ask1", name, input }] } });
@@ -287,11 +293,23 @@ export function writePowerTools(folder: string): string {
   return folder;
 }
 
+/** An account that runs other models through a gateway. Nothing listens at its address, and the stand-in does not go there. */
+const GATEWAY_ENV = {
+  ANTHROPIC_BASE_URL: "https://gateway.example/api",
+  ANTHROPIC_AUTH_TOKEN: "made-up",
+  ANTHROPIC_DEFAULT_OPUS_MODEL: "made-up/large",
+  ANTHROPIC_DEFAULT_SONNET_MODEL: "made-up/large",
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up/small",
+};
+
+/** A login that runs a model of its own under one of the names, as with a pinned version. */
+const PINNED_ENV = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up-haiku" };
+
 /** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
 export async function startEngine(binary: string, home: string) {
   seed();
   const port = freePort();
-  const accounts = [...["a", "b", "c"].map((id) => ({ id, vendor: "claude" })), { id: "x", vendor: "codex" }];
+  const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
   for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL], ["screen", fakeScreen(home)]] as const) {

@@ -15,16 +15,21 @@ export type Access = (typeof ACCESS_LEVELS)[number];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+/** Where a value comes from that is not to be written down: an item in the login Keychain, or a variable of the engine's own environment. */
+export type SecretSource = { keychain: string } | { variable: string };
+
 /**
- * One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key.
- * `label` names an account that has no login email to show, such as an API key.
+ * One login or API key for one vendor. `configDir` selects an account login; `env` carries an API key, or says where it
+ * is kept (see `withSecrets`). `label` names an account that has no login email to show, such as an API key.
  */
 export interface Account {
   id: string;
   vendor: Vendor;
   label?: string;
   configDir?: string;
-  env?: Record<string, string>;
+  env?: Record<string, string | SecretSource>;
+  /** Whether sessions may move to this account and away from it by themselves. Left out, all but a gateway's may (see `inPool`). */
+  failover?: boolean;
 }
 
 /** Who an account is logged in as, as far as its vendor's tooling says; null where it cannot be told. */
@@ -64,7 +69,11 @@ export type TurnOutcome =
   | { status: "ok" }
   | { status: "limit"; resetsAt: number | null; detail: string }
   | { status: "logged_out"; detail: string }
-  | { status: "error"; detail: string }
+  /**
+   * `gateway` is set when the answer came from a gateway (see `Gateway`), in KerfL's own words: `refused` when the account
+   * cannot go on there, for lack of credit, its rate limit or its key, and `failed` for any other trouble.
+   */
+  | { status: "error"; detail: string; gateway?: "refused" | "failed" }
   | { status: "stopped" };
 
 /** How much of one plan limit an account has used: `utilization` is 0 to 1, `resetsAt` is epoch seconds. */

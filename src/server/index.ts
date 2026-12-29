@@ -6,8 +6,7 @@ import { KeepAwake } from "./awake.ts";
 import { relay } from "./chrome-relay.ts";
 import { ChromeLogins, RELAY_FLAG } from "./chrome.ts";
 import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
-import { loadConfig, kerflHome } from "./config.ts";
-import { startingModel } from "./defaults.ts";
+import { DEFAULT_PORT, loadConfig, kerflHome } from "./config.ts";
 import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
@@ -20,6 +19,8 @@ import { MacSleep } from "./mac-sleep.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
+import { READ_FLAG, readOnePage } from "./page-read.ts";
+import { PageReader } from "./page-reader.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { SignIns, signInViews } from "./sign-ins.ts";
@@ -27,10 +28,12 @@ import { truncate } from "./spawn.ts";
 import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { TIDY_EVERY_MS, tidySubSessions } from "./tidy.ts";
-import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
+import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Account, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
-// In the app the engine is one compiled file, so it is also what passes a session's browser calls on. That never returns.
+// In the app the engine is one compiled file, so it is also what passes a session's browser calls on and
+// what reads one web page. Neither returns.
 if (process.argv[2] === RELAY_FLAG) await relay(process.argv[3] ?? null);
+if (process.argv[2] === READ_FLAG) await readOnePage();
 
 const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));
@@ -75,6 +78,7 @@ const signIns = new SignIns(store, {
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
+  pages: new PageReader([port, config.port, DEFAULT_PORT]),
   chrome: new ChromeLogins(config.accounts),
   notices,
   signIns,
@@ -204,7 +208,7 @@ async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
     await engine.terminalClosed(sessionId);
     if (await engine.leaveAccount(sessionId, trouble)) {
       await engine.lookForChrome(sessionId);
-      startTerminal(sessionId, size, { continueLastRequest: true });
+      startTerminal(sessionId, size, { continueLastRequest: true, account: await engine.readyAccount(sessionId) });
     } else terminals.release(sessionId, 0);
   } catch (error) {
     console.error(`[${sessionId}]`, error);
@@ -252,7 +256,7 @@ setInterval(() => {
 }, TERMINAL_WATCH_MS);
 
 /** Starts the session's vendor app in a terminal, handing the session back to the engine when the app exits. */
-function startTerminal(sessionId: string, size: TerminalSize, options: { continueLastRequest?: boolean } = {}): void {
+function startTerminal(sessionId: string, size: TerminalSize, options: { continueLastRequest?: boolean; account: Account }): void {
   const command = engine.openTerminal(sessionId, options);
   const closed = () => void engine.terminalClosed(sessionId).catch((error) => console.error(`[${sessionId}]`, error));
   try {
@@ -403,22 +407,17 @@ const server = Bun.serve({
         const input = await body(request);
         const cwd = expandHome(String(input.cwd ?? "").trim() || "~");
         if (!cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) throw new HttpError(400, `Not a folder: ${cwd || "(empty)"}`);
-        const vendor = input.vendor ? asVendor(input.vendor) : config.accounts[0]!.vendor;
-        const account = config.accounts.find((candidate) => (input.accountId ? candidate.id === input.accountId : candidate.vendor === vendor));
-        if (!account || account.vendor !== vendor) throw new HttpError(400, `No ${vendor} account configured.`);
-        const starting = startingModel(vendor, false);
-        return json(
-          store.createSession({
-            title: "New session",
-            cwd,
-            vendor,
-            accountId: account.id,
-            model: typeof input.model === "string" && input.model ? input.model : (starting?.model ?? null),
-            effort: input.effort === undefined ? (starting?.effort ?? null) : asEffort(input.effort),
-            access: input.access ? asAccess(input.access) : "auto",
-          }),
-          201,
-        );
+        const vendor = input.vendor ? asVendor(input.vendor) : undefined;
+        const session = engine.newSession({
+          cwd,
+          vendor,
+          accountId: input.accountId ? String(input.accountId) : undefined,
+          model: typeof input.model === "string" ? input.model : undefined,
+          effort: input.effort === undefined ? undefined : asEffort(input.effort),
+          access: input.access ? asAccess(input.access) : undefined,
+        });
+        if (!session) throw new HttpError(400, `No ${vendor ?? "such"} account configured.`);
+        return json(session, 201);
       }),
     },
 
@@ -449,10 +448,7 @@ const server = Bun.serve({
         if (input.model !== undefined) patch.model = typeof input.model === "string" && input.model ? input.model : null;
         if (input.effort !== undefined) patch.effort = asEffort(input.effort);
         if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim().slice(0, 200);
-        const updated = store.updateSession(request.params.id, patch);
-        if (patch.access) engine.accessChanged(updated.id);
-        engine.notifyChanged();
-        return json(updated);
+        return json(engine.changeSettings(request.params.id, patch));
       }),
       DELETE: handle(async (request) => {
         guardWrite(request);
@@ -844,7 +840,8 @@ const server = Bun.serve({
         else if (!movingTerminals.has(sessionId)) {
           if (!(await engine.leaveAccount(sessionId))) throw new Error("This account cannot be used right now, and no other one is available.");
           await engine.lookForChrome(sessionId);
-          if (!terminals.isOpen(sessionId)) startTerminal(sessionId, size);
+          const account = await engine.readyAccount(sessionId);
+          if (!terminals.isOpen(sessionId)) startTerminal(sessionId, size, { account });
         }
         const attached = terminals.attach(sessionId, {
           data: (chunk) => void socket.send(chunk),

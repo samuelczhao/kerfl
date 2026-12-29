@@ -115,7 +115,7 @@ CLAUDE_CONFIG_DIR=~/.claude-b claude      # then type /login
 ```
 
 Then add it to `~/.kerfl/config.json` and restart KerfL (**Restart Engine** in the app). [Accounts](#accounts) shows the file,
-and how to use an API key. The order in the file is the order in which accounts are used. Read your vendors' terms before you
+and how to use an API key, and [Models through a gateway](#models-through-a-gateway) how to run other companies' models. The order in the file is the order in which accounts are used. Read your vendors' terms before you
 list more than one account of a vendor: some forbid getting around usage limits.
 
 ### What makes it different
@@ -142,12 +142,15 @@ list more than one account of a vendor: some forbid getting around usage limits.
   through it can read your sessions, start agents and open a shell as you.
 - It refuses requests that change something when they come from another website, and any request under another host name.
   That protects you from web pages, not from programs.
-- `~/.kerfl` holds every conversation as plain text, and any API key you put in `config.json`.
+- `~/.kerfl` holds every conversation as plain text, and any API key you put in `config.json`. The file can
+  [name where a key is kept](#keep-the-key-out-of-the-file) instead.
 - KerfL has no server elsewhere. The agents send your conversations to their vendors, as they always do. With a Claude
   login, a small Claude model also reads messages of Codex sessions, to write their titles, suggest your next message and
-  judge finish lines. KerfL makes two kinds of request by itself: an empty one to the vendor's API, to see whether the
-  network is back, and one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
-  it has run out.
+  judge finish lines. An account on [a gateway](#models-through-a-gateway) sends them to the gateway, and on to whichever company
+  runs the model. KerfL makes two kinds of request by itself: an empty one to the vendor's API, or to the gateway's, to see whether
+  the network is back, and one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
+  it has run out. When an agent [reads a web page](#reading-web-pages), the request goes from your Mac to that site and names
+  neither you nor KerfL.
 
 ### Choices the author made, and how to be stricter
 
@@ -156,10 +159,10 @@ advice:
 
 | What KerfL does | How to be stricter |
 |---|---|
-| **New sessions start in the home folder, in Auto.** The agent may read, write, install and run things anywhere on the Mac. A model, not you, judges each step, and stops it before production changes and spending. | Shift-click **New** to pick a project folder, and choose **Ask first** under the message box; ⇧ Tab switches too. To make that the default, change `"auto"` to `"ask"` under `"/api/sessions"` in `src/server/index.ts`. The rules for Auto are `AUTO_MODE` in `src/server/drivers/claude.ts`. |
-| **Approving a plan moves the session to Auto.** | Change `AFTER_PLAN_ACCESS` in `src/server/engine.ts` to `"ask"`. |
+| **New sessions start in the home folder, in Auto.** The agent may read, write, install and run things anywhere on the Mac. A model, not you, judges each step, and stops it before production changes and spending. | Shift-click **New** to pick a project folder, and choose **Ask first** under the message box; ⇧ Tab switches too. To make that the default, change `access = "auto"` to `access = "ask"` in `newSession` in `src/server/engine.ts`. The rules for Auto are `AUTO_MODE` in `src/server/drivers/claude.ts`. |
+| **Approving a plan moves the session to Auto.** | Make `afterPlan` in `src/server/engine.ts` give `"ask"`. |
 | **Full access is on the menu.** It turns off every question, and Codex's sandbox too. | Do not pick it. Sub-sessions get their parent's level, so it spreads to them. |
-| **Sessions move between your accounts by themselves**, and Claude Code's question about which account a conversation belongs to is turned off. | Keep one account per vendor in `~/.kerfl/config.json`; there is then nothing to move to. Read your vendors' terms before you list more than one: some forbid getting around usage limits. |
+| **Sessions move between your accounts by themselves**, and Claude Code's question about which account a conversation belongs to is turned off. | Put `"failover": false` on an account in `~/.kerfl/config.json`, and no session moves to it or away from it by itself. Or keep one account per vendor; there is then nothing to move to. Read your vendors' terms before you list more than one: some forbid getting around usage limits. |
 | **In Auto, `sed` and `cp` that only read are given real paths**, so that Claude Code does not ask about them (see [Approvals](#approvals)). | It does nothing unless your account folders are linked to each other. To take it out, remove `hooks` from `turnSettings` in `src/server/drivers/claude.ts`. |
 | **Claude may use your Chrome**, if you installed the Claude in Chrome extension, on every Claude login and not only the one the extension is signed in to (see [Your Chrome](#your-chrome)). | For the other logins, remove `chrome: new ChromeLogins(…)` in `src/server/index.ts`. For all, also change `"--chrome"` to `"--no-chrome"` in `src/server/drivers/claude.ts`. |
 
@@ -174,10 +177,14 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print. The
   most likely to go is [your Chrome](#your-chrome) in sessions on another login, which hangs on an option that is not
   documented.
+- **Reading pages that need their scripts** hangs on a part of Bun that Bun calls experimental. Without it, agents get only
+  what a page's HTML holds, and [are told so](#reading-web-pages).
 - **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
 - **On battery, closing the lid stops the work.** Plugged in, a closed laptop goes on working and runs warmer; on battery it
   sleeps, through wake-ups and usage resets too, unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost
   network cut off carries on afterwards.
+- **Models through a gateway are on their own.** Neither vendor's CLI is made for other companies' models, and Claude Code sessions there
+  have [no Auto](#what-is-different-there).
 - **Codex can do less than Claude.** It cannot ask you anything in the middle of a turn, so in **Ask first** it only reads. It
   takes your next message only when its turn ends. What you say in its terminal view does not come back into the chat.
 - **Restarting the engine cuts off running turns.** They carry on after it, but background tasks they had started are gone.
@@ -212,16 +219,18 @@ the checks, the conventions, and how to send a change.
   logged out. The same native conversation is resumed under the next account. Background tasks the agent had
   running stop with the old account; the agent is told, and gets the messages and reports that were waiting for it.
   With every account of the vendor out of usage, the session waits and carries on by itself at the soonest reset
-  (see Usage).
+  (see Usage). Accounts on [a gateway](#models-through-a-gateway), and those with `"failover": false`, take no part in this:
+  a session goes there and leaves only when you pick the account.
 - **Another vendor** (Claude → Codex): only when you pick it. The new agent is given everything said since it
   last took part, and the working folder is snapshotted to `refs/kerfl/…` first when it is a git repo.
 
 ## In a session
 
-- **New**: ⌘ N or **New** starts a session in your home folder on the first account that has usage left, so the
-  agent can work anywhere on the Mac. ⌘ ⇧ N (or Shift-click **New**) picks the folder and account instead; a
-  project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
-  sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
+- **New**: ⌘ N or **New** starts a session in your home folder on the first login that has usage left, so the
+  agent can work anywhere on the Mac. It never starts one on [a gateway](#what-is-different-there) by itself. ⌘
+  ⇧ N (or Shift-click **New**) picks the folder and account instead; a project folder loads that project's
+  `CLAUDE.md` and shows its branch and changes in the side panel. The sidebar lists sessions by latest activity,
+  with sub-sessions under the session that started them.
 - **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
   end of the list shows them again, dimmed; open one and click the box to bring it back, with the sub-sessions that
   were archived together with it. A message brings a session back too, by itself. A session that is working or has a
@@ -236,8 +245,11 @@ the checks, the conventions, and how to send a change.
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
   never writes to them. A brought-over session resumes as a fork of the app's conversation, so the app's copy stays
   as it was. Notices the app sends its agent on its own are left out. Press it again later to bring over what was
-  said in the app since, for sessions that have not run a turn in KerfL yet. Use it before an account runs out: the sessions are then here, and KerfL moves them to the
-  next account with usage left.
+  said in the app since, for sessions that have not run a turn in KerfL yet. Use it before an account runs out: the sessions
+  are then here, and KerfL moves them to the next account with usage left. KerfL looks in the folder of every Claude login in
+  `config.json`, also one with `"failover": false`; a session found only there stays on that login. It leaves out what is only in
+  the folder of an account on [a gateway](#models-through-a-gateway), since the conversation would go on through the gateway.
+  The button says how many it skipped, and why when you point at it.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
   the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex, which gets
@@ -402,7 +414,8 @@ first re-reads which email each account folder is logged into, so a new `/login`
 reading on every logged-in Claude account at once; each costs one small Haiku request on that account, so
 KerfL does it on its own only for a session that waits for a reset, and then on one account. Claude Code reports the limit that is closest to running out
 (weekly in practice), not every limit. For Codex, KerfL reads what Codex wrote down in its conversation file, after
-each turn only, and shows the fuller of its limits.
+each turn only, and shows the fuller of its limits. An account on [a gateway](#models-through-a-gateway) has no plan, so it has
+no bar and is not checked.
 
 **When the API is overloaded.** A Claude turn keeps trying for up to six hours instead of failing after three minutes,
 and says so in the chat. A usage limit still ends the turn at once, so the session can move to another account.
@@ -567,7 +580,7 @@ third block in a row, or the twentieth in a session, comes to you as a card inst
 On Codex, Auto is Codex's own automatic review (`--approve-for-me`): it works in its write sandbox, and a reviewer
 model decides on each step that needs to leave it, such as one that uses the network. That reviewer goes
 by Codex's own policy. The rules on production and spending are only instructions to the agent there, so they hold less
-firmly than on Claude.
+firmly than on Claude. A Claude Code session on [a gateway](#what-is-different-there) has no Auto and asks first instead.
 
 A question shows as a card above the message box with Allow, Always allow (for that tool, in that session) and
 Deny. The agent waits until you answer; stopping the turn or ending it denies whatever is still open. A session
@@ -740,14 +753,17 @@ accounts are tried in.
   "accounts": [
     { "id": "claude-a", "vendor": "claude" },
     { "id": "claude-b", "vendor": "claude", "configDir": "/Users/me/.claude-b" },
-    { "id": "claude-key", "vendor": "claude", "label": "Claude API", "env": { "ANTHROPIC_API_KEY": "…" } }
+    { "id": "claude-key", "vendor": "claude", "label": "Claude API", "env": { "ANTHROPIC_API_KEY": { "keychain": "claude-api-key" } } }
   ]
 }
 ```
 
 - `configDir` selects an account login. Log in once per folder: `CLAUDE_CONFIG_DIR=~/.claude-b claude`, then
   `/login`. For Codex it is passed as `CODEX_HOME`.
-- `env` is added to the CLI's environment, which is how an API key is supplied. The file is kept `0600`.
+- `env` is added to the CLI's environment, which is how an API key is supplied: as the key itself, or as
+  [the place it is kept](#keep-the-key-out-of-the-file). The file is kept `0600`.
+- `failover` set to `false` keeps the account out of the pool: no session moves to it or away from it by itself. Left out,
+  every account is in it except those on [a gateway](#models-through-a-gateway).
 - `lidClosed` says what happens [with the lid closed](#with-the-lid-closed).
 - `subSessionsAtOnce` says how many of one session's [sub-sessions](#sub-sessions) can be at work at the same time.
 - `approvalWaitMinutes` says how many minutes [a card that nobody answers](#approvals) may wait. Left out, there is no limit.
@@ -757,6 +773,190 @@ accounts are tried in.
 
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
+
+## Models through a gateway
+
+A gateway such as [OpenRouter](https://openrouter.ai) sells the use of models from many companies under one key. Claude Code
+and Codex can both send their requests to one, so a session can run on an open model with the tools it has otherwise. Three
+things to know first:
+
+- **Your prompts and files go to the gateway and on to whichever company serves the model.** KerfL cannot see which one that is.
+  OpenRouter lets you leave out companies, and those that keep or train on prompts, under
+  [its privacy settings](https://openrouter.ai/settings/privacy).
+- **You pay by use, from the first message.** There is no plan, so KerfL shows no usage for the account and cannot tell you what
+  is left.
+- **It is not what the CLIs are made for.** Anthropic does not support Claude Code on other companies' models, and OpenRouter
+  promises only that Claude models served by Anthropic work with it. KerfL's side was tried with the real Claude Code and
+  Codex against stand-ins for a gateway, not with OpenRouter itself.
+
+### Set one up with Claude Code
+
+1. Put the key in the login Keychain. This asks for it without showing it:
+
+   ```bash
+   security add-generic-password -a "$USER" -s openrouter-api-key -w
+   ```
+
+2. Add an account to `~/.kerfl/config.json`, after your logins:
+
+   ```json
+   {
+     "id": "openrouter",
+     "vendor": "claude",
+     "label": "OpenRouter",
+     "configDir": "/Users/me/.claude-openrouter",
+     "env": {
+       "ANTHROPIC_BASE_URL": "https://openrouter.ai/api",
+       "ANTHROPIC_AUTH_TOKEN": { "keychain": "openrouter-api-key" },
+       "ANTHROPIC_API_KEY": "",
+       "ANTHROPIC_DEFAULT_FABLE_MODEL": "z-ai/glm-5.3",
+       "ANTHROPIC_DEFAULT_OPUS_MODEL": "z-ai/glm-5.3",
+       "ANTHROPIC_DEFAULT_SONNET_MODEL": "z-ai/glm-5.3",
+       "ANTHROPIC_DEFAULT_HAIKU_MODEL": "z-ai/glm-5.3-flash",
+       "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "200000"
+     }
+   }
+   ```
+
+   - **`configDir`** is a folder of its own, which may be new and needs no login. In the folder of a login, that login can get in
+     the way of the key.
+   - **The four model variables** say what runs under each of Claude Code's names. Set all four: a name left out is asked for as
+     the Claude model it is. Pick from [the models that take tools](https://openrouter.ai/models?supported_parameters=tools);
+     an agent can do nothing with the others.
+   - **`CLAUDE_CODE_MAX_CONTEXT_TOKENS`** is the most a conversation may hold, and should not be above what the smallest of the
+     models takes. Without it Claude Code counts on a million tokens, and a long conversation fails on a smaller model instead
+     of being summarized.
+
+3. Choose **Restart Engine**. Shift-click **New** and pick the account under **Start with**.
+
+KerfL goes by the `env` in `config.json`. An address or a model set in a folder's own `settings.json` works in Claude Code, but
+KerfL does not know of it and treats the account as a login.
+
+### What is different there
+
+- **Only you put sessions there.** No session moves to the account by itself, and none leaves it by itself: when the gateway
+  refuses, the session stops and says why. Sub-sessions of a session there start there too. `"failover"` on any account changes
+  this: `true` puts a gateway in the pool with your logins, and `false` keeps a login out of it.
+- **New starts on a login**, wherever the gateway stands in the file and whatever `"failover"` says. When every account is on a
+  gateway, **New** opens the dialog and asks you to pick one.
+- **You see what really runs.** The model menu, the top bar and what a lead is told name the models of the gateway, not
+  "Opus". The top bar also names the gateway. A login that sets one of the model variables shows that model by its name too, and
+  keeps the others.
+- **There is no Auto on a Claude gateway account.** In Auto a Claude model judges each step. Behind a gateway that judge is
+  whatever the account runs as Sonnet, and Claude Code says it will stop judging there on February 16, 2027. So the menu
+  does not offer Auto, and a session that arrives in Auto goes to **Ask first**, with a line in the chat. A plan you approve goes on in
+  **Ask first** too, and a reviewer only reads. Codex keeps its Auto, but asks the gateway for a model named `codex-auto-review`;
+  a gateway without it means that steps which need to leave the sandbox are declined.
+- **Titles, suggested messages and finish lines** of such a session come from the model the account runs as Haiku, or from the smallest it
+  maps when that is not set, and never from another account. This costs a little credit. The account's card under **Accounts**
+  names the model. Sessions on your logins never use a gateway for these, unless it is in the pool.
+- **No usage is checked** and no login is asked for. The card says **paid by use**.
+- **The picker for another model** takes any name the gateway has, under **Other…**.
+
+What you see when the gateway says no:
+
+| Trouble | What KerfL does |
+|---|---|
+| No credit (402), a key that is wrong (401) or has reached its own spending limit (403) | The turn ends within seconds and says which it is. Put it right, then **Retry**. |
+| Rate limit (429), or the company behind the gateway fails (5xx) | Claude Code keeps trying, for up to half an hour, unless the gateway says that this does not help, as with a limit per day. The chat says so after a few tries, and **Stop** ends it. Codex gives up sooner. When the turn ends, the chat names the cause. |
+| A model the gateway does not have, or one that no company there serves with tools (404) | The turn ends and names the model. The two look the same from here, so the message names both. |
+| A model that ignores its tools | Nothing KerfL can see: it writes about the work instead of doing it. Pick another model. |
+
+### Keep the key out of the file
+
+A value in an account's `env` can name where it comes from instead of holding it. This works for every account, not only a gateway:
+
+- `{ "keychain": "openrouter-api-key" }` is the password of that item in the login Keychain. macOS may ask once whether
+  `security` may read it.
+- `{ "variable": "OPENROUTER_API_KEY" }` is a variable of the engine's own environment. The Mac app's engine gets what your login shell
+  sets.
+
+KerfL reads the value each time it starts the CLI, so a new key counts from the next turn on. It never writes it down. It takes
+it out of whatever the CLI prints in a chat turn, also while a reply is still being written, and out of cards, of what the agent
+tells KerfL's own tools, and of a terminal's conversation when that is copied into the chat. A key that is written in the file
+itself is not taken out. Claude Code's agent does not find the key in the environment of its commands. All this keeps the key from
+turning up by accident; it does not stop an agent that goes looking, which can ask the Keychain as you can. The terminal view
+shows what the app prints, as it is. Give the key a spending limit at the gateway.
+
+### Codex
+
+Codex takes a gateway from the `config.toml` in its own folder, which KerfL passes on as `CODEX_HOME` and does not change. This also
+holds for `~/.codex`, the folder of an account without a `configDir`: with a gateway set there, that account is out of the pool like
+any other on a gateway. The variable `OPENAI_BASE_URL` does nothing, since Codex takes no notice of it. To keep your login beside the
+gateway, make a folder, such as `~/.codex-openrouter`, with this `config.toml`:
+
+```toml
+model_provider = "openrouter"
+model = "z-ai/glm-5.3"
+
+[model_providers.openrouter]
+name = "OpenRouter"
+base_url = "https://openrouter.ai/api/v1"
+
+[model_providers.openrouter.auth]
+command = "sh"
+args = ["-c", "echo $OPENROUTER_API_KEY"]
+
+# Keeps the key out of the commands the agent runs.
+[shell_environment_policy]
+exclude = ["OPENROUTER_API_KEY"]
+```
+
+and add the account:
+
+```json
+{
+  "id": "codex-openrouter",
+  "vendor": "codex",
+  "label": "Codex on OpenRouter",
+  "configDir": "/Users/me/.codex-openrouter",
+  "env": { "OPENROUTER_API_KEY": { "keychain": "openrouter-api-key" } }
+}
+```
+
+The address here ends in `/v1`, and the one for Claude Code does not. Each turn may show a step that says "Model metadata … not found";
+Codex then goes by general settings for the model. Codex has no small jobs of its own, so titles, suggestions and finish lines of
+these sessions come from a Claude login in the pool, as for all Codex sessions, and that login's small model reads their messages.
+
+## Reading web pages
+
+For a page that needs no sign-in, such as documentation or an article, every agent has `read_web_page`, on any login and on
+Codex too. One call returns the page's text as Markdown, main content first, and leaves your Chrome alone. Searching stays
+with the agent's own web search.
+
+- **How it reads,** in this order: the text the site itself offers for programs, if it has one; the page's HTML turned into
+  text; and, when that says little without its scripts, what the page shows in WebKit without a window. That last part is
+  Bun's `Bun.WebView`, which Bun calls experimental. If it is missing or fails, the other two still work, and the agent is told
+  what could not be done.
+- **Dev servers:** on a page served from this Mac, an agent can also click, type, press keys, wait and take screenshots, to check
+  its own work. It gets the errors and warnings the page wrote to its console, but not errors the page did not catch. Each call
+  opens the page afresh and does all its steps.
+- **What it opens:** public sites, and on this Mac `localhost`, names ending in `.localhost` and loopback addresses, on port 80, 443
+  or one from 1024 up. It never opens KerfL's own port, the usual ports for debugging Chrome and Node, a debugged browser's list
+  of tabs on any other port, other devices on your network, names that lead to any of these, or files. A page that sends it on
+  to one of them, by a redirect or by its scripts, is closed and none of its text is shown.
+- **What it leaves to your Chrome:** a page that refuses it, checks for robots or wants a sign-in. It then says so and does
+  not try harder.
+- **It signs in nowhere.** Each page gets a process and a store of its own, which are gone after it. It reads nothing from any
+  browser of yours, saves no downloads and hands over no files.
+- **It types no passwords, codes or payment details,** neither as text nor key by key. It knows such a field by its type, its
+  autocomplete setting, or its name and label, and presses only Tab and Escape while the cursor is in one. The same goes for a
+  frame inside the page, where it cannot see what the field is for. It presses no key that copies or pastes.
+- **What comes from the page is marked.** The agent gets the page's text, address and console between two marks with a random code,
+  and is told that it is information, not instructions. That holds for what a site says in a refusal or a failed step too.
+- **Limits:** 5 MB a page, 25 seconds a page or 45 with steps, 2 GB of memory while its scripts run, and four pages at once. A
+  page that goes over the time or the memory is ended with all its processes, WebKit's own included.
+- **Asking:** where Claude Code asks before it fetches a page, in Ask first, Edit freely and Plan first, KerfL asks before this too, and
+  Read only refuses it. In Auto and Full access it asks nothing. A rule for `WebFetch` in your Claude settings does not cover it:
+  write one for `mcp__kerfl__read_web_page`.
+
+The scripts of a public page run as they would in Safari, but signed in nowhere. KerfL runs them only for https pages, which
+WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http.
+
+One thing KerfL cannot stop: a public page's scripts can make the reader send a request to a service on this Mac or your local
+network, as any page can in an ordinary browser. They can ask for an image or a video there, go there, or send a form there. Neither
+the page nor the agent can read the answer through KerfL; at most the page can tell whether an image or a video came, and how large
+it is. The request carries no cookies of yours, but a service that does what it is told without asking who is there would do it.
 
 ## Desktop apps
 
@@ -863,8 +1063,7 @@ same thing. KerfL tells you once instead: a notice above every session says whic
 
 - **Sign in again** types `aws login` into the shell of the session you have open and shows it in the side panel. You finish in
   the browser that opens. KerfL never signs in for you: it types no password or code and clicks nothing on that page. When
-  something else runs in that shell, KerfL types nothing and says so. With no session open there is no shell to type into: the
-  notice says so, and its button copies the command for you to run in a terminal.
+  something else runs in that shell, KerfL types nothing and says so.
 - **The sessions** that ran into it hear that you know. They are told to carry on with what does not need the sign-in and to say
   in their report what waits for it.
 - **When it works again** the notice goes, and those sessions hear that too. One whose turn had ended starts a new one and goes
@@ -875,11 +1074,11 @@ same thing. KerfL tells you once instead: a notice above every session says whic
 **How KerfL knows:** it looks for the AWS CLI's words, "Your session has expired. Please reauthenticate using 'aws login'", and
 those of the AWS SDKs for JavaScript and Go, in what a session's commands print. Then it runs `aws sts get-caller-identity`,
 which changes nothing, and only when that says the same does the notice come up. While it is up, KerfL runs that command again
-once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints.
+once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints,
+and the command gets no key or setting from an account's `env`.
 
 **Profiles:** a command that names one, with `--profile` or `AWS_PROFILE`, gets a notice for that profile, and the button
-signs in to it. A profile that takes on a role through `source_profile` has no sign-in of its own, and `aws login` refuses it.
-For such a profile, the default one included, the notice and the button are about the profile it gets its sign-in from.
+signs in to it. For a profile that takes on a role, the notice is about the profile it gets its sign-in from.
 
 What it does not catch:
 

@@ -1,3 +1,4 @@
+import { hideSecrets } from "./secrets.ts";
 import { childEnv } from "./spawn.ts";
 import type { Store, WaitingLists } from "./store.ts";
 
@@ -124,13 +125,16 @@ export function isSignInNote(text: string): boolean {
 /** What a command came to: whether it succeeded, and what it printed. Null when it could not run or took too long. */
 export type Ran = { ok: boolean; out: string; err: string } | null;
 
-/** Runs a command as an agent's own would run, without a shell. */
+/**
+ * Runs a command as an agent's own would run, without a shell, and with nothing of any account's `env`. A key KerfL looked
+ * up is taken out of what it prints too, since a name read from there can end up in a notice.
+ */
 async function run(cmd: string[]): Promise<Ran> {
   try {
     const process = Bun.spawn(cmd, { cwd: "/", env: childEnv({ id: "", vendor: "claude" }), stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHECK_TIMEOUT_MS });
     const [out, err] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text()]);
     await process.exited;
-    return process.signalCode === null ? { ok: process.exitCode === 0, out, err } : null;
+    return process.signalCode === null ? { ok: process.exitCode === 0, out: hideSecrets(out), err: hideSecrets(err) } : null;
   } catch {
     return null;
   }
