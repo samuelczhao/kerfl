@@ -82,6 +82,7 @@ const LONGEST_LOOK_MS = 60 * 1000;
 export const MAX_WAKE_UPS = 5;
 export const MAX_WAKE_MINUTES = 24 * 60;
 const WAKE_NOTE_CHARS = 2000;
+const WAKE_LABEL_CHARS = 60;
 const APPROVAL_DETAIL_CHARS = 4000;
 /** How much is said of each sub-session at work to a lead that can start no more. */
 const AT_WORK_CHARS = 160;
@@ -923,10 +924,11 @@ export class Engine {
   }
 
   /**
-   * Has `note` sent to the session as its own wake-up `minutes` from now, also when KerfL restarts meanwhile.
+   * Has `note` sent to the session as its own wake-up `minutes` from now, also when KerfL restarts meanwhile. `label` tells
+   * the user in a few words what it is for.
    * @throws {Error} when the time or the note is out of bounds, or the session has too many wake-ups set.
    */
-  wakeMe(sessionId: string, minutes: number, note: string): WakeUp {
+  wakeMe(sessionId: string, minutes: number, note: string, label = ""): WakeUp {
     this.store.requireSession(sessionId);
     if (!(minutes >= 1 && minutes <= MAX_WAKE_MINUTES)) throw new Error(`minutes is from 1 to ${MAX_WAKE_MINUTES}.`);
     if (!note.trim() || note.length > WAKE_NOTE_CHARS) throw new Error(`note is required, at most ${WAKE_NOTE_CHARS} characters.`);
@@ -934,7 +936,8 @@ export class Engine {
     if (set.length >= MAX_WAKE_UPS) {
       throw new Error(`You already have ${MAX_WAKE_UPS} wake-ups set, the most a session can have. The next one comes at ${clock(set[0]!.at)}.`);
     }
-    const wakeUp = this.store.addWakeUp(sessionId, Date.now() + minutes * 60_000, note.trim());
+    const words = truncate(label.trim().replace(/\s+/g, " "), WAKE_LABEL_CHARS);
+    const wakeUp = this.store.addWakeUp(sessionId, Date.now() + minutes * 60_000, note.trim(), words || null);
     this.changed();
     return wakeUp;
   }

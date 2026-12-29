@@ -268,7 +268,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   } else if (idle && !failed) {
     const [wakeUp] = engine.wakeUps(id);
     if (engine.hasTerminal(id)) stands("working", 1, "Open in the terminal. What is said there comes into the chat once the terminal is closed.", lastAt, true);
-    if (wakeUp) stands("working", 2, `Wakes itself at ${clock(wakeUp.at, now)}: ${truncate(wakeUp.note, REASON_CHARS)}`, wakeUp.createdAt, true);
+    if (wakeUp) stands("working", 2, `Wakes itself at ${clock(wakeUp.at, now)}: ${truncate(wakeUp.label ?? wakeUp.note, REASON_CHARS)}`, wakeUp.createdAt, true);
   }
   if (standings.length === 0) stands("finished", 0, "Finished.", lastAt);
   standings.sort((a, b) => PRECEDENCE.indexOf(a.group) - PRECEDENCE.indexOf(b.group) || a.rank - b.rank);

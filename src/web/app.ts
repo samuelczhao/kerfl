@@ -29,7 +29,7 @@ interface SessionRow extends Session {
   /** When it carries on by itself after running out of usage, in ms, and on which account. */
   usageWait: { until: number; account: string } | null;
   /** The notes the session asked to be sent later, the soonest first. */
-  wakeUps: { id: number; at: number; note: string }[];
+  wakeUps: { id: number; at: number; note: string; label: string | null }[];
   /** The last notification its agent or a script of its sent the user. */
   notice: SentNotice | null;
   /** What its to-do list has for the user to do. */
@@ -2836,21 +2836,47 @@ function onUiEvent(event: UiEvent): void {
   }
 }
 
-/** A row above the message box for a note the session asked to be sent later. */
+/** The wake-ups whose whole note the user opened, by id. */
+const openWakeUps = new Set<number>();
+
+/**
+ * A row above the message box for a note the session asked to be sent later: when, and what for in the session's own few
+ * words, or the start of the note when it gave none. The whole note shows on hover, and under that line after a click.
+ */
 function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HTMLElement {
-  const row = el("div", "queued");
+  const row = el("div", "queued wake-up");
+  row.dataset.wakeUp = String(wakeUp.id);
+  const line = el("button", "wake-up-line");
+  line.type = "button";
+  line.title = wakeUp.note;
+  const what = el("span", "queued-text", wakeUp.label ?? wakeUp.note);
+  line.append(icon("chevron"), el("span", "queued-label", `Wakes itself at ${clock(wakeUp.at)}`), what);
+  const whole = el("p", "wake-up-note", wakeUp.note);
+  const show = (open: boolean) => {
+    line.setAttribute("aria-expanded", String(open));
+    whole.hidden = !open;
+    what.hidden = open && !wakeUp.label;
+  };
+  show(openWakeUps.has(wakeUp.id));
+  line.addEventListener("click", () => {
+    const open = !openWakeUps.has(wakeUp.id);
+    if (open) openWakeUps.add(wakeUp.id);
+    else openWakeUps.delete(wakeUp.id);
+    show(open);
+    followIfPinned();
+  });
   const cancel = iconButton("close", "Cancel this wake-up", "icon-button small");
   cancel.addEventListener("click", () => void api(`/api/sessions/${sessionId}/wake-ups/${wakeUp.id}`, "DELETE").catch((error) => note(errorText(error))));
-  row.title = wakeUp.note;
-  row.append(el("span", "queued-label", `Wakes itself at ${clock(wakeUp.at)}`), el("span", "queued-text", wakeUp.note), cancel);
+  row.append(line, cancel, whole);
   return row;
 }
 
+/** Draws what waits above the message box. Rows that read the same stay, so that a note keeps its place and what is selected in it. */
 function renderQueue(): void {
   const open = currentRow();
   const wakeUps = open?.wakeUps ?? [];
   queueEl.hidden = queued.length + wakeUps.length === 0;
-  queueEl.replaceChildren(
+  const rows = [
     ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
     ...queued.map((text, index) => {
       const row = el("div", "queued");
@@ -2869,7 +2895,9 @@ function renderQueue(): void {
       row.append(remove);
       return row;
     }),
-  );
+  ];
+  if (rows.length === queueEl.children.length && rows.every((row, index) => row.isEqualNode(queueEl.children[index]!))) return;
+  queueEl.replaceChildren(...rows);
 }
 
 /** How a notification is shown: `key` replaces an earlier one with the same key; `always` shows it with KerfL in front too. */

@@ -47,7 +47,8 @@ const PROGRESS_GUIDANCE =
 
 /** How a session waits for something KerfL does not run, without a turn that stays open or ends in a question. */
 const WAITING_GUIDANCE =
-  "When you wait on something outside KerfL, such as a CI run, a deploy or someone's reply, set a wake-up with wake_me (kerfl server) that says what to check, and end your turn: KerfL sends you the note at that time and you carry on. " +
+  "When you wait on something outside KerfL, such as a CI run, a deploy or someone's reply, set a wake-up with wake_me (kerfl server), with a label that tells the user what it is for and a note that tells you what to check, and end your turn: KerfL sends you the note at that time and you carry on. " +
+  "When a to-do item waits for the same thing, word the item and the label alike, such as \"Check Tuesday's release\" for both, so that the user does not read it twice in different words. " +
   "Do not sleep in a shell for it, and do not end your turn with a question just to be called back.";
 
 /** What a top-level session's agent is told about its job: it leads, and sub-sessions do the work. */

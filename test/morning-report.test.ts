@@ -383,6 +383,9 @@ test("a working session says which step of its list it is on, and an idle one wi
   const later = answered("Later", "I look again soon.");
   store.addWakeUp(later, NOW + HOUR, "Check the build.");
   expect(report().entries.find((entry) => entry.lead.id === later)).toMatchObject({ group: "working", lead: { state: "Wakes itself at 09:00: Check the build." } });
+  const labelled = answered("Labelled", "I look again soon.");
+  store.addWakeUp(labelled, NOW + HOUR, "Set by me, not by the user. Open the release page.", "Check Tuesday's release");
+  expect(report().entries.find((entry) => entry.lead.id === labelled)!.lead.state).toBe("Wakes itself at 09:00: Check Tuesday's release");
 });
 
 test("the time worked leaves out idle hours and long waits, and counts sub-sessions at the same time once", () => {

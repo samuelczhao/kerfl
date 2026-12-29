@@ -111,6 +111,8 @@ export class Store {
     if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
     const turnColumns = (this.db.query("PRAGMA table_info(open_turns)").all() as { name: string }[]).map((column) => column.name);
     if (!turnColumns.includes("usage_wait")) this.db.exec("ALTER TABLE open_turns ADD COLUMN usage_wait TEXT");
+    const wakeUpColumns = (this.db.query("PRAGMA table_info(wake_ups)").all() as { name: string }[]).map((column) => column.name);
+    if (!wakeUpColumns.includes("label")) this.db.exec("ALTER TABLE wake_ups ADD COLUMN label TEXT");
   }
 
   createSession(input: {
@@ -572,16 +574,16 @@ export class Store {
     }));
   }
 
-  addWakeUp(sessionId: string, at: number, note: string): WakeUp {
+  addWakeUp(sessionId: string, at: number, note: string, label: string | null = null): WakeUp {
     const createdAt = Date.now();
-    const result = this.db.query("INSERT INTO wake_ups (session_id, at, note, created_at) VALUES (?, ?, ?, ?)").run(sessionId, at, note, createdAt);
-    return { id: Number(result.lastInsertRowid), sessionId, at, note, createdAt };
+    const result = this.db.query("INSERT INTO wake_ups (session_id, at, note, label, created_at) VALUES (?, ?, ?, ?, ?)").run(sessionId, at, note, label, createdAt);
+    return { id: Number(result.lastInsertRowid), sessionId, at, note, label, createdAt };
   }
 
   /** Every wake-up not sent yet, the soonest first. */
   listWakeUps(): WakeUp[] {
     const rows = this.db.query("SELECT * FROM wake_ups ORDER BY at, id").all() as Record<string, any>[];
-    return rows.map((row) => ({ id: row.id, sessionId: row.session_id, at: row.at, note: row.note, createdAt: row.created_at }));
+    return rows.map((row) => ({ id: row.id, sessionId: row.session_id, at: row.at, note: row.note, label: row.label, createdAt: row.created_at }));
   }
 
   deleteWakeUp(id: number): void {
@@ -755,6 +757,8 @@ export interface WakeUp {
   sessionId: string;
   at: number;
   note: string;
+  /** What it is for, in a few words for the user, or null when the session gave none. */
+  label: string | null;
   createdAt: number;
 }
 

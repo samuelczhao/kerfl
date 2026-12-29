@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -286,6 +287,39 @@ test("a wake-up survives a restart, and one that came due meanwhile is sent at t
   await until(() => after.calls.length === 1);
   expect(after.notes(session.id)[0]).toContain("set 2 hours ago with wake_me. Your note:]\ncheck CI");
   expect(after.engine.workload().next).toBeNull();
+});
+
+test("a wake-up keeps the few words its session gave on what it is for, on one line and not too long, and does without them", async () => {
+  const ctx = setup(() => reply("ok"));
+  const session = ctx.newSession("Lead");
+  const labels = [" Check Tuesday's\n release ", "x".repeat(80), "  ", undefined, 7];
+  for (const label of labels) expect((await ctx.tool(session.id, "wake_me", { minutes: 5, note: "Open the release page.", label })).isError).toBe(false);
+  expect(ctx.engine.wakeUps(session.id).map((wakeUp) => wakeUp.label)).toEqual(["Check Tuesday's release", `${"x".repeat(59)}…`, null, null, null]);
+});
+
+test("a wake-up set before they had a label is still there, without one", () => {
+  const path = newDatabase();
+  const old = new Database(path, { create: true });
+  old.run("CREATE TABLE wake_ups (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, at INTEGER NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL)");
+  old.run("INSERT INTO wake_ups (session_id, at, note, created_at) VALUES ('lead', 2, 'check CI', 1)");
+  old.close();
+  const store = new Store(path);
+  store.addWakeUp("lead", 3, "check it again", "Check CI");
+  expect(store.listWakeUps()).toMatchObject([{ note: "check CI", label: null }, { note: "check it again", label: "Check CI" }]);
+});
+
+test("agents are told to give a wake-up a label, and to use the same words for it and the item that waits", async () => {
+  const ctx = setup(() => reply("ok"));
+  const { result } = (await handleMcp(ctx.engine, ctx.store, ctx.newSession("Lead").id, { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: { name: string; inputSchema: any }[] } };
+  const schema = (name: string) => result.tools.find((tool) => tool.name === name)!.inputSchema;
+  expect(schema("wake_me").properties.label.description).toContain("Always give one");
+  expect(schema("wake_me").properties.label.description).toContain("use that item's words");
+  expect(schema("wake_me").required).toEqual(["minutes", "note"]);
+  expect(schema("update_todos").properties.items.items.properties.waits_for.description).toContain("give the step and the wake-up's label the same words");
+  for (const guidance of [LEAD_GUIDANCE, SUB_GUIDANCE]) {
+    expect(guidance).toContain("with a label that tells the user what it is for");
+    expect(guidance).toContain("word the item and the label alike");
+  }
 });
 
 test("wake-ups are limited in number and time, and Stop, cancelling, archiving and deleting end them", async () => {
