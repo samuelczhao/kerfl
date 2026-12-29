@@ -768,7 +768,8 @@ you allow it for the session or for good. How far that goes depends on the app, 
 | Browsers, websites saved as apps, and System Settings | Look only: read the window and take screenshots. A browser holds your sign-ins, so agents act on websites through [the browser tools](#your-chrome). |
 | Terminals and code editors | Look and click, but not type. |
 | Password managers, KerfL and the Claude app | Nothing. |
-| Any other app | Look, click and type. |
+| Any other app that a developer signed | Look, click and type. |
+| Any other app that no developer signed, or that is not as its developer signed it | Look and click, but not type. |
 
 A session in **Read only** or **Plan first** only looks, in every app.
 
@@ -783,11 +784,32 @@ A session in **Read only** or **Plan first** only looks, in every app.
   and the common terminals, iTerm2 among them, and leaves those as they are.
 - **What you allowed follows the rule.** An app that comes to count as a browser is look only from then on, also when you allowed
   it before with full control. The other way round, an app you allowed for the session as look only stays so until you agree to more.
+- **An app is what its signature says, not what it says itself.** Anyone, an agent too, can give an app any name and any bundle id.
+  So KerfL asks macOS who signed the program that runs, and under which id. A terminal, a browser or a password manager keeps its
+  level when it is started without its app, or in an app with another id. A changed copy that was signed anew is recognised too,
+  as long as the original is installed on this Mac: by the build id in its program, or for an app built on Electron by the start
+  of its list of files. An id that only the app itself or an unknown signature names can lower a level, never raise it.
+- **An app that no developer signed,** or that is not as its developer signed it, could be anything. The card says so and shows its
+  id, path and process number. Agents cannot type in it, since it may be a terminal, where typing would run commands past KerfL's
+  permission checks. What you allow covers that one running program until it quits, there is no **Always allow** for it, and it has
+  to run to be asked for. This also goes for a website saved as an app when the browser did not have it signed.
+- **An app you made yourself** counts like any other once it is signed with a certificate from Apple. In Xcode, pick your team under
+  **Signing & Capabilities**; a free Apple account will do. Signed to run locally, or with a certificate you made yourself, it
+  counts as not signed by a developer.
 - **A program without a bundle id,** such as a bare binary or a script with a window, has nothing by which KerfL could know it
   again. What you allow covers that one running program until it quits, and the card shows its path and process number and has no
   **Always allow** for it. Started again, it is asked for again.
+- **What you allowed for good** is for the app of that id and that developer. The same id from anybody else is asked for again.
+- **Names on the card** take one line, are cut when they are long, and lose characters that are invisible or turn the text around. One
+  that could pass for KerfL's own words stands in quotes. The same goes for bundle ids, paths and the reason an agent gives.
+- **What KerfL cannot recognise:** a terminal that somebody built from source, a copy whose original is not on this Mac, and one whose
+  build id was changed as well. All of these count as not signed by a developer, so there is no typing in them. A terminal that
+  a developer signed and that is not on KerfL's list counts as any other app, and so does a signed program that runs whatever script
+  it is given, such as Python. KerfL reads an app's files once each time it runs, so it does not see a change after that. And if
+  your keychain holds a signing certificate that agents may use, an agent can sign as you.
 - **When macOS gives no answer,** or an app cannot be read, agents cannot click or type in an app KerfL does not know, nor ask
-  you for it, until that changes. Apps KerfL knows are not held up.
+  you for it, until that changes. Apps KerfL knows are not held up. An app of many gigabytes can take a few tries, because macOS reads
+  all its files before it says that they are as the developer signed them.
 
 ## Your Chrome
 
