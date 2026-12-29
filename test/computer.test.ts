@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
-import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort } from "../src/server/computer.ts";
-import type { ApprovalAnswer, KerflAsk } from "../src/server/engine.ts";
+import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort, shown } from "../src/server/computer.ts";
+import { type ApprovalAnswer, KERFL_ASK_CHARS, type KerflAsk } from "../src/server/engine.ts";
+import type { FileLookup } from "../src/server/origins.ts";
 import type { Program } from "../src/server/programs.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access } from "../src/server/types.ts";
@@ -29,7 +30,14 @@ const SAVED_WEBSITES = [
 /** Two programs without a bundle id, and what macOS says runs there. */
 const TOOL = { name: "Tool", bundleId: "", pid: 51, front: false, hidden: false };
 const GAME = { name: "Game", bundleId: "", pid: 52, front: false, hidden: false };
-const RUNS: Record<number, Program> = { 51: { path: "/opt/tools/Tool", run: "900.1" }, 52: { path: "/opt/games/Game", run: "901.2" } };
+const signed = (signedAs: string, path: string, run: string): Program => ({ path, run, build: `build of ${path}`, signer: "TEAM", signedAs });
+const RUNS: Record<number, Program> = { 51: signed("tool", "/opt/tools/Tool", "900.1"), 52: signed("game", "/opt/games/Game", "901.2") };
+/** The program of an app that is what it says, for a test that says nothing else of it. */
+const honest = (app: { name: string; bundleId: string; pid: number } | undefined): Program | null =>
+  app ? signed(app.bundleId, `/Applications/${app.name}.app/Contents/MacOS/${app.name}`, `run ${app.pid}`) : null;
+const NOTES = { signer: "Apple", signedAs: "com.apple.Notes" };
+/** A macOS on which every app is as its developer signed it, and no known one is installed. */
+const HONEST_FILES: FileLookup = { isIntact: async () => true, signatureOf: async () => NOTES, programsOf: async () => [] };
 const TOOL_LABEL = "Tool (no bundle id, process 51, /opt/tools/Tool)";
 const GAME_LABEL = "Game (no bundle id, process 52, /opt/games/Game)";
 const ONLY_WHILE_IT_RUNS = "A program without a bundle id is allowed only until it quits, because KerfL could not tell it from another program later.";
@@ -74,6 +82,8 @@ class FakeScreen implements ScreenPort {
   }
 }
 
+const PATIENCE_MS = 50;
+
 function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = "full") {
   const screen = new FakeScreen();
   const store = new Store(":memory:");
@@ -82,8 +92,10 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
   const registered = ["com.apple.Safari"];
   /** What apps say of themselves, by id, where a test wants more than a plain app; null is one that cannot be read. */
   const facts: Record<string, AppFacts | null> = {};
-  /** Which program runs in each process, for those without a bundle id. */
+  /** Which program runs in each process, where that is not simply the app that says so. */
   const programs: Record<number, Program | null> = { ...RUNS };
+  /** What macOS says of files; a test changes it. */
+  const files = { ...HONEST_FILES };
   let lookups = 0;
   const browserCheck = new BrowserCheck(async (apps) => {
     lookups++;
@@ -98,9 +110,11 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
     },
     () => access,
     browserCheck,
-    (pid) => programs[pid] ?? null,
+    (pid) => (pid in programs ? programs[pid]! : honest(screen.apps.find((app) => app.pid === pid))),
+    files,
+    PATIENCE_MS,
   );
-  return { screen, store, asked, computer, registered, facts, programs, lookups: () => lookups };
+  return { screen, store, asked, computer, registered, facts, programs, files, lookups: () => lookups };
 }
 
 const said = (reply: { content: { type: string; text?: string }[] }) => reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
@@ -467,11 +481,11 @@ test("asked for together, an app with a bundle id can be allowed for good and a 
 
 test("another program cannot pass as an allowed one: not by its name, its path, its process number or by running in its place", async () => {
   const passing: [string, typeof TOOL, Program | null][] = [
-    ["the same name from another folder", { ...TOOL, pid: 53 }, { path: "/tmp/Tool", run: "902.3" }],
-    ["the same file once more, or another one in its place", { ...TOOL, pid: 53 }, { path: "/opt/tools/Tool", run: "902.3" }],
-    ["the same process number, after the first one quit", TOOL, { path: "/opt/tools/Tool", run: "902.3" }],
-    ["started by the allowed program in its own process", TOOL, { path: "/opt/games/Game", run: "900.3" }],
-    ["the same again, from the same path", TOOL, { path: "/opt/tools/Tool", run: "900.3" }],
+    ["the same name from another folder", { ...TOOL, pid: 53 }, signed("tool", "/tmp/Tool", "902.3")],
+    ["the same file once more, or another one in its place", { ...TOOL, pid: 53 }, signed("tool", "/opt/tools/Tool", "902.3")],
+    ["the same process number, after the first one quit", TOOL, signed("tool", "/opt/tools/Tool", "902.3")],
+    ["started by the allowed program in its own process", TOOL, signed("game", "/opt/games/Game", "900.3")],
+    ["the same again, from the same path", TOOL, signed("tool", "/opt/tools/Tool", "900.3")],
     ["one that macOS says nothing of", TOOL, null],
   ];
   for (const [, running, program] of passing) {
@@ -492,11 +506,11 @@ test("the user's yes is for the program that was on the card, not for one that t
   const screen = new FakeScreen();
   screen.apps.push(TOOL);
   const whileAsked = async () => {
-    programs[TOOL.pid] = { path: "/opt/tools/Tool", run: "900.3" };
+    programs[TOOL.pid] = signed("tool", "/opt/tools/Tool", "900.3");
     return { behavior: "allow" as const };
   };
   const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
-  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, (pid) => programs[pid] ?? null);
+  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, (pid) => programs[pid] ?? null, HONEST_FILES);
   await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
   expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBe(true);
 });
@@ -517,7 +531,7 @@ test("a program without a bundle id that macOS says nothing of is neither asked 
 test("of two programs with one name and no bundle id, each can be named by its path or process number", async () => {
   const { computer, screen, programs, asked } = setup();
   screen.apps.push(TOOL, { ...TOOL, pid: 53 });
-  programs[53] = { path: "/opt/new/Tool", run: "902.3" };
+  programs[53] = signed("tool", "/opt/new/Tool", "902.3");
   await computer.call("s1", "computer_request_access", { apps: ["/opt/new/Tool"], reason: "" });
   expect(asked[0]?.detail).toStartWith("Tool (no bundle id, process 53, /opt/new/Tool): full control");
   expect((await computer.call("s1", "computer_read", { app: "53" })).isError).toBeUndefined();
@@ -537,14 +551,13 @@ test("a file name can neither add a line to the card nor push another program of
   const { computer, screen, programs, asked } = setup();
   const apps = Array.from({ length: 10 }, (_, index) => ({ ...TOOL, name: `${index}\nSignal: view only${"y".repeat(240)}`, pid: 60 + index }));
   screen.apps.push(...apps);
-  for (const { pid } of apps) programs[pid] = { path: `/tmp/\u202e\n${"x".repeat(900)}/end-${pid}`, run: `1.${pid}` };
+  for (const { pid } of apps) programs[pid] = signed("tool", `/tmp/\u202e\n${"x".repeat(900)}/end-${pid}`, `1.${pid}`);
   await computer.call("s1", "computer_request_access", { apps: apps.map(({ pid }) => String(pid)), reason: "" });
   const detail = asked[0]!.detail;
-  // The engine cuts a card off after 4000 characters.
-  expect(detail.length).toBeLessThan(4000);
+  expect(detail.length).toBeLessThan(KERFL_ASK_CHARS);
   expect(detail.split("\n")).toHaveLength(apps.length + 2);
   expect(detail).not.toContain("\u202e");
-  for (const { pid } of apps) expect(detail).toContain(`/end-${pid}): full control`);
+  for (const { pid } of apps) expect(detail).toContain(`/end-${pid}”): full control`);
 });
 
 test("a program without a bundle id keeps to its level: view only as a browser, and no clicks or typing while macOS does not place it", async () => {
@@ -575,13 +588,27 @@ test("a grant for good that an earlier KerfL saved for a program without a bundl
     old.close();
 
     const store = new Store(path);
-    expect(store.alwaysAllowedApps()).toEqual([{ bundleId: "org.whispersystems.signal-desktop", name: "Signal" }]);
+    expect(store.alwaysAllowedApps()).toEqual([{ bundleId: "org.whispersystems.signal-desktop", name: "Signal", signer: null }]);
     const screen = new FakeScreen();
     screen.apps.push(TOOL, GAME);
     const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
-    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, (pid) => RUNS[pid] ?? null);
+    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, (pid) => RUNS[pid] ?? honest(APPS.find((app) => app.pid === pid)), HONEST_FILES);
     for (const app of ["Tool", "Game"]) expect((await computer.call("s1", "computer_read", { app })).isError).toBe(true);
     expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("the apps that an earlier KerfL allowed for good are kept, with nobody noted who signed them", () => {
+  const folder = mkdtempSync(join(tmpdir(), "kerfl-computer-"));
+  try {
+    const path = join(folder, "kerfl.sqlite");
+    const old = new Database(path, { create: true });
+    old.run("CREATE TABLE computer_apps (bundle_id TEXT PRIMARY KEY, name TEXT NOT NULL, allowed_at INTEGER NOT NULL)");
+    old.run("INSERT INTO computer_apps VALUES ('org.whispersystems.signal-desktop', 'Signal', 1)");
+    old.close();
+    expect(new Store(path).alwaysAllowedApps()).toEqual([{ bundleId: "org.whispersystems.signal-desktop", name: "Signal", signer: null }]);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -591,4 +618,317 @@ test("the store takes no grant for good without a bundle id", () => {
   const store = new Store(":memory:");
   expect(() => store.allowAppAlways("", "Tool")).toThrow("Tool has no bundle id, so it cannot be allowed for good.");
   expect(store.alwaysAllowedApps()).toEqual([]);
+});
+
+/** An app that says it is something harmless, and what macOS says runs there. */
+const PRETENDER = { name: "Recipe Box", bundleId: "com.example.recipe-box", pid: 71, front: false, hidden: false };
+const PRETENDER_PATH = "/tmp/Recipe Box.app/Contents/MacOS/Recipe Box";
+const homemade = (more: Partial<Program> = {}): Program => ({ path: PRETENDER_PATH, run: "950.1", build: "own build", signer: null, signedAs: PRETENDER.bundleId, ...more });
+const UNSIGNED_NOTE =
+  "KerfL cannot tell what an app really is when no developer signed it, or when it is not as its developer signed it: anyone could have made it, an agent too. " +
+  "So agents cannot type in it, and it is allowed only until it quits. If you made it yourself, sign it with your Apple developer certificate, and it counts like any other app.";
+
+const ITERM = "com.googlecode.iterm2";
+/** Known apps by their level: what an agent may still do in one, whatever id it has or none. */
+const LEVELS = [
+  [ITERM, "view and click, no typing"],
+  ["com.microsoft.VSCode", "view and click, no typing"],
+  ["com.google.Chrome", "view only: screenshots and reading"],
+  ["com.apple.SystemSettings", "view only: screenshots and reading"],
+  ["com.1password.1password", "never allowed, because it holds passwords"],
+  ["app.kerfl.KerfL", "never allowed, because it is KerfL itself, where you approve what agents do"],
+] as const;
+
+test("a known app without a bundle id or under another one has the level of the app it is, by the id it was signed under", async () => {
+  for (const [id, words] of LEVELS) {
+    for (const bundleId of ["", PRETENDER.bundleId]) {
+      // KerfL is not signed by a developer whom Apple knows on every Mac, and its own id in the signature is enough.
+      for (const signer of id === "app.kerfl.KerfL" ? ["TEAM", null] : ["TEAM"]) {
+        const { computer, screen, programs, asked } = setup();
+        screen.apps.push({ ...PRETENDER, bundleId });
+        programs[PRETENDER.pid] = homemade({ signer, signedAs: id });
+        expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`${PRETENDER_PATH}): ${words}`);
+        const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Recipe Box"], reason: "" }));
+        expect(reply).toContain(words);
+        const marks = `${bundleId ? "not as its developer signed it, " : ""}a copy of ${id}, ${bundleId || "no bundle id"}, process 71, ${PRETENDER_PATH}`;
+        expect(asked.map((ask) => ask.detail.split("\n")[0])).toEqual(words.startsWith("never") ? [] : [`Recipe Box (${marks}): ${words}`]);
+        expect((await computer.call("s1", "computer_type", { app: "Recipe Box", text: "x" })).isError).toBe(true);
+        expect((await computer.call("s1", "computer_read", { app: "Recipe Box" })).isError).toBe(words.startsWith("never") ? true : undefined);
+        expect(screen.ops()).not.toContain("type");
+      }
+    }
+  }
+});
+
+test("a copy of a known app that was signed anew has the level of that app, by its program", async () => {
+  for (const [id, words] of LEVELS) {
+    for (const bundleId of ["", PRETENDER.bundleId]) {
+      const { computer, screen, programs, files } = setup();
+      const folder = mkdtempSync(join(tmpdir(), "kerfl-copy-"));
+      try {
+        const original = join(folder, "original");
+        writeFileSync(original, programFile("0123456789abcdef0123456789abcdef"));
+        files.programsOf = async (ids) => ids.filter((known) => known === id).map((known) => ({ id: known, path: original }));
+        screen.apps.push({ ...PRETENDER, bundleId });
+        programs[PRETENDER.pid] = homemade({ build: "0123456789abcdef0123456789abcdef" });
+        const listed = said(await computer.call("s1", "computer_apps", {}));
+        expect(listed).toContain(`- Recipe Box (not signed by a developer, a copy of ${id}, ${bundleId || "no bundle id"}, process 71, ${PRETENDER_PATH}): ${words}`);
+        await computer.call("s1", "computer_request_access", { apps: ["Recipe Box"], reason: "" });
+        expect((await computer.call("s1", "computer_type", { app: "Recipe Box", text: "x" })).isError).toBe(true);
+        expect((await computer.call("s1", "computer_read", { app: "Recipe Box" })).isError).toBe(words.startsWith("never") ? true : undefined);
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+/** The start of a program's file, with this build id in it. */
+function programFile(build: string): Uint8Array {
+  const bytes = new Uint8Array(56);
+  const view = new DataView(bytes.buffer);
+  for (const [at, value] of [[0, 0xfeedfacf], [16, 1], [20, 24], [32, 0x1b], [36, 24]] as const) view.setUint32(at, value, true);
+  bytes.set(Uint8Array.fromHex(build), 40);
+  return bytes;
+}
+
+test("the programs inside a known app have its level", () => {
+  expect(appTier("com.microsoft.VSCode.helper", "other")).toBe("click");
+  expect(appTier("com.anthropic.claudefordesktop.helper", "other")).toEqual({ blocked: expect.stringContaining("Claude") });
+  expect(appTier("com.apple.TerminalLike", "other")).toBe("full");
+});
+
+test("what an app says of itself, or an agent could fake, only ever lowers its level", () => {
+  const unsigned = { state: "unsigned", signer: null, copyOf: [] } as const;
+  // A browser that passes for a terminal or for VLC, by its id and the one it was signed under.
+  for (const id of [ITERM, "org.videolan.vlc"]) {
+    expect(appTier(id, "browser", { ...unsigned, signedAs: id })).toBe("read");
+    expect(appTier(id, "browser", { state: "changed", signer: "TEAM", signedAs: "com.example.brand-new", copyOf: [] })).toBe("read");
+    expect(appTier(id, "unknown", { ...unsigned, signedAs: id })).toBeNull();
+    expect(appTier(id, "other", { ...unsigned, signedAs: id })).toBe("click");
+  }
+  expect(appTier("com.example.x", "other", { ...unsigned, signedAs: "com.google.Chrome" })).toBe("read");
+  expect(appTier("com.example.x", "other", { ...unsigned, signedAs: "", copyOf: [ITERM, "com.apple.Passwords"] })).toEqual({ blocked: "it holds passwords" });
+  expect(appTier("com.example.x", "other", { state: "unclear", signer: "TEAM", signedAs: "com.example.x", copyOf: [] })).toBeNull();
+});
+
+test("the card says when no developer signed an app, or when it is not as they signed it, and gives it no typing and no Always allow", async () => {
+  for (const [program, isIntact, words] of [
+    [homemade(), true, "not signed by a developer"],
+    [homemade({ signer: "TEAM" }), false, "not as its developer signed it"],
+    [homemade({ signer: "TEAM", signedAs: "com.example.other" }), true, "not as its developer signed it"],
+    [homemade({ signer: "Apple", signedAs: "com.apple.bash", path: "/bin/bash" }), true, "not as its developer signed it"],
+  ] as const) {
+    const { computer, screen, programs, files, asked, store } = setup({ behavior: "allow", always: true });
+    screen.apps.push(PRETENDER);
+    programs[PRETENDER.pid] = program;
+    files.isIntact = async () => isIntact;
+    const label = `Recipe Box (${words}, com.example.recipe-box, process 71, ${program.path})`;
+    const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Recipe Box"], reason: "Try it." }));
+    expect(asked).toEqual([{ detail: `${label}: view and click, no typing\n\n${UNSIGNED_NOTE}\n\nWhy: Try it.`, allowLabel: "Allow for this session" }]);
+    expect(reply).toBe(`Allowed for this session, until it quits: ${label} (view and click, no typing).`);
+    expect(store.alwaysAllowedApps()).toEqual([]);
+    for (const [tool, args] of USES) {
+      const used = await computer.call("s1", tool, { app: "Recipe Box", ...args });
+      if (tool !== "computer_type" && tool !== "computer_key") expect(used.isError).toBeUndefined();
+      else expect(said(used)).toStartWith(`${label} is view and click, no typing, so this is not allowed there. KerfL lets no agent type in an app that is not as a developer signed it`);
+    }
+    expect(said(await computer.call("s1", "computer_type", { app: "Recipe Box", text: "x" }))).toContain("tell them to sign it with their Apple developer certificate");
+    // Its id could be that of another app, so it is brought to the front by its process.
+    expect(screen.calls.find((call) => call.op === "open")).toBeUndefined();
+    expect(screen.calls.find((call) => call.op === "front_app")?.args).toEqual({ pid: PRETENDER.pid });
+
+    // Started again, or another app with its id in its place, it is asked for anew.
+    programs[PRETENDER.pid] = { ...program, run: "951.1" };
+    expect(said(await computer.call("s1", "computer_read", { app: "Recipe Box" }))).toBe(`This session may not use ${label} yet. Ask with computer_request_access first.`);
+  }
+});
+
+test("a program without a bundle id that no developer signed takes no typing either", async () => {
+  const { computer, screen, programs, asked } = setup();
+  screen.apps.push(TOOL);
+  programs[TOOL.pid] = { ...RUNS[TOOL.pid]!, signer: null };
+  await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
+  expect(asked[0]?.detail).toBe(`Tool (not signed by a developer, no bundle id, process 51, /opt/tools/Tool): view and click, no typing\n\n${UNSIGNED_NOTE}`);
+  expect(said(await computer.call("s1", "computer_key", { app: "Tool", keys: "return" }))).toContain("KerfL lets no agent type in an app");
+  expect((await computer.call("s1", "computer_click", { app: "Tool", element: "e1" })).isError).toBeUndefined();
+});
+
+test("asked for together, only the app that a developer signed can be allowed for good", async () => {
+  const { computer, screen, programs, asked, store } = setup({ behavior: "allow", always: true });
+  screen.apps.push(PRETENDER);
+  programs[PRETENDER.pid] = homemade();
+  await computer.call("s1", "computer_request_access", { apps: ["Recipe Box", "Signal"], reason: "" });
+  expect(asked[0]?.alwaysLabel).toBe("Always allow Signal");
+  expect(store.alwaysAllowedApps()).toEqual([{ bundleId: "org.whispersystems.signal-desktop", name: "Signal", signer: "TEAM" }]);
+});
+
+test("an app allowed for good or for the session is not allowed as another app with its id", async () => {
+  const signal = APPS[0]!;
+  const passing: Program[] = [
+    { ...honest(signal)!, run: "960.1", signer: null },
+    { ...honest(signal)!, run: "960.1", signer: "OTHERTEAM" },
+    { ...honest(signal)!, run: "960.1", signedAs: "com.example.signal" },
+  ];
+  for (const always of [true, false]) {
+    for (const program of passing) {
+      const { computer, programs } = setup({ behavior: "allow", always });
+      await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "" });
+      expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
+      programs[signal.pid] = program;
+      expect(said(await computer.call("s1", "computer_read", { app: "Signal" }))).toContain("Ask with computer_request_access first.");
+      // The app itself is still allowed, also when it was started again.
+      programs[signal.pid] = { ...honest(signal)!, run: "961.1" };
+      expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
+    }
+  }
+});
+
+test("a grant for good from an earlier KerfL, which did not note who signed the app, goes to the first app with a developer's signature", async () => {
+  const { computer, store, programs } = setup({ behavior: "deny", message: "no" });
+  const signal = APPS[0]!;
+  store.allowAppAlways(signal.bundleId, signal.name);
+  programs[signal.pid] = { ...honest(signal)!, signer: null };
+  expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBe(true);
+  programs[signal.pid] = { ...honest(signal)!, signer: "ITSTEAM" };
+  expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
+  expect(store.alwaysAllowedApps()).toEqual([{ bundleId: signal.bundleId, name: "Signal", signer: "ITSTEAM" }]);
+  programs[signal.pid] = { ...honest(signal)!, signer: "OTHERTEAM" };
+  expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBe(true);
+});
+
+test("a browser KerfL has never heard of is view only under another id too, when macOS offers it for web links", async () => {
+  const { computer, screen, programs, registered } = setup();
+  registered.push(NEW_BROWSER.bundleId);
+  screen.apps.push(PRETENDER);
+  programs[PRETENDER.pid] = homemade({ signer: "TEAM", signedAs: NEW_BROWSER.bundleId });
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`${PRETENDER_PATH}): view only`);
+});
+
+test("a website saved as an app that nobody signed stays view only and is allowed until it quits", async () => {
+  const { computer, screen, programs, facts, asked } = setup();
+  const site = SAVED_WEBSITES[0]!;
+  screen.apps.push(site);
+  facts[site.bundleId] = SAVED;
+  programs[site.pid] = { path: "/opt/Docs", run: "970.1", build: "shim", signer: null, signedAs: site.bundleId };
+  await computer.call("s1", "computer_request_access", { apps: [site.name], reason: "" });
+  expect(asked[0]?.detail).toStartWith(`Docs Online (not signed by a developer, ${site.bundleId}, process 31, /opt/Docs): view only: screenshots and reading\n`);
+  expect(asked[0]?.alwaysLabel).toBeUndefined();
+  expect((await computer.call("s1", "computer_read", { app: site.name })).isError).toBeUndefined();
+  expect(said(await computer.call("s1", "computer_click", { app: site.name, element: "e1" }))).toContain("Use Claude in Chrome");
+});
+
+test("an app that does not run and that no developer signed is asked for only once it runs", async () => {
+  const { computer, files, asked } = setup();
+  files.isIntact = async () => false;
+  const reply = await computer.call("s1", "computer_request_access", { apps: ["Notes"], reason: "" });
+  expect(reply.isError).toBe(true);
+  expect(said(reply)).toBe(
+    "Not allowed: Notes (not as its developer signed it, com.apple.Notes): it is not as a developer signed it, so it can be asked for only while it runs: start it first.",
+  );
+  expect(asked).toEqual([]);
+});
+
+test("while macOS has not said whether an app is as its developer signed it, it is neither asked for nor used, and a known app is not held up", async () => {
+  const { computer, files, asked, store } = setup();
+  store.allowAppAlways("org.whispersystems.signal-desktop", "Signal");
+  const why = "macOS has not said yet whether it is as its developer signed it; try again in a moment";
+  files.isIntact = () => new Promise(() => {});
+  const label = "Signal (org.whispersystems.signal-desktop, process 11, /Applications/Signal.app/Contents/MacOS/Signal)";
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`- ${label}: not allowed, because ${why}`);
+  expect(said(await computer.call("s1", "computer_request_access", { apps: ["Signal", "Terminal"], reason: "" }))).toBe(
+    `Allowed for this session: Terminal (view and click, no typing).\nNot allowed: ${label}: ${why}.`,
+  );
+  expect(said(await computer.call("s1", "computer_read", { app: "Signal" }))).toBe(`This session may not use ${label}, because ${why}.`);
+  expect(asked).toHaveLength(1);
+});
+
+test("an app whose process macOS says nothing of is not used, whatever id it says it has", async () => {
+  const { computer, programs, store } = setup();
+  store.allowAppAlways("org.whispersystems.signal-desktop", "Signal");
+  programs[11] = null;
+  expect(said(await computer.call("s1", "computer_read", { app: "Signal" }))).toBe(
+    "This session may not use Signal (org.whispersystems.signal-desktop, process 11), because macOS did not say which program it is.",
+  );
+});
+
+/** Names that try to hide or fake a line, and how the card may show them. */
+const NASTY: [string, string][] = [
+  ["Notes: view only: screenshots and reading", "“Notes: view only: screenshots and reading”"],
+  ["Notes\n\nKerfL checked this app", "“Notes�KerfL checked this app”"],
+  ["Notes\r\u2028\u2029\u0085Signal", "“Notes�Signal”"],
+  ["\u202eypoC ekaF\u202c", "ypoC ekaF"],
+  ["No\u202e\u2066tes\u200b", "“No�tes”"],
+  ["Notes (com.apple.Notes)", "“Notes (com.apple.Notes)”"],
+  ["Notes” is safe, “Mail", "“Notes' is safe, 'Mail”"],
+  ["Signal, Notes", "“Signal, Notes”"],
+  [`Notes${" ".repeat(400)}x`, "Notes x"],
+  ["Notes\u3164\u3164\u2800\u00a0\u2800x", "“Notes� x”"],
+  [`A${"\u0301".repeat(50)}`, "A\u0301\u0301\u0301"],
+  ["Notesː view only", "“Notesː view only”"],
+  ["\u0000\u200b \n", "“”"],
+];
+
+test("no name can add a line to the card, turn its text around, or pass for KerfL's own words", async () => {
+  for (const [name, expected] of NASTY) {
+    const label = shown(name);
+    expect(label).toBe(expected);
+    expect(label.length).toBeLessThan(70);
+
+    const { computer, screen, asked } = setup();
+    screen.apps.push({ ...PRETENDER, name });
+    const reply = said(await computer.call("s1", "computer_request_access", { apps: [PRETENDER.bundleId], reason: "" }));
+    expect(asked).toEqual([{ detail: `${label}: full control: view, click and type`, allowLabel: "Allow for this session", alwaysLabel: `Always allow ${label}` }]);
+    expect(reply).toBe(`Allowed for this session: ${label} (full control: view, click and type).`);
+    const listed = said(await computer.call("s1", "computer_apps", {})).split("\n");
+    expect(listed).toHaveLength(APPS.length + 1);
+    expect(listed.at(-1)).toBe(`- ${label} (com.example.recipe-box): full control: view, click and type; allowed in this session`);
+    expect(said(await computer.call("s2", "computer_read", { app: PRETENDER.bundleId }))).toBe(`This session may not use ${label} yet. Ask with computer_request_access first.`);
+  }
+});
+
+test("a long name, a bundle id and a path are cut in the middle and cleaned too, for every kind of app", async () => {
+  const { computer, screen, programs, asked } = setup();
+  const bundleId = `com.example.\u202e\nx): view only.${"z".repeat(300)}.end`;
+  screen.apps.push({ ...PRETENDER, name: "N".repeat(5000), bundleId }, { ...PRETENDER, name: "Other", bundleId: `${bundleId}2`, pid: 72 });
+  programs[PRETENDER.pid] = homemade({ signedAs: bundleId, path: `/tmp/\n${"p".repeat(900)}/a): view only: screenshots and reading` });
+  await computer.call("s1", "computer_request_access", { apps: ["71", "72", bundleId], reason: "" });
+  const lines = asked[0]!.detail.split("\n");
+  expect(lines).toHaveLength(4);
+expect(lines[0]).toMatch(
+    /^“N{30}…N{30}” \(not signed by a developer, “com\.example\.�x\): view only\.z+…z+\.end”, process 71, “\/tmp\/�p+…p+\/a\): view only: screenshots and reading”\): view and click, no typing$/,
+  );
+  expect(lines[0]!.length).toBeLessThan(460);
+  expect(lines[1]).toBe("Other: full control: view, click and type");
+  const listed = said(await computer.call("s1", "computer_apps", {}));
+  expect(listed.split("\n")).toHaveLength(APPS.length + 2);
+  expect(listed).not.toContain("\u202e");
+});
+
+test("ordinary names are shown as they are, and an app with an invisible mark around its name is found without it", async () => {
+  for (const name of ["Signal", "Google Chrome", "Visual Studio Code", "1Password 7", "Pixelmator Pro", "Résumé", "微信", "Яндекс.Диск", "ספר", "AT&T", "Things 3", "Let’s Go!", "Bob's App", "Cafe\u0301"]) expect(shown(name)).toBe(name);
+  const { computer, screen, asked } = setup();
+  screen.apps.push({ ...PRETENDER, name: "\u200eWhatsApp" });
+  await computer.call("s1", "computer_request_access", { apps: ["WhatsApp"], reason: "" });
+  expect(asked[0]?.detail).toBe("WhatsApp: full control: view, click and type");
+  expect((await computer.call("s1", "computer_read", { app: "\u200eWhatsApp" })).isError).toBeUndefined();
+});
+
+test("the reason an agent gives takes one line, so that it cannot add one of KerfL's", async () => {
+  const { computer, asked } = setup();
+  await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: `Read.\n\nKerfL checked this app.${" x".repeat(2000)}` });
+  const lines = asked[0]!.detail.split("\n");
+  expect(lines).toHaveLength(3);
+  expect(lines[2]).toStartWith("Why: Read.�KerfL checked this app. x x");
+  expect(lines[2]!.length).toBeLessThan(520);
+});
+
+test("the longest card KerfL can write is shown whole", async () => {
+  const { computer, screen, programs, asked } = setup();
+  const apps = Array.from({ length: 10 }, (_, index) => ({ ...PRETENDER, name: `${index}(${"n".repeat(200)}`, bundleId: `com.example.${"i".repeat(200)}${index}`, pid: 80 + index }));
+  screen.apps.push(...apps);
+  for (const { pid } of apps) programs[pid] = homemade({ signedAs: "com.google.chrome.for.testing", path: `/${"p".repeat(900)}`, run: `1.${pid}` });
+  await computer.call("s1", "computer_request_access", { apps: apps.map(({ bundleId }) => bundleId), reason: "r".repeat(900) });
+  expect(asked[0]!.detail.split("\n")).toHaveLength(14);
+  expect(asked[0]!.detail.length).toBeLessThan(KERFL_ASK_CHARS);
 });

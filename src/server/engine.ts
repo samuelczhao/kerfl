@@ -85,6 +85,8 @@ export const MAX_WAKE_MINUTES = 24 * 60;
 const WAKE_NOTE_CHARS = 2000;
 const WAKE_LABEL_CHARS = 60;
 const APPROVAL_DETAIL_CHARS = 4000;
+/** KerfL's own questions get more, so that the longest one about apps is shown whole: ten apps, each with its id and path. */
+export const KERFL_ASK_CHARS = 8000;
 /** How much is said of each sub-session at work to a lead that can start no more. */
 const AT_WORK_CHARS = 160;
 
@@ -1847,7 +1849,7 @@ export class Engine {
       sessionId,
       tool,
       summary: truncate(ask.detail.split("\n")[0] ?? "", 240),
-      detail: truncate(ask.detail, APPROVAL_DETAIL_CHARS),
+      detail: truncate(ask.detail, KERFL_ASK_CHARS),
       canAlwaysAllow: ask.alwaysLabel !== undefined,
       allowLabel: ask.allowLabel,
       ...(ask.alwaysLabel !== undefined ? { alwaysLabel: ask.alwaysLabel } : {}),

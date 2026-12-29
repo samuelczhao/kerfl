@@ -4,7 +4,7 @@
  * permissions, so nothing pops up; without them it cannot read an app's text, so a stand-in answers that one request.
  *
  * The app has no window and opens behind the others, so only its Dock icon shows for a moment. The same program is also
- * started from outside an app, as a program without a bundle id. The test of the front app
+ * started from outside an app, as a program without a bundle id. None of them is signed by a developer. The test of the front app
  * takes the front from the app in use, so it runs only when asked: `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`.
  */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
@@ -110,6 +110,12 @@ async function pidOf(bundleId: string): Promise<number | undefined> {
 
 const laterPid = () => pidOf(laterId);
 
+/** How KerfL names one of the apps here, which are signed without a certificate. */
+const appLabel = (name: string, id: string, pid: number) => `${name} (not signed by a developer, ${id}, process ${pid}, `;
+
+/** Has the user allow an app. On a busy Mac macOS sometimes gives no answer about it at first, and KerfL then says to ask again. */
+const allow = (app: string) => until(`${app} is allowed`, async () => (await use("computer_request_access", { apps: [app], reason: "x" })).startsWith("Allowed"));
+
 beforeAll(async () => {
   if (!onMac) return;
   const laterSource = join(folder, "later.swift");
@@ -141,8 +147,8 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
 
   await run("open", "-g", laterApp);
   const first = await until("the opened app is listed", laterPid);
-  expect(await use("computer_apps")).toContain(`Opened Later (${laterId}): full control`);
-  await use("computer_request_access", { apps: ["Opened Later"], reason: "x" });
+  expect(await use("computer_apps")).toContain(`${appLabel("Opened Later", laterId, first)}${join(realpathSync(folder), "Opened Later.app", "Contents", "MacOS", "later")}): view and click, no typing; not allowed yet`);
+  await allow("Opened Later");
   expect(await use("computer_read", { app: "Opened Later" })).toContain(`text of process ${first}`);
 
   process.kill(first);
@@ -152,6 +158,8 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
   await run("open", "-g", laterApp);
   const second = await until("the reopened app is listed", laterPid);
   expect(second).not.toBe(first);
+  expect(await use("computer_read", { app: laterId })).toContain(`may not use ${appLabel("Opened Later", laterId, second)}`);
+  await allow(laterId);
   expect(await use("computer_read", { app: laterId })).toContain(`text of process ${second}`);
 }, 40_000);
 
@@ -163,15 +171,15 @@ test.if(onMac)("of two running programs without a bundle id only the one that wa
     await until("the program is listed", async () => (await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === proc.pid));
     return proc;
   };
-  const label = (name: string, pid: number) => `${name} (no bundle id, process ${pid}, ${join(realpathSync(folder), name)})`;
+  const label = (name: string, pid: number) => `${name} (not signed by a developer, no bundle id, process ${pid}, ${join(realpathSync(folder), name)})`;
   try {
     const [tool, game] = [await start(bareTool), await start(bareGame)];
-    expect(await use("computer_request_access", { apps: [toolName], reason: "x" })).toContain(`until it quits: ${label(toolName, tool.pid)} (full control`);
+    expect(await use("computer_request_access", { apps: [toolName], reason: "x" })).toContain(`until it quits: ${label(toolName, tool.pid)} (view and click, no typing`);
     expect(await use("computer_read", { app: toolName })).toContain(`text of process ${tool.pid}`);
     expect(await use("computer_read", { app: gameName })).toBe(`This session may not use ${label(gameName, game.pid)} yet. Ask with computer_request_access first.`);
     const listed = await use("computer_apps");
-    expect(listed).toContain(`${label(toolName, tool.pid)}: full control: view, click and type; allowed in this session`);
-    expect(listed).toContain(`${label(gameName, game.pid)}: full control: view, click and type; not allowed yet`);
+    expect(listed).toContain(`${label(toolName, tool.pid)}: view and click, no typing; allowed in this session`);
+    expect(listed).toContain(`${label(gameName, game.pid)}: view and click, no typing; not allowed yet`);
 
     tool.kill("SIGKILL");
     await until("the program that quit is gone", async () => !(await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === tool.pid));
@@ -182,13 +190,27 @@ test.if(onMac)("of two running programs without a bundle id only the one that wa
   }
 }, 40_000);
 
+test.if(onMac)("a program that was signed as KerfL's own window is never allowed, though it runs under another name and without a bundle id", async () => {
+  const window = join(folder, `Harmless ${process.pid}`);
+  copyFileSync(bareTool, window);
+  await run("codesign", "--force", "--sign", "-", "--identifier", "app.kerfl.KerfL", window);
+  const proc = Bun.spawn([window], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  try {
+    await until("the program is listed", async () => (await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === proc.pid));
+    expect(await use("computer_request_access", { apps: [String(proc.pid)], reason: "x" })).toEndWith("): never allowed, because it is KerfL itself, where you approve what agents do.");
+    expect(await use("computer_read", { app: String(proc.pid) })).toContain("is never allowed");
+  } finally {
+    proc.kill("SIGKILL");
+  }
+}, 40_000);
+
 test.if(onMac)("a running app that says it opens web links, or that it is a website saved as an app, is view only", async () => {
   for (const [name, app, id] of [["Unlisted Browser", webApp, webId], ["Saved Website", savedApp, savedId]] as const) {
     await run("open", "-g", app);
-    await until("the app is listed", () => pidOf(id));
-    expect(await use("computer_apps")).toContain(`${name} (${id}): view only`);
-    await use("computer_request_access", { apps: [name], reason: "x" });
-    expect(await use("computer_type", { app: name, text: "x" })).toContain(`${name} is view only`);
+    const label = appLabel(name, id, await until("the app is listed", () => pidOf(id)));
+    expect(await use("computer_apps")).toMatch(new RegExp(`${RegExp.escape(label)}[^)]*\\): view only`));
+    await allow(name);
+    expect(await use("computer_type", { app: name, text: "x" })).toMatch(new RegExp(`${RegExp.escape(label)}[^)]*\\) is view only`));
     expect(await use("computer_read", { app: name })).toContain("text of process");
   }
 }, 40_000);
@@ -201,7 +223,7 @@ test.if(onMac && process.env.KERFL_FRONT_TEST === "1")("an app is listed, in fro
   const front = await screen.call("front");
   expect(listed.split("\n").filter((line) => line.endsWith("; in front"))).toEqual([expect.stringContaining(laterId)]);
   expect(front).toEqual({ pid });
-  await use("computer_request_access", { apps: [laterId], reason: "x" });
+  await allow(laterId);
   expect(await use("computer_read", { app: laterId })).toContain(`text of process ${pid}`);
 
   process.kill(pid);

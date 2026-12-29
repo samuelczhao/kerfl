@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type AppKind, BrowserCheck } from "./browsers.ts";
 import type { ApprovalAnswer, KerflAsk } from "./engine.ts";
+import { type FileLookup, macFiles, type Origin, Origins } from "./origins.ts";
 import { type ProgramLookup, programOf } from "./programs.ts";
 import type { Store } from "./store.ts";
 import type { Access } from "./types.ts";
@@ -21,11 +22,18 @@ const TIER_WORDS: Record<AppTier, string> = {
 /** What KerfL says of an app it cannot place yet. */
 const UNPLACED = "macOS did not say whether it is a web browser or a website saved as an app";
 
-/** Why a program without a bundle id cannot be allowed when macOS does not say what runs there. */
-const UNTOLD = "it has no bundle id and macOS did not say which program it is";
-
 /** What the card says when it asks for programs without a bundle id. */
 const PASSING_NOTE = "A program without a bundle id is allowed only until it quits, because KerfL could not tell it from another program later.";
+
+/** What the card says when it asks for apps that no developer stands for as they are. */
+const UNSIGNED_NOTE =
+  "KerfL cannot tell what an app really is when no developer signed it, or when it is not as its developer signed it: anyone could have made it, an agent too. " +
+  "So agents cannot type in it, and it is allowed only until it quits. If you made it yourself, sign it with your Apple developer certificate, and it counts like any other app.";
+
+/** What an agent is told when it wants to type in such an app. */
+const UNSIGNED_HELP =
+  "KerfL lets no agent type in an app that is not as a developer signed it, because it cannot tell what that app really is. If the user made the app themselves, " +
+  "tell them to sign it with their Apple developer certificate, in Xcode by picking their team under Signing & Capabilities; after that it counts like any other app.";
 
 /** Browsers known by name. One that is missing here is recognised by the web links it opens; see `browsers.ts`. */
 const BROWSERS = new Set([
@@ -120,27 +128,57 @@ const BLOCKED = new Map<string, string>([
 /** What computer use may do in an app, or why it may not touch it. */
 export type AppLevel = AppTier | { blocked: string };
 
+/** The apps KerfL has a rule for, to find copies of them under another id or none. */
+const KNOWN_APPS = [...BROWSERS, ...VIEW_ONLY_APPS, ...TERMINALS_AND_EDITORS, ...BLOCKED.keys()];
+
 /**
- * Whether the id is that of a browser in the list, or goes on from one, as the ids of the websites saved as apps from it do:
- * `com.google.Chrome.app.…` and `com.apple.Safari.WebApp.…`.
+ * The one of `known` that this id is, or goes on from. The programs inside an app have such ids, `com.microsoft.VSCode.helper`,
+ * and so do the websites saved as apps from a browser: `com.google.Chrome.app.…` and `com.apple.Safari.WebApp.…`.
  */
-function isOfKnownBrowser(bundleId: string): boolean {
-  return [...BROWSERS].some((browser) => bundleId === browser || bundleId.startsWith(`${browser}.`));
+function idAmong(known: Iterable<string>, id: string): string | undefined {
+  for (const entry of known) if (id === entry || id.startsWith(`${entry}.`)) return entry;
+  return undefined;
 }
+
+function isTerminalOrEditor(id: string): boolean {
+  return idAmong(TERMINALS_AND_EDITORS, id) !== undefined || id.startsWith("com.jetbrains.");
+}
+
+/** Whether KerfL has a rule for the app with this id. */
+function isKnownApp(id: string): boolean {
+  return idAmong(KNOWN_APPS, id) !== undefined || isTerminalOrEditor(id) || NOT_BROWSERS.has(id);
+}
+
+/** What `origins.ts` found out about an app, as far as its level depends on it. */
+export type Evidence = Pick<Origin, "state" | "signer" | "signedAs" | "copyOf">;
 
 /**
  * The level of an app, from what KerfL knows of it by id and from what it is by `browsers.ts`, or null while neither places
  * it. A website saved as an app has the level of a browser, because it holds the user's sign-ins too. A terminal stays one:
  * iTerm2 is registered for web links.
+ *
+ * Anyone can give an app any id. So the id it was signed under and what it is a copy of count as well, and the lowest level
+ * among them holds. An id lifts an app above the level of a browser only when a developer signed it under that id, and an app
+ * that is not as a developer signed it takes no typing: it may be a terminal that nothing here recognises.
  */
-export function appTier(bundleId: string, kind: AppKind): AppLevel | null {
-  const reason = BLOCKED.get(bundleId);
-  if (reason) return { blocked: reason };
-  if (isOfKnownBrowser(bundleId) || VIEW_ONLY_APPS.has(bundleId)) return "read";
-  if (TERMINALS_AND_EDITORS.has(bundleId) || bundleId.startsWith("com.jetbrains.")) return "click";
-  if (NOT_BROWSERS.has(bundleId)) return "full";
-  if (kind === "unknown") return null;
-  return kind === "browser" ? "read" : "full";
+export function appTier(bundleId: string, kind: AppKind, { state, signer, signedAs, copyOf }: Evidence = asItSays(bundleId)): AppLevel | null {
+  const ids = [bundleId, signedAs, ...copyOf];
+  for (const id of ids) {
+    const blocked = idAmong(BLOCKED.keys(), id);
+    if (blocked) return { blocked: BLOCKED.get(blocked)! };
+  }
+  if (ids.some((id) => idAmong(BROWSERS, id) || VIEW_ONLY_APPS.has(id))) return "read";
+  if (signer && isTerminalOrEditor(signedAs)) return "click";
+  const isAsSigned = state === "intact";
+  if (isAsSigned && NOT_BROWSERS.has(signedAs)) return "full";
+  if (kind === "unknown" || state === "unclear") return null;
+  if (kind === "browser") return "read";
+  return isAsSigned && !ids.some(isTerminalOrEditor) ? "full" : "click";
+}
+
+/** The evidence for an app that is what its id says. */
+function asItSays(bundleId: string): Evidence {
+  return { state: "intact", signer: "its developer", signedAs: bundleId, copyOf: [] };
 }
 
 function isBlocked(level: AppLevel | null): level is { blocked: string } {
@@ -287,10 +325,16 @@ type FoundApp = Pick<RunningApp, "name" | "bundleId"> & { pid?: number; path?: s
 
 /** An app as KerfL asks about it, and as a grant is filed. */
 interface KnownApp extends FoundApp {
-  /** What a grant for it is filed under, or null when KerfL cannot tell which program it is. */
+  origin: Origin;
+  /** Whether KerfL can know it again after it quits, so that it can be allowed for good. */
+  isLasting: boolean;
+  /** What a grant for it is filed under, or null while it can have none. */
   key: string | null;
-  /** Its name, and for a program without a bundle id also what tells it from others of that name. */
+  /** Why it can have no grant now, for a null `key`. */
+  why: string;
+  /** Its name, and with `hasMarks` also what is known of it: for an app that KerfL could not know again. */
   label: string;
+  hasMarks: boolean;
 }
 
 type Ask = (sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal) => Promise<ApprovalAnswer>;
@@ -306,7 +350,7 @@ const INPUT_HOLD_MS = 60_000;
 const app = {
   type: "string",
   description:
-    "The app's name as macOS shows it, such as Signal or Notes, or its bundle id. For a program without a bundle id, its path or process number from computer_apps works too.",
+    "The app's name as macOS shows it, such as Signal or Notes, or its bundle id. Its path or process number from computer_apps works too, for a program without a bundle id or one of several with one name.",
 };
 
 /** The computer-use tools KerfL serves to every session. */
@@ -322,11 +366,11 @@ export const COMPUTER_TOOLS = [
       "Ask the user to let this session use desktop apps on their Mac. Call it before any other computer_ tool touches an app. " +
       "The user answers in KerfL; they may allow the apps for this session or for good. Browsers, websites saved as apps and System Settings are " +
       "view only, terminals and code editors are view and click, and other apps are full control. Password managers, KerfL and the Claude app are never allowed. " +
-      "A program without a bundle id must be running to be asked for, and is allowed only until it quits.",
+      "A program without a bundle id, or an app that no developer signed, must be running to be asked for, is allowed only until it quits, and in the latter no agent can type.",
     inputSchema: {
       type: "object",
       properties: {
-        apps: { type: "array", items: { type: "string" }, description: "App names or bundle ids, such as [\"Signal\"], or for programs without a bundle id their paths or process numbers." },
+        apps: { type: "array", items: { type: "string" }, description: "App names or bundle ids, such as [\"Signal\"], or paths or process numbers from computer_apps." },
         reason: { type: "string", description: "One sentence for the user on what you will do in them." },
       },
       required: ["apps", "reason"],
@@ -429,6 +473,7 @@ export class Computer {
   private readonly shots = new Map<string, Shot>();
   private holder: { sessionId: string; until: number } | null = null;
   private askedForPermissions = false;
+  private readonly origins: Origins;
 
   constructor(
     private readonly screen: ScreenPort,
@@ -437,7 +482,11 @@ export class Computer {
     private readonly accessOf: (sessionId: string) => Access,
     private readonly browserCheck = new BrowserCheck(),
     private readonly whichProgram: ProgramLookup = programOf,
-  ) {}
+    files: FileLookup = macFiles,
+    patienceMs?: number,
+  ) {
+    this.origins = new Origins(whichProgram, files, KNOWN_APPS, isKnownApp, patienceMs);
+  }
 
   async call(sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
     try {
@@ -549,18 +598,18 @@ export class Computer {
   }
 
   private async listApps(sessionId: string): Promise<ToolReply> {
-    const apps = (await this.screen.call("apps")).apps as RunningApp[];
+    const running = await this.runningApps();
+    const apps = await this.know(running);
     const levels = await this.levelsOf(apps);
-    const lines = apps.map((running, index) => {
+    const lines = apps.map((known, index) => {
       const level = levels[index] ?? null;
-      const front = running.front ? "; in front" : "";
-      const known = this.know(running);
-      const named = running.bundleId ? `${running.name} (${running.bundleId})` : known.label;
-      if (isBlocked(level)) return `- ${named}: never allowed, because ${level.blocked}`;
-      if (known.key === null) return `- ${named}: not allowed, because ${UNTOLD}${front}`;
+      const front = running[index]!.front ? "; in front" : "";
+      const line = known.hasMarks ? known.label : `${known.label} (${shown(known.bundleId, ID_CHARS)})`;
+      if (isBlocked(level)) return `- ${line}: never allowed, because ${level.blocked}`;
+      if (known.key === null) return `- ${line}: not allowed, because ${known.why}${front}`;
       const granted = this.grantFor(sessionId, known);
-      if (granted) return `- ${named}: ${reachWords(granted, level)}; allowed in this session${front}`;
-      return `- ${named}: ${level ? TIER_WORDS[level] : `level not known yet, because ${UNPLACED}`}; not allowed yet${front}`;
+      if (granted) return `- ${line}: ${reachWords(granted, level)}; allowed in this session${front}`;
+      return `- ${line}: ${level ? TIER_WORDS[level] : `level not known yet, because ${UNPLACED}`}; not allowed yet${front}`;
     });
     return text(lines.join("\n") || "No apps are running.");
   }
@@ -568,27 +617,27 @@ export class Computer {
   private async requestAccess(sessionId: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
     const wanted = Array.isArray(args.apps) ? args.apps.map(String).filter((name: string) => name.trim()) : [];
     if (wanted.length === 0) throw new ComputerError("apps is required: a list of app names.");
-    const reason = String(args.reason ?? "").trim();
+    const reason = onCard(String(args.reason ?? ""), REASON_CHARS);
     const refused: string[] = [];
     const already: string[] = [];
     const toAsk: (KnownApp & { key: string; tier: AppTier })[] = [];
-    const apps: FoundApp[] = [];
+    const all: FoundApp[] = [];
     for (const name of wanted.slice(0, 10)) {
       const found = await this.findAnywhere(name);
-      if (found) apps.push(found);
-      else refused.push(`${name}: no such app is running or installed`);
+      if (found) all.push(found);
+      else refused.push(`${shown(name)}: no such app is running or installed`);
     }
+    const apps = await this.know(all);
     const levels = await this.levelsOf(apps);
-    for (const [index, found] of apps.entries()) {
+    for (const [index, known] of apps.entries()) {
       const level = levels[index] ?? null;
-      const known = this.know(found);
       const { key, label } = known;
       if (isBlocked(level)) {
         refused.push(`${label}: never allowed, because ${level.blocked}`);
         continue;
       }
       if (key === null) {
-        refused.push(`${label}: ${UNTOLD}`);
+        refused.push(`${label}: ${known.why}`);
         continue;
       }
       const granted = this.grantFor(sessionId, known);
@@ -599,15 +648,17 @@ export class Computer {
     }
     const lines: string[] = [];
     if (toAsk.length > 0) {
-      const lasting = toAsk.filter((entry) => entry.bundleId);
-      const passing = toAsk.filter((entry) => !entry.bundleId);
+      const lasting = toAsk.filter((entry) => entry.isLasting);
+      const passing = toAsk.filter((entry) => !entry.isLasting);
+      const isAsSigned = (entry: KnownApp) => entry.origin.state === "intact";
       const detail = [
         ...toAsk.map((entry) => `${entry.label}: ${TIER_WORDS[entry.tier]}`),
-        ...(passing.length > 0 ? ["", PASSING_NOTE] : []),
+        ...(passing.some(isAsSigned) ? ["", PASSING_NOTE] : []),
+        ...(passing.every(isAsSigned) ? [] : ["", UNSIGNED_NOTE]),
         ...(reason ? ["", `Why: ${reason}`] : []),
       ].join("\n");
       const areAllLasting = lasting.length > 1 && passing.length === 0;
-      const always = areAllLasting ? "Always allow these apps" : `Always allow ${lasting.map((entry) => entry.name).join(", ")}`;
+      const always = areAllLasting ? "Always allow these apps" : `Always allow ${lasting.map((entry) => entry.label).join(", ")}`;
       const question: KerflAsk = { detail, allowLabel: "Allow for this session", ...(lasting.length > 0 ? { alwaysLabel: always } : {}) };
       const answer = await this.ask(sessionId, "Computer use", question, signal);
       const listed = (entries: typeof toAsk) => entries.map((entry) => `${entry.label} (${TIER_WORDS[entry.tier]})`).join(", ");
@@ -615,7 +666,7 @@ export class Computer {
         const granted = this.grants.get(sessionId) ?? new Map<string, AppTier>();
         for (const entry of toAsk) granted.set(entry.key, entry.tier);
         this.grants.set(sessionId, granted);
-        if (answer.always) for (const entry of lasting) this.store.allowAppAlways(entry.bundleId, entry.name);
+        if (answer.always) for (const entry of lasting) this.store.allowAppAlways(entry.bundleId, entry.name, entry.origin.signer);
         if (lasting.length > 0) lines.push(`Allowed${answer.always ? " for good" : " for this session"}: ${listed(lasting)}.`);
         if (passing.length > 0) lines.push(`Allowed for this session, until it quits: ${listed(passing)}.`);
       } else {
@@ -629,9 +680,9 @@ export class Computer {
 
   private async open(sessionId: string, wanted: string): Promise<ToolReply> {
     const found = await this.findAnywhere(wanted);
-    if (!found) throw new ComputerError(`No app called ${wanted} is running or installed.`);
-    await this.need(sessionId, found, "read");
-    if (!found.bundleId) {
+    if (!found) throw new ComputerError(`No app called ${shown(wanted)} is running or installed.`);
+    const { isLasting } = await this.need(sessionId, found, "read");
+    if (!isLasting) {
       // Opening goes by id or name, which could be those of another program, so the one that runs is brought to the front.
       await this.screen.call("front_app", { pid: found.pid });
       return text(`${found.name} is in front.`);
@@ -643,15 +694,21 @@ export class Computer {
 
   private async findRunning(wanted: string): Promise<RunningApp> {
     const match = await this.matchRunning(wanted);
-    if (!match) throw new ComputerError(`${wanted || "That app"} is not running. Open it with computer_open first.`);
+    if (!match) throw new ComputerError(`${wanted.trim() ? shown(wanted) : "That app"} is not running. Open it with computer_open first.`);
     return match;
   }
 
-  /** The running app that goes by this name or bundle id, or the program without one that has this path or process number. */
+  /** The running apps, with names that take one line and hide nothing, since whoever made an app chose its name. */
+  private async runningApps(): Promise<RunningApp[]> {
+    const { apps } = (await this.screen.call("apps")) as { apps: RunningApp[] };
+    return apps.map((running) => ({ ...running, name: onCard(running.name, NAME_CHARS) }));
+  }
+
+  /** The running app that goes by this name or bundle id, or else the one with this path or process number. */
   private async matchRunning(wanted: string): Promise<RunningApp | null> {
-    const apps = (await this.screen.call("apps")).apps as RunningApp[];
+    const apps = await this.runningApps();
     const key = wanted.trim();
-    return matchApp(apps, wanted) ?? apps.find((entry) => !entry.bundleId && (String(entry.pid) === key || this.whichProgram(entry.pid)?.path === key)) ?? null;
+    return matchApp(apps, wanted) ?? apps.find((entry) => String(entry.pid) === key || this.whichProgram(entry.pid)?.path === key) ?? null;
   }
 
   private async findAnywhere(wanted: string): Promise<FoundApp | null> {
@@ -659,7 +716,7 @@ export class Computer {
     if (running) return running;
     try {
       const installed = await this.screen.call("installed", { app: wanted.trim() });
-      return installed.bundleId ? { name: String(installed.name), bundleId: String(installed.bundleId), path: String(installed.path) } : null;
+      return installed.bundleId ? { name: onCard(String(installed.name), NAME_CHARS), bundleId: String(installed.bundleId), path: String(installed.path) } : null;
     } catch (error) {
       if (error instanceof ComputerError && error.message.startsWith("No installed app")) return null;
       throw error;
@@ -667,20 +724,36 @@ export class Computer {
   }
 
   /** What computer use may do now in each of these apps, in their order. macOS is asked once, and only if KerfL does not know one by id. */
-  private async levelsOf(apps: FoundApp[]): Promise<(AppLevel | null)[]> {
-    const kinds = await this.browserCheck.kindsOf(apps.filter((entry) => appTier(entry.bundleId, "unknown") === null));
-    return apps.map((entry) => appTier(entry.bundleId, kinds.get(entry) ?? "unknown"));
+  private async levelsOf(apps: KnownApp[]): Promise<(AppLevel | null)[]> {
+    const checked = apps.map(({ bundleId, pid, path, origin }) => ({ bundleId, pid, path, signedAs: origin.signedAs }));
+    const kinds = await this.browserCheck.kindsOf(checked.filter((_, index) => apps[index]!.key !== null && appTier(apps[index]!.bundleId, "unknown", apps[index]!.origin) === null));
+    return apps.map((entry, index) => appTier(entry.bundleId, kinds.get(checked[index]!) ?? "unknown", entry.origin));
+  }
+
+  private know(found: FoundApp[]): Promise<KnownApp[]> {
+    return Promise.all(found.map(async (entry) => this.describe(entry, await this.origins.of(entry))));
   }
 
   /**
-   * Tells an app from every other one. An app is known by its bundle id, whichever copy of it runs. All programs without one
-   * have the same empty id, so such a program is known by its run: a grant ends when it quits, and none can be for good.
+   * Tells an app from every other one. An app that is as a developer signed it is known by its bundle id and that developer,
+   * whichever copy of it runs. Any other app can have that id too, and all programs without one have the same empty id, so
+   * such a program is known by its run: a grant ends when it quits, and none can be for good.
    */
-  private know(found: FoundApp): KnownApp {
-    if (found.bundleId) return { ...found, key: `app ${found.bundleId}`, label: found.name };
-    const program = found.pid === undefined ? null : this.whichProgram(found.pid);
-    const marks = ["no bundle id", ...(found.pid === undefined ? [] : [`process ${found.pid}`]), ...(program ? [onCard(program.path, 200)] : [])];
-    return { ...found, key: program && `run ${program.run}`, label: `${onCard(found.name, 60)} (${marks.join(", ")})` };
+  private describe(found: FoundApp, origin: Origin): KnownApp {
+    const { state, signer, signedAs, copyOf, program } = origin;
+    const isLasting = found.bundleId !== "" && state === "intact";
+    const key = isLasting ? `app ${found.bundleId} ${signer}` : program && state !== "unclear" ? `run ${program.run}` : null;
+    // An app that its own id already rules out needs no more said about it.
+    if (isLasting || idAmong(BLOCKED.keys(), found.bundleId)) return { ...found, origin, isLasting, key, why: "", label: shown(found.name), hasMarks: false };
+    const same = new Set([signedAs, ...copyOf].map((id) => idAmong(KNOWN_APPS, id)).filter((id) => id !== undefined && id !== idAmong(KNOWN_APPS, found.bundleId)));
+    const marks = [
+      ...(state === "unsigned" ? ["not signed by a developer"] : state === "changed" ? ["not as its developer signed it"] : []),
+      ...(same.size > 0 ? [`a copy of ${[...same].slice(0, 2).join(" or ")}`] : []),
+      found.bundleId ? shown(found.bundleId, ID_CHARS) : "no bundle id",
+      ...(found.pid === undefined ? [] : [`process ${found.pid}`]),
+      ...(program ? [shown(program.path, PATH_CHARS)] : []),
+    ];
+    return { ...found, origin, isLasting, key, why: whyNoGrant(found, origin), label: `${shown(found.name)} (${marks.join(", ")})`, hasMarks: true };
   }
 
   /**
@@ -688,27 +761,31 @@ export class Computer {
    * sets no limit of its own. How far a grant reaches is the app's level at that moment, so an app that has come to count
    * as a browser is view only from then on, whatever it was when the user allowed it.
    */
-  private grantFor(sessionId: string, { key, bundleId }: KnownApp): AppTier | null {
+  private grantFor(sessionId: string, { key, isLasting, bundleId, origin: { signer } }: KnownApp): AppTier | null {
     if (key === null) return null;
     const granted = this.grants.get(sessionId)?.get(key);
     if (granted) return granted;
-    return bundleId && this.store.alwaysAllowedApps().some((entry) => entry.bundleId === bundleId) ? "full" : null;
+    const forGood = isLasting ? this.store.alwaysAllowedApps().find((entry) => entry.bundleId === bundleId) : undefined;
+    // An earlier KerfL did not note who signed the app, so the first one that a developer signed for this id counts.
+    if (forGood && forGood.signer === null) this.store.allowAppAlways(bundleId, forGood.name, signer);
+    return forGood && (forGood.signer ?? signer) === signer ? "full" : null;
   }
 
   /** Checks the session may do this much in the app; `acts` marks a click or keystroke, which read-only and plan sessions may not make. */
-  private async need(sessionId: string, target: FoundApp, wanted: AppTier, acts = false): Promise<void> {
-    // Every app that may be used at all may be looked at, so only more than that is worth asking macOS about.
-    const level = wanted === "read" ? appTier(target.bundleId, "unknown") : ((await this.levelsOf([target]))[0] ?? null);
-    const known = this.know(target);
+  private async need(sessionId: string, target: FoundApp, wanted: AppTier, acts = false): Promise<KnownApp> {
+    const [known] = (await this.know([target])) as [KnownApp];
+    // Every app that may be used at all may be looked at, so only more than that is worth asking whether it is a browser.
+    const level = wanted === "read" ? appTier(known.bundleId, "unknown", known.origin) : ((await this.levelsOf([known]))[0] ?? null);
     if (isBlocked(level)) throw new ComputerError(`${known.label} is never allowed, because ${level.blocked}.`);
-    if (known.key === null) throw new ComputerError(`This session may not use ${known.label}, because ${UNTOLD}.`);
+    if (known.key === null) throw new ComputerError(`This session may not use ${known.label}, because ${known.why}.`);
     const granted = this.grantFor(sessionId, known);
     if (!granted) throw new ComputerError(`This session may not use ${known.label} yet. Ask with computer_request_access first.`);
     if (wanted !== "read") {
       if (level === null) throw new ComputerError(`KerfL does not click or type in ${known.label} yet, because ${UNPLACED}. Try again in a moment.`);
       if (TIER_RANK[level] < TIER_RANK[wanted]) {
         const isBrowser = level === "read" && !VIEW_ONLY_APPS.has(target.bundleId);
-        const instead = isBrowser ? " Use Claude in Chrome to act in a browser." : "";
+        const isHeldBack = level === "click" && !isTerminalOrEditor(known.origin.signedAs) && !known.origin.copyOf.some(isTerminalOrEditor);
+        const instead = isBrowser ? " Use Claude in Chrome to act in a browser." : isHeldBack ? ` ${UNSIGNED_HELP}` : "";
         throw new ComputerError(`${known.label} is ${TIER_WORDS[level]}, so this is not allowed there.${instead}`);
       }
       if (TIER_RANK[granted] < TIER_RANK[wanted]) {
@@ -719,6 +796,7 @@ export class Computer {
       const access = this.accessOf(sessionId);
       if (access === "read" || access === "plan") throw new ComputerError(`This session is in ${access === "read" ? "read only" : "plan"} mode, so it may look but not click or type.`);
     }
+    return known;
   }
 
   /** Takes the mouse and keyboard for this session for a minute; another session's clicks wait until then. */
@@ -745,24 +823,54 @@ export class Computer {
   }
 }
 
+/** Why an app that KerfL could not know again can have no grant now. */
+function whyNoGrant(found: FoundApp, { state, program }: Origin): string {
+  if (program || found.pid === undefined) {
+    if (state === "unclear") return "macOS has not said yet whether it is as its developer signed it; try again in a moment";
+    if (!program) return "it is not as a developer signed it, so it can be asked for only while it runs: start it first";
+  }
+  return found.bundleId ? "macOS did not say which program it is" : "it has no bundle id and macOS did not say which program it is";
+}
+
+const NAME_CHARS = 60;
+const ID_CHARS = 70;
+const PATH_CHARS = 200;
+const REASON_CHARS = 500;
+
 /**
- * The name or path of a program without a bundle id, which whoever made the file chose, for one line of a card: on one line,
- * with no character that is invisible or turns the text around, and cut in the middle so that it cannot push others off the card.
+ * Words that whoever made an app chose, such as its name, its id or its path, for one line of a card or an answer: on one line,
+ * with no character that is invisible, turns the text around or reaches into the lines above and below, and cut in the
+ * middle so that they cannot push others off the card.
  */
-function onCard(words: string, most: number): string {
-  const plain = words.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "�");
+export function onCard(words: string, most: number): string {
+  const plain = words
+    .replace(/^[\p{C}\p{Z}\p{DI}\u2800]+|[\p{C}\p{Z}\p{DI}\u2800]+$/gu, "")
+    .replace(/[\p{Zs}\t\u2800]+/gu, " ")
+    .replace(/(?:(?![\uFE0E\uFE0F])[\p{C}\p{Zl}\p{Zp}\p{DI}])+/gu, "�")
+    .replace(/(\p{M}{3})\p{M}+/gu, "$1");
+  const characters = [...plain];
   const half = Math.floor(most / 2);
-  return plain.length <= most ? plain : `${plain.slice(0, half)}…${plain.slice(-half)}`;
+  return characters.length <= most ? plain : `${characters.slice(0, half).join("")}…${characters.slice(-half).join("")}`;
+}
+
+/** The marks and letters of ordinary names, ids and paths. KerfL's own words around them use colons, commas and brackets. */
+const ORDINARY = /^(?!.*[\u02B0-\u02FF])[\p{L}\p{M}\p{N} .&+'’_\-–!/|#@°™®]+$/u;
+
+/** A name, id or path for a card or an answer. One that could pass for something KerfL says stands in quotes. */
+export function shown(words: string, most = NAME_CHARS): string {
+  const plain = onCard(words, most);
+  return ORDINARY.test(plain) ? plain : `“${plain.replace(/["“”„‟«»]/gu, "'")}”`;
 }
 
 /** Finds an app by bundle id, then exact name, then a name that starts with what was asked. */
 export function matchApp<T extends { name: string; bundleId: string }>(apps: T[], wanted: string): T | null {
-  const key = wanted.trim().toLowerCase().replace(/\.app$/, "");
-  if (!key) return null;
+  const id = wanted.trim().toLowerCase().replace(/\.app$/, "");
+  const name = onCard(id, NAME_CHARS);
+  if (!name) return null;
   return (
-    apps.find((candidate) => candidate.bundleId.toLowerCase() === key) ??
-    apps.find((candidate) => candidate.name.toLowerCase() === key) ??
-    apps.find((candidate) => candidate.name.toLowerCase().startsWith(key)) ??
+    apps.find((candidate) => candidate.bundleId.toLowerCase() === id) ??
+    apps.find((candidate) => candidate.name.toLowerCase() === name) ??
+    apps.find((candidate) => candidate.name.toLowerCase().startsWith(name)) ??
     null
   );
 }
