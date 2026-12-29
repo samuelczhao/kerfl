@@ -117,6 +117,8 @@ export class Store {
     if (!turnColumns.includes("usage_wait")) this.db.exec("ALTER TABLE open_turns ADD COLUMN usage_wait TEXT");
     const wakeUpColumns = (this.db.query("PRAGMA table_info(wake_ups)").all() as { name: string }[]).map((column) => column.name);
     if (!wakeUpColumns.includes("label")) this.db.exec("ALTER TABLE wake_ups ADD COLUMN label TEXT");
+    // An earlier KerfL filed every program without a bundle id under "", so such a row allowed all of them.
+    this.db.exec("DELETE FROM computer_apps WHERE bundle_id = ''");
   }
 
   createSession(input: {
@@ -508,7 +510,9 @@ export class Store {
     }));
   }
 
+  /** @throws {Error} for a program without a bundle id, since the row would stand for every other one too. */
   allowAppAlways(bundleId: string, name: string): void {
+    if (!bundleId) throw new Error(`${name} has no bundle id, so it cannot be allowed for good.`);
     this.db.query("INSERT OR REPLACE INTO computer_apps (bundle_id, name, allowed_at) VALUES (?, ?, ?)").run(bundleId, name, Date.now());
   }
 

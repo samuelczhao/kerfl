@@ -122,3 +122,12 @@ test("an app that does not run is asked about each time, since it can change bef
   facts["com.example.later"] = WEB;
   expect(await kindOf(check, app)).toBe("browser");
 });
+
+test("programs without a bundle id do not stand for each other: each is asked about each time, by what it says of itself", async () => {
+  const facts: Record<string, AppFacts> = {};
+  const check = new BrowserCheck(macOS([""], facts));
+  const program = { bundleId: "", pid: 3 };
+  expect(await kindOf(check, program)).toBe("other");
+  facts[""] = WEB;
+  expect(await kindOf(check, program)).toBe("browser");
+});

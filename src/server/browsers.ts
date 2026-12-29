@@ -90,7 +90,10 @@ export async function askMacOS(apps: CheckedApp[]): Promise<MacAnswer> {
 
 /** Tells browsers, and the websites saved as apps from them, from other apps, also when KerfL has never heard of them. */
 export class BrowserCheck {
-  /** Processes found to be no browser. What an app says of itself stays the same while it runs, so each is asked about once. */
+  /**
+   * Processes found to be no browser. What an app says of itself stays the same while it runs, so each is asked about once.
+   * A program without a bundle id is asked about each time: the next one with its process number would look the same here.
+   */
   private readonly cleared = new Set<string>();
 
   constructor(private readonly ask: (apps: CheckedApp[]) => Promise<MacAnswer> = askMacOS) {}
@@ -108,10 +111,10 @@ export class BrowserCheck {
     const offered = new Set(answer.offered.map((id) => id.toLowerCase()));
     for (const [index, app] of open.entries()) {
       const facts = answer.facts[index];
-      if (offered.has(app.bundleId.toLowerCase()) || (facts && isBrowser(facts))) kinds.set(app, "browser");
+      if ((app.bundleId && offered.has(app.bundleId.toLowerCase())) || (facts && isBrowser(facts))) kinds.set(app, "browser");
       else if (facts) {
         kinds.set(app, "other");
-        if (app.pid !== undefined) this.cleared.add(processKey(app));
+        if (app.pid !== undefined && app.bundleId) this.cleared.add(processKey(app));
       }
     }
     return kinds;

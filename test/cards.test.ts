@@ -85,6 +85,15 @@ test("each answer of the user is told apart, for steps, questions and requests t
   ]);
 });
 
+test("a request to use apps that cannot be allowed for good offers no such choice, and that answer allows it this once", async () => {
+  const { engine, id, waiting, cards } = await atWork();
+  const answer = engine.requestApproval(id, "Computer use", {}, undefined, { ask: { detail: "Tool: full control", allowLabel: "Allow" } });
+  expect(engine.pendingApprovals(id)[0]).toMatchObject({ canAlwaysAllow: false, allowLabel: "Allow" });
+  engine.resolveApproval(id, waiting(), "allow_always");
+  expect(await answer).toEqual({ behavior: "allow" });
+  expect(cards()[0]!.ending).toBe("allowed");
+});
+
 test("what never reached the user leaves no card", async () => {
   const { store, engine, id, waiting, cards } = await atWork();
   void engine.requestApproval(id, "Edit", { file_path: "a.ts" });
