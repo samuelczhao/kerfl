@@ -3,6 +3,7 @@ import { copyFile, mkdir, readdir, readFile, realpath, stat } from "node:fs/prom
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { claudeConfigDir, claudeSessionFile, parseClaudeTurns } from "./drivers/claude.ts";
+import { inPool } from "./gateway.ts";
 import type { Store } from "./store.ts";
 import { EFFORTS, type Access, type Account, type Effort, type NativeStep } from "./types.ts";
 
@@ -160,10 +161,13 @@ interface FoundConversation {
   raw: string;
 }
 
-/** The newest copy of a conversation file across the Claude accounts, since an account switch leaves older copies behind. */
+/**
+ * The newest copy of a conversation file across the Claude accounts, since an account switch leaves older copies behind.
+ * Accounts kept out of the pool are left out: a session brought over would carry on there without the user choosing it.
+ */
 async function findConversation(accounts: Account[], nativeSessionId: string): Promise<FoundConversation | null> {
   let newest: { account: Account; path: string; modified: number } | null = null;
-  for (const account of accounts.filter((candidate) => candidate.vendor === "claude")) {
+  for (const account of accounts.filter((candidate) => candidate.vendor === "claude" && inPool(candidate))) {
     const path = await claudeSessionFile(account, nativeSessionId);
     const modified = path ? ((await stat(path).catch(() => null))?.mtimeMs ?? -1) : -1;
     if (path && modified >= 0 && (!newest || modified > newest.modified)) newest = { account, path, modified };

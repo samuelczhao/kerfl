@@ -6,10 +6,11 @@ import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from ".
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
-import { checkChoice, startingModel } from "./defaults.ts";
+import { checkChoice, smallModel, startingModel } from "./defaults.ts";
 import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
 import type { WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
+import { gatewayOf, hasAuto, inPool, modelAfterMove, realModels } from "./gateway.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
@@ -17,6 +18,7 @@ import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
+import { namesSecrets, withSecrets } from "./secrets.ts";
 import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
@@ -31,6 +33,7 @@ import type {
   AgentEvent,
   ChromeRoute,
   Driver,
+  Effort,
   FinishLine,
   FinishVerdict,
   Message,
@@ -108,11 +111,8 @@ const REACHABLE_TIMEOUT_MS = 10_000;
  * usage again before its reset.
  */
 const USAGE_WAIT = { marginMs: 60_000, stepMs: 30_000, retryMs: [5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000], budgetMs: 24 * 60 * 60 * 1000 };
-/** Where each vendor's agent sends its requests, and the setting in an account's environment that moves it. */
-const API_URLS: Partial<Record<Vendor, { url: string; env: string }>> = {
-  claude: { url: "https://api.anthropic.com", env: "ANTHROPIC_BASE_URL" },
-  codex: { url: "https://api.openai.com", env: "OPENAI_BASE_URL" },
-};
+/** Where each vendor's agent sends its requests, unless the account goes through a gateway. */
+const API_URLS: Partial<Record<Vendor, string>> = { claude: "https://api.anthropic.com", codex: "https://api.openai.com" };
 
 /**
  * Whether the API the account's agent talks to answers from this Mac now. Any HTTP reply counts, so the check
@@ -122,7 +122,7 @@ export async function apiReachable(account: Account, signal: AbortSignal): Promi
   const api = API_URLS[account.vendor];
   if (!api) return true;
   try {
-    await fetch(account.env?.[api.env] ?? api.url, { method: "HEAD", signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABLE_TIMEOUT_MS)]) });
+    await fetch(gatewayOf(await withSecrets(account))?.url ?? api, { method: "HEAD", signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABLE_TIMEOUT_MS)]) });
     return true;
   } catch {
     return false;
@@ -162,7 +162,7 @@ export type SessionActivity = (typeof SESSION_ACTIVITIES)[number];
 export interface AccountStatus {
   id: string;
   vendor: Vendor;
-  /** The login email when it is known, else the configured label, else the login folder. */
+  /** The login email when it is known, else the configured label, else the gateway it goes through, else the login folder. */
   label: string;
   email: string | null;
   plan: string | null;
@@ -177,6 +177,16 @@ export interface AccountStatus {
    * else "another account".
    */
   runsAs: string | null;
+  /** Where its requests go when that is a gateway and not the vendor itself, such as "openrouter.ai"; else null. */
+  gateway: string | null;
+  /** Whether sessions move to it and away from it by themselves. */
+  inPool: boolean;
+  /** Whether a session on it can have Auto. */
+  hasAuto: boolean;
+  /** What it really runs for each name in the model menu, "" for none picked; a name that is not in it means what it says. */
+  models: Record<string, string>;
+  /** The model that writes titles and suggested messages on it and judges finish lines, or null when its vendor's agent does none of that. */
+  smallModel: string | null;
 }
 
 export const APPROVAL_DECISIONS = ["allow", "allow_always", "deny"] as const;
@@ -225,7 +235,7 @@ export interface KerflAsk {
 }
 
 /** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
-const AFTER_PLAN_ACCESS = "auto";
+const afterPlan = (account: Account): Access => (hasAuto(account) ? "auto" : "ask");
 const TITLE_TIMEOUT_MS = 30_000;
 
 /** Tools that change files, by the names Claude Code uses and the one KerfL gives Codex's file changes. */
@@ -333,6 +343,8 @@ interface OpenTerminal {
   closing?: Promise<void>;
 }
 
+/** Why a session on an account that is not in the pool goes to no other one. */
+const ONLY_BY_HAND = "This account is kept out of the pool, so the session does not leave it by itself.";
 const TERMINAL_IS_OPEN = "This session is open in the terminal. Type there, or close the terminal first.";
 const TERMINAL_CONTINUE =
   "The account you were running on ran out of usage, so you are now on another one. Carry on with the last request from where it stopped.";
@@ -376,6 +388,19 @@ export interface EngineOptions {
   /** How a session waits for an account to have usage again, in place of `USAGE_WAIT`. */
   usageWait?: { marginMs: number; stepMs: number; retryMs: number[]; budgetMs: number };
 }
+
+/** What the user chose for a new session; the rest is KerfL's usual choice. */
+export interface NewSession {
+  cwd: string;
+  vendor?: Vendor;
+  accountId?: string;
+  model?: string;
+  effort?: Effort | null;
+  access?: Access;
+}
+
+/** The small jobs KerfL has a small model do for a session, by the driver's name for each. */
+type SmallJob = "nameSession" | "suggestNext" | "judgeFinish";
 
 /** A session's shell in the side panel, as its agent reaches it. */
 export interface ShellPort {
@@ -559,6 +584,9 @@ export class Engine {
     this.queuedFiles = store.waitingLists("queued_files");
     const now = Date.now();
     for (const saved of store.listAccountStates()) {
+      const account = config.accounts.find((candidate) => candidate.id === saved.accountId);
+      // The account may have been a login under the same id, whose usage and login say nothing of a gateway's.
+      if (account && gatewayOf(account)) continue;
       const limitedUntil = saved.limitedUntil && saved.limitedUntil > now ? saved.limitedUntil : null;
       this.accountState.set(saved.accountId, { limitedUntil, loggedOut: saved.loggedOut, usage: saved.usage });
       if (limitedUntil !== saved.limitedUntil) this.saveAccount(saved.accountId);
@@ -677,6 +705,11 @@ export class Engine {
         limitedUntil: limited ? state!.limitedUntil : null,
         usage: state?.usage ?? null,
         runsAs: this.runsAs(account.id),
+        gateway: gatewayOf(account) && (gatewayOf(account)!.host ?? "a gateway"),
+        inPool: inPool(account),
+        hasAuto: hasAuto(account),
+        models: realModels(account),
+        smallModel: this.drivers[account.vendor]?.nameSession ? (realModels(account)[smallModel(account)] ?? smallModel(account)) : null,
       };
     });
   }
@@ -690,7 +723,7 @@ export class Engine {
 
   /**
    * Re-reads who each account is logged in as, then takes a fresh usage reading for every logged-in account
-   * whose vendor can give one. Each reading costs one small request on that account, so this runs only when
+   * whose vendor can give one. A gateway's has no plan to read. Each reading costs one small request on that account, so this runs only when
    * asked. Calls made while a check is running share it.
    */
   checkUsage(): Promise<void> {
@@ -698,7 +731,8 @@ export class Engine {
       .then(() =>
         Promise.all(
           this.config.accounts.map(async (account) => {
-            if (!this.state(account.id).loggedOut) await this.readUsage(account);
+            if (this.state(account.id).loggedOut) return;
+            await this.readUsage(account).catch((error) => console.error(`[${account.id}] usage`, error));
           }),
         ),
       )
@@ -716,10 +750,11 @@ export class Engine {
    */
   private readUsage(account: Account): Promise<TurnOutcome | null> {
     const check = this.drivers[account.vendor]?.checkUsage;
-    if (!check) return Promise.resolve(null);
+    if (!check || gatewayOf(account)) return Promise.resolve(null);
     const underWay = this.usageReadings.get(account.id);
     if (underWay) return underWay;
-    const reading = check(account, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS))
+    const reading = withSecrets(account)
+      .then((ready) => check(ready, AbortSignal.timeout(USAGE_CHECK_TIMEOUT_MS)))
       .then(({ outcome, usage }) => {
         const state = this.state(account.id);
         if (usage) state.usage = { ...usage, checkedAt: Date.now() };
@@ -736,7 +771,7 @@ export class Engine {
 
   /**
    * Re-reads who each account is logged in as, unless that was done within `maxAgeMs`. An account found
-   * logged out is skipped by failover until a later check finds it logged in.
+   * logged out is skipped by failover until a later check finds it logged in. A gateway's account has a key and no login.
    */
   refreshIdentities(maxAgeMs = 0): Promise<void> {
     const identify = this.options.identify;
@@ -746,7 +781,10 @@ export class Engine {
     const before = JSON.stringify(this.accounts());
     this.identityRefresh = Promise.all(
       this.config.accounts.map(async (account) => {
-        const identity = await identify(account);
+        if (gatewayOf(account)) return;
+        const ready = await withSecrets(account).catch((error) => console.error(`[${account.id}]`, error));
+        if (!ready) return;
+        const identity = await identify(ready);
         this.identities.set(account.id, identity);
         if (identity.loggedIn === null || this.state(account.id).loggedOut === !identity.loggedIn) return;
         this.state(account.id).loggedOut = !identity.loggedIn;
@@ -869,16 +907,27 @@ export class Engine {
   }
 
   /**
-   * Replaces a new session's stand-in title with a short one a model writes from its first message, on the
-   * session's own account when that can, else any account that can. A title the user has set meanwhile stays.
+   * The accounts a small job for a session on `accountId` may run on, the best first: its own, then the others in the
+   * pool. What is said on an account kept out of the pool goes to no other one, unless its vendor's agent has no such job.
+   */
+  private smallJobAccounts(accountId: string, job: SmallJob): Account[] {
+    const able = this.config.accounts.filter((account) => this.drivers[account.vendor]?.[job]);
+    const own = able.find((account) => account.id === accountId);
+    if (own && !inPool(own)) return [own];
+    return [...(own ? [own] : []), ...able.filter((account) => account !== own && inPool(account))];
+  }
+
+  /**
+   * Replaces a new session's stand-in title with a short one a model writes from its first message, on the first of
+   * the accounts for it that can. A title the user has set meanwhile stays.
    */
   private nameSession(sessionId: string, text: string, standIn: string): void {
     const session = this.store.requireSession(sessionId);
-    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.nameSession);
-    const status = ready.find((candidate) => candidate.id === session.accountId) ?? ready[0];
-    if (!status) return;
+    const account = this.smallJobAccounts(session.accountId, "nameSession").find(({ id }) => !this.isUnavailable(id));
+    if (!account) return;
     const signal = AbortSignal.timeout(TITLE_TIMEOUT_MS);
-    this.drivers[status.vendor]!.nameSession!(this.account(status.id), text, signal)
+    withSecrets(account)
+      .then((ready) => this.drivers[account.vendor]!.nameSession!(ready, text, signal))
       .then((title) => {
         const now = this.store.getSession(sessionId);
         if (!title || !now || now.title !== standIn) return;
@@ -890,16 +939,16 @@ export class Engine {
   }
 
   /**
-   * Has a small model guess the user's next message after a turn they started, on the session's own account when
-   * that can, else any account that can. The guess is kept only while nothing has happened in the session since.
+   * Has a small model guess the user's next message after a turn they started, on the first of the accounts for it
+   * that can. The guess is kept only while nothing has happened in the session since.
    */
   private suggestNext(sessionId: string, asked: string, answered: string): void {
     const session = this.store.requireSession(sessionId);
-    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.suggestNext);
-    const status = ready.find((candidate) => candidate.id === session.accountId) ?? ready[0];
-    if (!status) return;
+    const account = this.smallJobAccounts(session.accountId, "suggestNext").find(({ id }) => !this.isUnavailable(id));
+    if (!account) return;
     const lastSeq = this.store.lastSeq(sessionId);
-    this.drivers[status.vendor]!.suggestNext!(this.account(status.id), { asked, answered }, AbortSignal.timeout(TITLE_TIMEOUT_MS))
+    withSecrets(account)
+      .then((ready) => this.drivers[account.vendor]!.suggestNext!(ready, { asked, answered }, AbortSignal.timeout(TITLE_TIMEOUT_MS)))
       .then((suggestion) => {
         if (!suggestion || this.isRunning(sessionId) || this.store.lastSeq(sessionId) !== lastSeq) return;
         this.store.setSuggestion(sessionId, suggestion);
@@ -1196,6 +1245,7 @@ export class Engine {
    * Moves a session to another vendor or account at the user's request, along with every idle sub-session
    * that was on the same account. A change of vendor first snapshots the working folder so it can be undone.
    * One that waits for usage stops waiting and carries on there. Returns the moved sub-sessions as well.
+   * Without `accountId` it goes to the first usable account in the pool.
    * @throws {Error} when the session is mid-turn, or the vendor has no usable account or driver.
    */
   async switchTo(sessionId: string, vendor: Vendor, accountId?: string): Promise<{ session: Session; moved: Session[] }> {
@@ -1205,7 +1255,7 @@ export class Engine {
     if (!this.drivers[vendor]) throw new Error(`${vendor} is not set up yet.`);
     const target = accountId
       ? this.config.accounts.find((account) => account.id === accountId && account.vendor === vendor)
-      : this.config.accounts.find((account) => account.vendor === vendor && !this.isUnavailable(account.id));
+      : this.config.accounts.find((account) => account.vendor === vendor && inPool(account) && !this.isUnavailable(account.id));
     if (!target) throw new Error(`No usable ${vendor} account.`);
     if (target.id === session.accountId) return { session, moved: [] };
 
@@ -1225,14 +1275,68 @@ export class Engine {
       if (member.id === sessionId && busy.length > 0) {
         note += ` Still working on ${this.label(session.accountId)}: ${busy.map((item) => `"${item.title}"`).join(", ")}.`;
       }
-      const model = vendor === member.vendor ? member.model : (startingModel(vendor, member.parentId !== null)?.model ?? null);
-      const updated = this.store.updateSession(member.id, { vendor, accountId: target.id, model });
+      const model = vendor === member.vendor ? modelAfterMove(member, this.account(member.accountId), target) : (startingModel(vendor, member.parentId !== null, target)?.model ?? null);
+      const real = realModels(target)[model ?? ""];
+      if (real) note += ` It runs ${real} there.`;
+      const now = this.store.updateSession(member.id, { vendor, accountId: target.id, model });
       this.system(member.id, note);
+      const updated = this.askWithoutAuto(now);
       this.emit(member.id, { kind: "state", running: this.isRunning(member.id), session: updated });
       if (member.id !== sessionId) moved.push(updated);
     }
     this.changed();
     return { session: this.store.requireSession(sessionId), moved };
+  }
+
+  /** The user's own new session. Returns null when there is no account for it. */
+  newSession({ cwd, vendor, accountId, model, effort, access = "auto" }: NewSession): Session | null {
+    const fitting = this.config.accounts.filter((account) => (accountId ? account.id === accountId : true) && (vendor ? account.vendor === vendor : true));
+    const account = fitting.find((candidate) => accountId || inPool(candidate)) ?? fitting[0];
+    if (!account) return null;
+    const starting = startingModel(account.vendor, false, account);
+    const session = this.store.createSession({
+      title: "New session",
+      cwd,
+      vendor: account.vendor,
+      accountId: account.id,
+      model: model || (starting?.model ?? null),
+      effort: effort === undefined ? (starting?.effort ?? null) : effort,
+      access,
+    });
+    return this.askWithoutAuto(session);
+  }
+
+  /** Changes what the user can set on a session, and applies a new access level to its running turn at once. */
+  changeSettings(sessionId: string, patch: { access?: Access; model?: string | null; effort?: Effort | null; title?: string }): Session {
+    const updated = this.askWithoutAuto(this.store.updateSession(sessionId, patch));
+    if (patch.access) this.accessChanged(sessionId);
+    this.changed();
+    return updated;
+  }
+
+  /**
+   * Has a session in Auto ask first where its account has no Auto, and says so in the chat. A reviewer, which nobody
+   * watches, only reads. Any other session is returned as it is.
+   */
+  private askWithoutAuto(session: Session): Session {
+    const account = this.config.accounts.find((candidate) => candidate.id === session.accountId);
+    if (session.access !== "auto" || !account || hasAuto(account)) return session;
+    const updated = this.store.updateSession(session.id, { access: session.reviewOf ? "read" : "ask" });
+    const instead = session.reviewOf ? "This reviewer only reads" : "This session asks first";
+    this.system(session.id, `Auto is not available on ${this.label(account.id)}: it needs a Claude model to judge each step, and behind a gateway that is not certain. ${instead} instead.`);
+    this.emit(session.id, { kind: "state", running: this.isRunning(session.id), session: updated });
+    return updated;
+  }
+
+  /** The model a session really runs on, by its own name, or null when that is left to its vendor's app. */
+  realModel({ accountId, model }: Session): string | null {
+    const account = this.config.accounts.find((candidate) => candidate.id === accountId);
+    return (account && realModels(account)[model ?? ""]) ?? model;
+  }
+
+  /** The session's account with the keys its `env` only names looked up. A terminal is opened with it. */
+  async readyAccount(sessionId: string): Promise<Account> {
+    return withSecrets(this.account(this.store.requireSession(sessionId).accountId));
   }
 
   /** Ends the usage waits of `sessions`, whose turns go on, wherever the sessions are by then, once the result is disposed. */
@@ -1245,13 +1349,13 @@ export class Engine {
   /**
    * Hands the session to its vendor's own interactive app and returns how to start it. No turn runs in
    * the session until `terminalClosed` is called. Anything the app has not seen of the transcript is
-   * given to it as its first prompt.
+   * given to it as its first prompt. `account` is what `readyAccount` returned, for an account whose `env` names a key.
    * @throws {Error} when a turn is running, a terminal is already open, or the vendor has no interactive app.
    */
-  openTerminal(sessionId: string, options: { continueLastRequest?: boolean } = {}): TerminalCommand & { cwd: string } {
+  openTerminal(sessionId: string, options: { continueLastRequest?: boolean; account?: Account } = {}): TerminalCommand & { cwd: string } {
     if (this.isRunning(sessionId)) throw new Error("Stop the running turn before opening the terminal.");
     if (this.terminals.has(sessionId)) throw new Error("A terminal is already open.");
-    const session = this.store.requireSession(sessionId);
+    const session = this.askWithoutAuto(this.store.requireSession(sessionId));
     if (session.reviewOf) throw new Error("A reviewer cannot be opened in the terminal, where KerfL could not keep it from changing the work.");
     const driver = this.drivers[session.vendor];
     if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
@@ -1262,7 +1366,7 @@ export class Engine {
     const prompt = withCatchUp(ask, unseen);
     const catchUp = prompt === TERMINAL_PICK_UP ? null : prompt;
     const command = driver.terminalCommand({
-      account: this.account(session.accountId),
+      account: options.account?.id === session.accountId ? options.account : this.account(session.accountId),
       nativeSessionId: cursor.nativeSessionId,
       forkNative: Boolean(cursor.forkOnResume),
       model: session.model,
@@ -1408,7 +1512,9 @@ export class Engine {
     const key = `${account.id}\n${session.cwd}`;
     const kept = this.commandLists.get(key);
     if (kept && Date.now() - kept.at < COMMAND_LIST_TTL_MS) return kept.list;
-    const list = driver.listCommands(account, session.cwd, AbortSignal.timeout(COMMAND_LIST_TIMEOUT_MS)).catch(() => []);
+    const list = withSecrets(account)
+      .then((ready) => driver.listCommands!(ready, session.cwd, AbortSignal.timeout(COMMAND_LIST_TIMEOUT_MS)))
+      .catch(() => []);
     this.commandLists.set(key, { at: Date.now(), list });
     const commands = await list;
     if (!commands.length) this.commandLists.delete(key);
@@ -1422,10 +1528,11 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const fork = Boolean(cursor.nativeSessionId && driver.forksNativeSessions);
     const unseen = this.store.listMessages(sessionId).filter((message) => !fork || message.seq > cursor.seenSeq);
+    const account = await this.readyAccount(sessionId);
     const result = await driver.runTurn({
       prompt: withCatchUp(`${SIDE_QUESTION}\n\n${question}`, unseen),
       cwd: session.cwd,
-      account: this.account(session.accountId),
+      account,
       nativeSessionId: fork ? cursor.nativeSessionId : null,
       forkNative: fork,
       planOnly: true,
@@ -1500,7 +1607,7 @@ export class Engine {
 
   /**
    * The account a sub-session asked for on `wanted` starts on: its parent's when that is the parent's vendor, else
-   * the first of that vendor that is logged in and has usage left.
+   * the first of that vendor in the pool that is logged in and has usage left.
    * @throws {Error} when KerfL does not know the vendor here, or none of its accounts can work now.
    */
   private async childAccount(parent: Session, wanted: string | undefined): Promise<{ vendor: Vendor; accountId: string }> {
@@ -1508,9 +1615,10 @@ export class Engine {
     const vendor = this.knownVendor(wanted);
     await this.refreshIdentities(60_000);
     const accounts = this.accounts().filter((account) => account.vendor === vendor);
-    const usable = accounts.find((account) => account.availability === "ok");
+    const usable = accounts.find((account) => account.availability === "ok" && account.inPool);
     if (usable) return { vendor, accountId: usable.id };
     const why = accounts.map((account) => {
+      if (!account.inPool) return `${account.label} is one that only the user puts a session on`;
       if (account.availability === "logged_out") return `${account.label} is not logged in`;
       return `${account.label} is out of usage${account.limitedUntil ? ` until ${new Date(account.limitedUntil).toLocaleString()}` : ""}`;
     });
@@ -1518,11 +1626,11 @@ export class Engine {
   }
 
   /** @throws {Error} when a sub-session with this access, or this KerfL, could never show that `line` is met. */
-  private requireCheckable(line: FinishLine, access: Access): void {
+  private requireCheckable(line: FinishLine, access: Access, accountId: string): void {
     if (line.command && (access === "read" || access === "plan")) {
       throw new Error(`Sub-sessions of this session are in ${access === "read" ? "read only" : "plan"} mode and cannot run a check_command. Use done_when.`);
     }
-    if (line.condition && !this.config.accounts.some((account) => this.drivers[account.vendor]?.judgeFinish)) {
+    if (line.condition && this.smallJobAccounts(accountId, "judgeFinish").length === 0) {
       throw new Error("No account here can judge done_when. Use check_command.");
     }
   }
@@ -1538,9 +1646,9 @@ export class Engine {
     if (this.depth(parent) + 1 > MAX_DEPTH) throw new Error(`Sub-sessions can be nested at most ${MAX_DEPTH} deep.`);
     using _place = this.takePlace(parentId, truncate(request.title, 60));
     const { vendor, accountId } = await this.childAccount(parent, request.vendor);
-    const chosen = checkChoice(vendor, request);
+    const chosen = checkChoice(vendor, request, this.account(accountId));
     const finishLine = request.finishLine ?? null;
-    if (finishLine) this.requireCheckable(finishLine, parent.access);
+    if (finishLine) this.requireCheckable(finishLine, parent.access, accountId);
     const reviewVendor = request.review?.vendor ? this.knownVendor(request.review.vendor) : null;
 
     let cwd = request.cwd ?? parent.cwd;
@@ -1562,7 +1670,7 @@ export class Engine {
     }
 
     const sameVendor = { model: parent.model, effort: parent.effort };
-    const starting = startingModel(vendor, true) ?? (vendor === parent.vendor ? sameVendor : { model: null, effort: null });
+    const starting = startingModel(vendor, true, this.account(accountId)) ?? (vendor === parent.vendor ? sameVendor : { model: null, effort: null });
     const child = this.store.createSession({
       title: truncate(request.title, 60),
       cwd,
@@ -1576,6 +1684,7 @@ export class Engine {
       finishLine,
       review: request.review ? { vendor: reviewVendor, state: "waiting", rounds: 0, findings: [], reviewerId: null, failure: null, base, seen: null, fromSeq: 0 } : null,
     });
+    this.askWithoutAuto(child);
     this.system(parentId, `Started sub-session "${child.title}"${branch ? ` on branch ${branch}` : ""}.`);
     this.changed();
     const brief = [request.prompt, ...(finishLine ? [finishLineBrief(finishLine, cwd)] : []), ...(request.review ? [REVIEW_BRIEF] : [])].join("\n\n");
@@ -1768,7 +1877,7 @@ export class Engine {
       state: this.stateInWords(member),
       lastActivity: `${duration(Date.now() - (this.watches.get(member.id)?.activeAt ?? this.store.lastActivityAt(member.id)))} ago`,
       vendor: member.vendor,
-      model: member.model ?? "default",
+      model: this.realModel(member) ?? "default",
       effort: member.effort ?? "default",
       account: this.label(member.accountId),
       context: contextInWords(member),
@@ -1917,8 +2026,9 @@ export class Engine {
       return;
     }
     const input = (this.approvalInputs.get(approvalId) ?? {}) as Record<string, unknown>;
-    if (entry.request.plan !== undefined && this.store.requireSession(sessionId).access === "plan") {
-      const session = this.store.updateSession(sessionId, { access: AFTER_PLAN_ACCESS });
+    const { access, accountId } = this.store.requireSession(sessionId);
+    if (entry.request.plan !== undefined && access === "plan") {
+      const session = this.store.updateSession(sessionId, { access: afterPlan(this.account(accountId)) });
       this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session });
       this.changed();
     }
@@ -2063,7 +2173,7 @@ export class Engine {
           const { vendor, accountId, reviewOf } = this.store.requireSession(sessionId);
           if (reviewOf) {
             // A report waits for this review, so it is given up rather than put off until there is usage.
-            this.system(sessionId, `${this.whyUnavailable(accountId)} No other ${vendor} account has usage left.`, true);
+            this.system(sessionId, `${this.whyUnavailable(accountId)} ${inPool(this.account(accountId)) ? `No other ${vendor} account has usage left.` : ONLY_BY_HAND}`, true);
             break;
           }
           const sameWait: WaitingTurn | null = result.retry.producedOutput ? null : wait;
@@ -2365,18 +2475,19 @@ export class Engine {
 
   /**
    * Makes the session that reviews `session`'s work, on the strong model. It counts for no limit on sub-sessions, and
-   * runs commands only where the session it reviews may and its vendor's driver keeps them from changing the work.
+   * runs commands only where the session it reviews may, its account has Auto, and its vendor's driver keeps them from
+   * changing the work.
    */
   private async startReviewer(session: Session): Promise<Session> {
     const vendor = session.review?.vendor ?? session.vendor;
     if (vendor !== session.vendor) await this.refreshIdentities(60_000);
-    const accounts = this.accounts().filter((account) => account.vendor === vendor);
+    const accounts = this.accounts().filter((account) => account.vendor === vendor && (account.inPool || account.id === session.accountId));
     const account = accounts.find(({ id }) => id === session.accountId) ?? accounts.find(({ availability }) => availability === "ok") ?? accounts[0];
-    if (!account) throw new Error(`there is no ${vendor} account here`);
-    const runsCommands = this.drivers[vendor]?.reviewsWithCommands && (session.access === "auto" || session.access === "full");
+    if (!account) throw new Error(`there is no ${vendor} account here that KerfL may choose by itself`);
+    const runsCommands = this.drivers[vendor]?.reviewsWithCommands && account.hasAuto && (session.access === "auto" || session.access === "full");
     const reviewer = this.store.createSession({
       ...{ title: truncate(`Review: ${session.title}`, 60), cwd: session.cwd, vendor, accountId: account.id },
-      ...(startingModel(vendor, true) ?? { model: null, effort: null }),
+      ...(startingModel(vendor, true, this.account(account.id)) ?? { model: null, effort: null }),
       ...{ access: runsCommands ? "auto" : "read", parentId: session.id, reviewOf: session.id },
     });
     this.setReview(session.id, { ...this.store.requireSession(session.id).review!, reviewerId: reviewer.id });
@@ -2399,18 +2510,18 @@ export class Engine {
   }
 
   /**
-   * Has a small model judge a finish line's condition on the session's transcript, on the session's own account when
-   * that can, else on the others that can, in turn. Null when none gave a verdict.
+   * Has a small model judge a finish line's condition on the session's transcript, on each of the accounts for it that
+   * can, in turn. Null when none gave a verdict.
    */
   private async judgeFinish(session: Session, condition: string, signal: AbortSignal): Promise<FinishVerdict | null> {
-    const ready = this.accounts().filter((status) => status.availability === "ok" && this.drivers[status.vendor]?.judgeFinish);
-    const own = ready.filter((status) => status.id === session.accountId);
-    const order = [...own, ...ready.filter((status) => status.id !== session.accountId)];
+    const order = this.smallJobAccounts(session.accountId, "judgeFinish").filter(({ id }) => !this.isUnavailable(id));
     const transcript = judgedTranscript(this.store.listMessages(session.id), this.store.listToolCalls(session.id));
     const evidence = { condition, folder: session.cwd, transcript };
-    for (const status of order.length === 1 ? [...order, ...order] : order) {
+    for (const account of order.length === 1 ? [...order, ...order] : order) {
       const limit = AbortSignal.any([signal, AbortSignal.timeout(JUDGE_TIMEOUT_MS)]);
-      const verdict = await this.drivers[status.vendor]!.judgeFinish!(this.account(status.id), evidence, limit).catch(() => null);
+      const verdict = await withSecrets(account)
+        .then((ready) => this.drivers[account.vendor]!.judgeFinish!(ready, evidence, limit))
+        .catch(() => null);
       if (verdict || signal.aborted) return verdict;
     }
     return null;
@@ -2470,12 +2581,12 @@ export class Engine {
     return session.vendor === "claude" ? this.options.chrome?.route(this.account(session.accountId), session.cwd) : undefined;
   }
 
-  /** What the session's next turn runs with. */
-  private turnSetup(session: Session): TurnSetup {
+  /** What the session's next turn runs with. `account` is its account, with the keys it names looked up. */
+  private turnSetup(session: Session, account: Account): TurnSetup {
     const cursor = this.store.getCursor(session.id, session.vendor);
     return {
       cwd: session.cwd,
-      account: this.account(session.accountId),
+      account,
       nativeSessionId: cursor.nativeSessionId,
       forkNative: Boolean(cursor.forkOnResume),
       planOnly: false,
@@ -2496,12 +2607,12 @@ export class Engine {
   async prepareTurn(sessionId: string, typing = true): Promise<void> {
     if (!typing && (await this.options.isMacBusy?.())) return;
     if (!this.canPrepare(sessionId)) return;
-    if (this.options.chrome) {
-      await this.lookForChrome(sessionId);
-      if (!this.canPrepare(sessionId)) return;
-    }
+    if (this.options.chrome) await this.lookForChrome(sessionId);
+    // The turn itself says so when a key cannot be had.
+    const account = await this.readyAccount(sessionId).catch(() => null);
+    if (!account || !this.canPrepare(sessionId)) return;
     const session = this.store.requireSession(sessionId);
-    this.drivers[session.vendor]?.prepareTurn?.(this.turnSetup(session));
+    if (session.accountId === account.id) this.drivers[session.vendor]?.prepareTurn?.(this.turnSetup(session, account));
   }
 
   private canPrepare(sessionId: string): boolean {
@@ -2537,9 +2648,19 @@ export class Engine {
     const queuedBefore = this.queuedTexts(sessionId).length;
     // Before the session is read, so that what the user changes during the wait, such as its access, counts for this turn.
     if (this.options.chrome) await Promise.race([this.lookForChrome(sessionId), aborted(signal)]);
-    if (signal.aborted) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
+    let ready: Account | void = signal.aborted ? undefined : this.account(this.store.requireSession(sessionId).accountId);
+    if (ready && namesSecrets(ready)) {
+      try {
+        ready = await Promise.race([withSecrets(ready), aborted(signal)]);
+      } catch (error) {
+        this.keepUnseen(sessionId, unread);
+        this.system(sessionId, (error as Error).message, true);
+        return { end: "failed" };
+      }
+    }
+    if (signal.aborted || !ready) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
     const sentMeanwhile = this.queuedTexts(sessionId).length > queuedBefore;
-    const session = this.store.requireSession(sessionId);
+    const session = this.askWithoutAuto(this.store.requireSession(sessionId));
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];
     if (!driver) {
@@ -2566,7 +2687,7 @@ export class Engine {
     this.options.notices?.moreNews(sessionId);
     let handedOverSeq: number | null = null;
     let toldOfChrome = false;
-    const setup = this.turnSetup(session);
+    const setup = this.turnSetup(session, ready);
     const noChrome = reviewed ? null : chromeNote(setup.chrome);
     // What follows a command is taken as its arguments.
     // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
@@ -2684,10 +2805,16 @@ export class Engine {
       this.system(sessionId, STOPPED);
       return { end: "stopped" };
     }
-    const offline = outcome.status === "error" && UNREACHABLE_TEXT.test(outcome.detail);
+    const atGateway = outcome.status === "error" ? outcome.gateway : undefined;
+    const offline = outcome.status === "error" && !atGateway && UNREACHABLE_TEXT.test(outcome.detail);
+    let movedOn = false;
     if (outcome.status === "error" && !offline) {
-      this.system(sessionId, `${this.label(account.id)} failed: ${outcome.detail}`, true);
-      return { end: "failed" };
+      const why = `${this.label(account.id)}${atGateway ? "" : " failed"}: ${outcome.detail}`;
+      movedOn = atGateway === "refused" && (await this.failOver(session, account, why));
+      if (!movedOn) {
+        this.system(sessionId, atGateway === "refused" && !inPool(account) ? `${why} The session stays on this account.` : why, true);
+        return { end: "failed" };
+      }
     }
 
     if (outcome.status === "limit" || outcome.status === "logged_out") {
@@ -2704,8 +2831,8 @@ export class Engine {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
     }
     const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
-    if (outcome.status === "error") return { retry: leftOff, offline: outcome.detail };
-    return { retry: leftOff, usedUp: !(await this.failOver(session, account)) };
+    if (outcome.status === "error" && offline) return { retry: leftOff, offline: outcome.detail };
+    return { retry: leftOff, usedUp: !movedOn && !(await this.failOver(session, account)) };
   }
 
   /**
@@ -2773,7 +2900,8 @@ export class Engine {
     this.usageWaits.set(session.id, wait);
     this.store.setUsageWait(session.id, turn);
     if (isNews) {
-      const why = first ? `${this.whyUnavailable(session.accountId)} No other ${session.vendor} account has usage left either.` : "Still out of usage.";
+      const others = inPool(this.account(session.accountId)) ? `No other ${session.vendor} account has usage left either.` : ONLY_BY_HAND;
+      const why = first ? `${this.whyUnavailable(session.accountId)} ${others}` : "Still out of usage.";
       this.system(session.id, `${why} This session continues by itself at ${clock(wait.until)} on ${this.label(wait.accountId)}.`);
     }
     this.changed();
@@ -2786,10 +2914,15 @@ export class Engine {
     turn.tries += 1;
   }
 
-  /** The logged-in account of the session's vendor that is out of usage for the shortest time from now, the session's own first among equals. */
+  /**
+   * The logged-in account a session may go on with that is out of usage for the shortest time from now, the session's own
+   * first among equals. In the pool that is any of its vendor there, and outside it only its own.
+   */
   private soonestWithUsage(session: Session): { account: Account; limitedUntil: number | null } | null {
+    const pooled = inPool(this.account(session.accountId));
     const candidates = this.config.accounts
-      .filter((account) => account.vendor === session.vendor && !this.state(account.id).loggedOut)
+      .filter((account) => account.id === session.accountId || (pooled && inPool(account) && account.vendor === session.vendor))
+      .filter((account) => !this.state(account.id).loggedOut)
       .map((account) => ({ account, limitedUntil: this.state(account.id).limitedUntil }))
       .sort((a, b) => (a.limitedUntil ?? 0) - (b.limitedUntil ?? 0) || Number(b.account.id === session.accountId) - Number(a.account.id === session.accountId));
     return candidates[0] ?? null;
@@ -2833,19 +2966,24 @@ export class Engine {
     this.store.setCursor(sessionId, vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, first.seq - 1) });
   }
 
-  /** Hands the session to the next usable account of the same vendor; false when there is none. */
-  private async failOver(session: Session, account: Account): Promise<boolean> {
-    const replacement = nextSameVendorAccount(this.config.accounts, session.vendor, account.id, (id) => this.isUnavailable(id));
+  /**
+   * Hands the session to the next usable account of the same vendor in the pool; false when there is none, or when its own
+   * account is not in the pool.
+   */
+  private async failOver(session: Session, account: Account, why = this.whyUnavailable(account.id)): Promise<boolean> {
+    if (!inPool(account)) return false;
+    const replacement = nextSameVendorAccount(this.config.accounts.filter(inPool), session.vendor, account.id, (id) => this.isUnavailable(id));
     if (!replacement) return false;
-    await this.moveTo(session, account, replacement, `${this.whyUnavailable(account.id)} Continuing on ${this.label(replacement.id)}.`);
+    await this.moveTo(session, account, replacement, `${why} Continuing on ${this.label(replacement.id)}.`);
     return true;
   }
 
   /** Puts a running session on another account of its vendor with its native conversation, and says so with `note`. */
   private async moveTo(session: Session, from: Account, to: Account, note: string): Promise<void> {
     if (from.id !== to.id) await this.carryNativeSession(session.id, session.vendor, from, to);
-    const updated = this.store.updateSession(session.id, { accountId: to.id });
+    const now = this.store.updateSession(session.id, { accountId: to.id, model: modelAfterMove(session, from, to) });
     this.system(session.id, note);
+    const updated = this.askWithoutAuto(now);
     this.emit(session.id, { kind: "state", running: true, session: updated });
     this.changed();
   }
@@ -2856,10 +2994,15 @@ export class Engine {
     return `${this.label(accountId)} is out of usage${state.limitedUntil ? ` until ${new Date(state.limitedUntil).toLocaleString()}` : ""}.`;
   }
 
-  /** Tells the user that no account of the session's vendor can go on, and offers the other vendors. */
+  /**
+   * Tells the user that no account the session may go to by itself can go on, and offers those only the user can move it
+   * to: another vendor's, and any out of the pool, or, for a session out of the pool itself, any at all.
+   */
   private askForModel(session: Session, account: Account): void {
-    const options = this.accounts().filter((status) => status.vendor !== session.vendor && status.availability === "ok" && this.drivers[status.vendor]);
-    const detail = `${this.whyUnavailable(account.id)} No other ${session.vendor} account is available. Pick another model to continue.`;
+    const byHand = (status: AccountStatus) => status.vendor !== session.vendor || !status.inPool || !inPool(account);
+    const options = this.accounts().filter((status) => status.id !== account.id && byHand(status) && status.availability === "ok" && this.drivers[status.vendor]);
+    const others = inPool(account) ? `No other ${session.vendor} account is available.` : ONLY_BY_HAND;
+    const detail = `${this.whyUnavailable(account.id)} ${others} Pick another model to continue.`;
     this.system(session.id, detail);
     this.emit(session.id, { kind: "needs_switch", detail, options });
   }
@@ -2919,7 +3062,7 @@ export class Engine {
   }
 
   private plainLabel(account: Account): string {
-    return this.identities.get(account.id)?.email ?? account.label ?? accountFolder(account) ?? account.id;
+    return this.identities.get(account.id)?.email ?? account.label ?? gatewayOf(account)?.host ?? accountFolder(account) ?? account.id;
   }
 
   private system(sessionId: string, text: string, error = false): void {

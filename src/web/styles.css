@@ -649,6 +649,19 @@ body.resizing #panel {
   outline: none;
 }
 
+/* What a session really runs on, where that is not one of its vendor's own models. */
+#session-model {
+  min-width: 0;
+  overflow: hidden;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #session-status {
   margin-right: 6px;
   color: var(--muted);
@@ -1922,6 +1935,12 @@ dialog select {
   background: var(--bg);
   color: var(--text);
   font-size: 15px;
+}
+
+.dialog-note {
+  margin: -4px 0 12px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .dialog-row {

@@ -31,6 +31,7 @@
           <button id="show-sidebar" class="icon-button" type="button" title="Show sidebar" data-icon="sidebar" hidden></button>
           <h1 id="session-title" title="Click to rename">No session open</h1>
           <input id="title-input" type="text" aria-label="Session name" maxlength="200" hidden />
+          <span id="session-model" hidden></span>
           <button id="rename" class="icon-button" type="button" title="Rename session" data-icon="pencil" hidden></button>
           <button id="fork" class="icon-button" type="button" title="Fork this session" data-icon="branch" hidden></button>
           <button id="terminal-toggle" class="icon-button" type="button" title="Open in the terminal" data-icon="terminal" hidden></button>
@@ -173,6 +174,7 @@
         <h2>New session</h2>
         <label>Folder <input id="new-cwd" type="text" placeholder="~ (your home folder)" /></label>
         <label>Start with <select id="new-account"></select></label>
+        <p id="new-account-note" class="dialog-note" hidden></p>
         <p id="new-error" class="error" hidden></p>
         <div class="dialog-row">
           <button type="button" id="new-cancel" class="button">Cancel</button>

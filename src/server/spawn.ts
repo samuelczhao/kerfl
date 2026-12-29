@@ -1,4 +1,5 @@
 import { startOrTake, type Command } from "./early.ts";
+import { hideSecrets } from "./secrets.ts";
 import type { Account } from "./types.ts";
 
 const PASSTHROUGH_ENV = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "SSH_AUTH_SOCK"] as const;
@@ -6,6 +7,7 @@ const PASSTHROUGH_ENV = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TM
 /**
  * The environment a vendor CLI runs in: a small allowlist from this process plus the account's own values.
  * Nothing else is inherited, so a key or login meant for one account never reaches another.
+ * @throws {Error} when one of those values was not looked up yet (see `withSecrets`), rather than run without it.
  */
 export function childEnv(account: Account, extra: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = { TERM: "dumb" };
@@ -13,7 +15,10 @@ export function childEnv(account: Account, extra: Record<string, string> = {}): 
     const value = process.env[key];
     if (value) env[key] = value;
   }
-  return { ...env, ...extra, ...(account.env ?? {}) };
+  for (const [name, value] of Object.entries(account.env ?? {})) {
+    if (typeof value !== "string") throw new Error(`${name} of the account "${account.label ?? account.id}" was not looked up.`);
+  }
+  return { ...env, ...extra, ...(account.env as Record<string, string> | undefined) };
 }
 
 export interface LineProcess {
@@ -39,6 +44,7 @@ const STOP_GRACE_MS = 10_000;
  * true the run counts as over: the process is left to exit on its own (and stopped if it is still there a minute
  * later), so a slow shutdown does not hold up the caller. Once `cutOff` returns true the process is stopped
  * instead, and the run is over when it has exited, so nothing it leaves behind is still being written.
+ * The secrets KerfL looked up for its accounts are taken out of everything the command prints.
  */
 export async function runLines(options: Command & {
   stdin: string;
@@ -95,7 +101,7 @@ export async function runLines(options: Command & {
     while (newline !== -1) {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
-      if (line) options.onLine(line);
+      if (line) options.onLine(hideSecrets(line));
       if (options.cutOff?.()) {
         proc.kill("SIGTERM");
         const force = setTimeout(() => proc.kill("SIGKILL"), STOP_GRACE_MS);
@@ -119,12 +125,12 @@ export async function runLines(options: Command & {
     void proc.exited.then(() => clearTimeout(linger));
     return { exitCode: 0, stderrTail: "", aborted, leaving: proc.exited };
   }
-  if (buffer.trim()) options.onLine(buffer.trim());
+  if (buffer.trim()) options.onLine(hideSecrets(buffer.trim()));
 
   const exitCode = await proc.exited;
   endPipe();
   options.signal.removeEventListener("abort", onAbort);
-  const stderr = await stderrPromise;
+  const stderr = hideSecrets(await stderrPromise);
   return { exitCode, stderrTail: stderr.slice(-2000), aborted };
 }
 

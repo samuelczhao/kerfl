@@ -128,7 +128,7 @@ const REPLACES_LOGIN =
   /^(ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|PROFILE|FEDERATION_RULE_ID)|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|MANTLE|VERTEX|FOUNDRY|GATEWAY|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD))$/;
 const SWITCHED_OFF = /^(|0|false|no|off)$/i;
 const isLogin = (account: Account) =>
-  account.vendor === "claude" && !Object.entries(account.env ?? {}).some(([name, value]) => REPLACES_LOGIN.test(name) && !SWITCHED_OFF.test(value));
+  account.vendor === "claude" && !Object.entries(account.env ?? {}).some(([name, value]) => REPLACES_LOGIN.test(name) && !(typeof value === "string" && SWITCHED_OFF.test(value)));
 const folderOf = (account: Account) => account.configDir ?? null;
 
 /** What a login said of its browsers, and when. */

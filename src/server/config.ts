@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isSecretSource } from "./secrets.ts";
 import { VENDORS, type Account } from "./types.ts";
 
 export interface Config {
@@ -83,6 +84,29 @@ export function readApprovalWaitMinutes(raw: unknown): number | null {
 }
 
 /**
+ * Reads `accounts` from `config.json`, without those of vendors KerfL does not know. An account with a value in its `env`
+ * that KerfL cannot use is left out, since without its key it could run on another login. What is wrong is named in the
+ * log, never the value.
+ */
+export function readAccounts(raw: unknown): Account[] {
+  const given = (Array.isArray(raw) ? raw : []).filter((account): account is Account => VENDORS.includes(account?.vendor));
+  return given.flatMap((account) => {
+    const env = Object.entries(account.env ?? {}).map(([name, value]) => [name, typeof value === "number" || typeof value === "boolean" ? String(value) : value] as const);
+    const wrong = env.find(([, value]) => typeof value !== "string" && !isSecretSource(value));
+    if (wrong) {
+      console.error(`config.json: env.${wrong[0]} of account ${account.id} has to be a text, {"keychain": "<item>"} or {"variable": "<name>"}. KerfL leaves this account out.`);
+      return [];
+    }
+    const read: Account = { ...account, ...(account.env ? { env: Object.fromEntries(env) } : {}) };
+    if (account.failover !== undefined && typeof account.failover !== "boolean") {
+      console.error(`config.json: failover of account ${account.id} has to be true or false. KerfL uses false.`);
+      read.failover = false;
+    }
+    return [read];
+  });
+}
+
+/**
  * Reads `config.json` from the KerfL home, writing one from the detected accounts on first run.
  * The file may hold API keys in an account's `env`, so it is kept readable by the owner only.
  */
@@ -95,8 +119,8 @@ export function loadConfig(): Settings {
   }
   chmodSync(path, 0o600);
   const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
-  const accounts = (parsed.accounts ?? []).filter((account) => VENDORS.includes(account.vendor));
-  if (accounts.length === 0) throw new Error(`No accounts in ${path}. Add at least one.`);
+  const accounts = readAccounts(parsed.accounts);
+  if (accounts.length === 0) throw new Error(`No accounts KerfL can use in ${path}. Add at least one.`);
   return {
     port: parsed.port ?? 4455,
     accounts,

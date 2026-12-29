@@ -419,7 +419,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
         cwd: child.cwd,
         branch: child.branch,
         vendor: child.vendor,
-        model: child.model,
+        model: engine.realModel(child),
         effort: child.effort,
         ...(child.finishLine ? { finish_line: `KerfL keeps it working until this is met, for at most ${child.finishLine.maxRounds} rounds.` } : {}),
         ...(child.review ? { review: "A separate reviewer checks the work before the report reaches you, so it takes longer to arrive." } : {}),

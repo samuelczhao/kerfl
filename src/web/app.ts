@@ -150,6 +150,7 @@ const attachButton = $<HTMLButtonElement>("attach");
 const attachInput = $<HTMLInputElement>("attach-input");
 const attachedEl = $("attached");
 const footNote = $("foot-note");
+const modelEl = $("session-model");
 const accountSelect = $<HTMLSelectElement>("account-select");
 const modelSelect = $<HTMLSelectElement>("model-select");
 const effortSelect = $<HTMLSelectElement>("effort-select");
@@ -161,6 +162,7 @@ const keysDialog = $<HTMLDialogElement>("keys-dialog");
 const newDialog = $<HTMLDialogElement>("new-dialog");
 const newCwd = $<HTMLInputElement>("new-cwd");
 const newAccount = $<HTMLSelectElement>("new-account");
+const newAccountNote = $("new-account-note");
 const newError = $("new-error");
 const deleteDialog = $<HTMLDialogElement>("delete-dialog");
 const deleteCancel = $<HTMLButtonElement>("delete-cancel");
@@ -306,6 +308,7 @@ function when(ms: number): string {
 function usageText(status: AccountStatus): string {
   if (status.availability === "logged_out") return "not logged in";
   if (status.availability === "limited") return status.limitedUntil ? `out until ${when(status.limitedUntil)}` : "out of usage";
+  if (status.gateway) return "paid by use";
   if (status.usage?.utilization != null) return `${Math.round(status.usage.utilization * 100)}% of ${windowName(status.usage.window)} limit`;
   return status.vendor === "claude" ? "usage not checked yet" : "ready";
 }
@@ -507,11 +510,11 @@ function renderSessions(): void {
   showRows(sessionList, [...roots.flatMap((root) => sessionRows(root, 0, ids)), ...(archived > 0 ? [toggle] : [])]);
 }
 
-/** Every account at a glance: one usage bar each. Which account the open session uses is picked under the message box. */
+/** Every account at a glance: one usage bar for each that has a plan. Which account the open session uses is picked under the message box. */
 function renderAccountChip(): void {
   const shown = app.accounts.filter((status) => app.vendors.includes(status.vendor));
   const bars = el("span", "chip-bars");
-  for (const status of shown) {
+  for (const status of shown.filter(({ gateway }) => !gateway)) {
     const used = status.availability === "limited" ? 1 : (status.usage?.utilization ?? null);
     const bar = el("span", "meter");
     const fill = el("span", used == null ? "" : used >= 1 ? "full" : used >= USAGE_WARNING ? "high" : "");
@@ -556,14 +559,64 @@ function accountOptions(select: HTMLSelectElement, selected: string | null): voi
   fillSelect(select, options, selected ?? "");
 }
 
+/** What a model picked by one of the menu's names is called: what the account really runs under it, or else the name itself. */
+function modelLabel(status: AccountStatus | undefined, vendor: Vendor, model: string): string {
+  const own = (MODEL_CHOICES[vendor] ?? []).find(([name]) => name === model)?.[1] ?? model;
+  return status?.models[model] ?? (own || "Default model");
+}
+
+/**
+ * The models to pick from on an account. One that maps some of the names to other models offers those, by what they really
+ * are, and a model behind two names once.
+ */
+function modelOptions(status: AccountStatus | undefined, vendor: Vendor, picked: string): [string, string][] {
+  const names = (MODEL_CHOICES[vendor] ?? []).map(([name]) => name);
+  const mapped = names.filter((name) => status?.models[name]);
+  const offered = new Map<string, string>();
+  for (const name of new Set([...(mapped.length > 0 ? mapped : names), ...(picked ? [picked] : [])])) {
+    const label = modelLabel(status, vendor, name);
+    if (!offered.has(label) || name === picked) offered.set(label, name);
+  }
+  const usual = status?.models[""];
+  return [["", usual ? `Default (${usual})` : "Default model"], ...[...offered].map(([label, name]): [string, string] => [name, label])];
+}
+
+/** The account a new session starts on unless the user picks one: the first that is ready among those KerfL may choose by itself. */
+function usualAccount(): AccountStatus | undefined {
+  const pool = app.accounts.filter((status) => status.inPool && app.vendors.includes(status.vendor));
+  return pool.find((status) => status.availability === "ok") ?? pool[0] ?? app.accounts[0];
+}
+
 function renderSelects(): void {
+  const status = account(current?.accountId);
   accountOptions(accountSelect, current?.accountId ?? null);
-  accountOptions(newAccount, newAccount.value || app.accounts[0]?.id || null);
-  const models: [string, string][] = [["", "Default model"], ...(MODEL_CHOICES[current?.vendor as Vendor] ?? [])];
-  if (current?.model && !models.some(([value]) => value === current?.model)) models.push([current.model, current.model]);
-  fillSelect(modelSelect, [...models, [OTHER_MODEL, "Other…"]], current?.model ?? "");
+  accountOptions(newAccount, newAccount.value || usualAccount()?.id || null);
+  renderNewAccountNote();
+  fillSelect(modelSelect, [...(current ? modelOptions(status, current.vendor, current.model ?? "") : []), [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
+  const auto = accessSelect.querySelector<HTMLOptionElement>('option[value="auto"]')!;
+  auto.disabled = status?.hasAuto === false;
+  auto.textContent = auto.disabled ? "Auto (not on this account)" : "Auto";
   if (current) accessSelect.value = current.access;
+}
+
+/** Says under the account picked for a new session what is different there, before the first prompt goes out. */
+function renderNewAccountNote(): void {
+  const status = account(newAccount.value);
+  newAccountNote.hidden = !status?.gateway;
+  newAccountNote.textContent = status?.gateway
+    ? `Prompts and files go through ${status.gateway} to whichever company runs the model.${status.hasAuto ? "" : " There is no Auto there, so the session asks first."}`
+    : "";
+}
+
+/** Names in the top bar what a session really runs on, when that is not what its account's vendor would run. */
+function renderModel(): void {
+  const status = account(current?.accountId);
+  const shown = current && status && (status.gateway || Object.keys(status.models).length > 0);
+  modelEl.hidden = !shown;
+  if (!shown) return;
+  modelEl.textContent = [modelLabel(status, current!.vendor, current!.model ?? ""), status.gateway].filter(Boolean).join(" · ");
+  modelEl.title = status.gateway ? `${modelEl.textContent}\nPrompts go through ${status.gateway} to whichever company runs the model.` : modelEl.textContent;
 }
 
 /** What an entry of the access menu that takes back an Always allow starts with, before the tool's name. */
@@ -636,6 +689,7 @@ function renderControls(): void {
   renderContext();
   renderRetry();
   titleEl.textContent = current?.title ?? "No session open";
+  renderModel();
   renameButton.hidden = !current;
   forkButton.hidden = !current;
   archiveButton.hidden = !current;
@@ -1731,6 +1785,8 @@ function renderApprovals(): void {
       const mode = current && !request.allowLabel ? ASKING_MODES[current.access] : undefined;
       if (mode) {
         const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
+        card.append(why);
+        if (account(current!.accountId)?.hasAuto === false) return card;
         const useAuto = el("button", "link-button", "Use Auto mode");
         useAuto.type = "button";
         useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
@@ -1739,7 +1795,6 @@ function renderApprovals(): void {
           void patchSession({ access: "auto" }).then(renderApprovals);
         });
         why.append(useAuto);
-        card.append(why);
       }
       return card;
     }),
@@ -1773,7 +1828,10 @@ function showSwitchBanner(detail: string, options: AccountStatus[]): void {
 function renderUsageBanner(): void {
   const waiting = running ? usageWaitText(currentRow()) : null;
   if (waiting) {
-    const others = app.accounts.filter((other) => other.vendor !== current?.vendor && other.availability === "ok" && app.vendors.includes(other.vendor));
+    const pooled = account(current?.accountId)?.inPool;
+    const others = app.accounts.filter(
+      (other) => other.id !== current?.accountId && (other.vendor !== current?.vendor || !other.inPool || !pooled) && other.availability === "ok" && app.vendors.includes(other.vendor),
+    );
     const choices = others.map((other) => {
       const button = el("button", "link-button", `Continue now on ${other.label}`);
       button.type = "button";
@@ -1878,6 +1936,13 @@ function accountCard(status: AccountStatus): HTMLElement {
     const resets = status.usage.resetsAt ? `Resets ${when(status.usage.resetsAt * 1000)}` : null;
     card.append(el("div", "checked", [resets, `checked ${ago(status.usage.checkedAt)}`].filter(Boolean).join(" · ")));
   }
+  const facts = [
+    status.gateway ? `Goes through ${status.gateway}` : null,
+    status.inPool ? null : "Only you put sessions here; none come or go by themselves",
+    status.hasAuto ? null : "No Auto: sessions ask first",
+    status.smallModel && Object.keys(status.models).length > 0 ? `Titles, suggested messages and finish lines: ${status.smallModel}` : null,
+  ];
+  for (const fact of facts) if (fact) card.append(el("div", "checked", fact));
   if (status.runsAs) card.append(wrongLogin(status));
   return card;
 }
@@ -4174,7 +4239,8 @@ const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];
 
 function cycleAccess(): void {
   if (!current || accessSelect.disabled) return;
-  const next = ACCESS_CYCLE[(ACCESS_CYCLE.indexOf(accessSelect.value as Session["access"]) + 1) % ACCESS_CYCLE.length]!;
+  const cycle = ACCESS_CYCLE.filter((access) => access !== "auto" || account(current?.accountId)?.hasAuto !== false);
+  const next = cycle[(cycle.indexOf(accessSelect.value as Session["access"]) + 1) % cycle.length]!;
   accessSelect.value = next;
   void patchSession({ access: next });
 }
@@ -4418,9 +4484,9 @@ searchInput.addEventListener("keydown", (event) => {
   renderSessions();
 });
 
-/** Starts a session in the home folder on the first account that is ready, so starting one asks nothing. */
+/** Starts a session in the home folder on the usual account, so starting one asks nothing. */
 async function startSession(): Promise<void> {
-  const start = app.accounts.find((status) => status.availability === "ok" && app.vendors.includes(status.vendor)) ?? app.accounts[0];
+  const start = usualAccount();
   try {
     const session = await api<Session>("/api/sessions", "POST", { vendor: start?.vendor, accountId: start?.id });
     await refresh();
@@ -4469,6 +4535,7 @@ $("claude-app-import").addEventListener("click", async () => {
     setTimeout(() => (label.textContent = original), 5000);
   }
 });
+newAccount.addEventListener("change", renderNewAccountNote);
 $("new-cancel").addEventListener("click", () => newDialog.close());
 $("new-form").addEventListener("submit", async (event) => {
   event.preventDefault();

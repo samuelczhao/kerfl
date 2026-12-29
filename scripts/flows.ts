@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away|signin]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -1173,7 +1173,55 @@ async function signin({ page, base, home, store, idOf, check, has, gone, run, op
   aws("works");
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin };
+/** An account that runs other models through a gateway: chosen by hand only, named for what it runs, and without Auto. */
+async function gateway({ page, check, has, gone, run, say }: Kit): Promise<void> {
+  const options = (select: string) => run((select: string) => [...document.querySelectorAll<HTMLOptionElement>(`${select} option`)].filter((option) => !option.disabled).map((option) => option.textContent), select);
+  const picked = (select: string) => run((select: string) => document.querySelector<HTMLSelectElement>(select)!.selectedOptions[0]?.textContent, select);
+  const becomes = async (select: string, wanted: string) => (await until(async () => (await picked(select)) === wanted)) || (await picked(select));
+  const pick = (select: string, label: string) => page.selectOption(select, { label });
+
+  await page.click("#new-session");
+  await has("#session-title", "New session");
+  const start = [await becomes("#account-select", "a@example.com"), await becomes("#access-select", "Auto"), await becomes("#model-select", "Fable"), await gone("#session-model")];
+  check("New starts on a login, with Auto and Claude's own names", start.every((fits) => fits === true), start);
+  await pick("#account-select", "Gateway");
+  check("a session moved to the gateway shows the model that runs there", (await has("#session-model", "made-up/large · gateway.example")) && (await becomes("#model-select", "made-up/large")) === true, await picked("#model-select"));
+  check("and asks first in place of Auto, which it says", (await becomes("#access-select", "Ask first")) === true && (await has("#transcript", "Auto is not available on Gateway")));
+  check("the menus hold what the gateway has", JSON.stringify([await options("#model-select"), (await options("#access-select")).includes("Auto")]) === JSON.stringify([["Default (made-up/large)", "made-up/large", "made-up/small", "Other…"], false]), await options("#model-select"));
+  await pick("#model-select", "made-up/small");
+  check("picking another model shows it in the top bar", await has("#session-model", "made-up/small · gateway.example"));
+
+  await page.click("#prompt");
+  const modes: unknown[] = [];
+  for (const wanted of ["edit", "plan", "ask"]) {
+    const saved = page.waitForResponse((response: any) => response.request().method() === "PATCH");
+    await page.keyboard.press("Shift+Tab");
+    modes.push(((await (await saved).json()) as { access: string }).access === wanted);
+  }
+  check("Shift+Tab steps past Auto", modes.every((mode) => mode === true), modes);
+  await say("ask me short");
+  check("a step's card offers no Auto", (await has(".approval", "in Ask first mode")) && !(await run(() => document.querySelector("#approvals")!.textContent!.includes("Use Auto mode"))));
+  await page.locator(".approval button", { hasText: "Allow" }).first().click();
+  await has("#transcript", "the answer was allowed");
+  await say("spend it all");
+  check("no credit is said plainly, and is no usage limit", (await has(".msg.system.error", 'Gateway: No credit left at the gateway for this request (402). It says: "Insufficient credits."')) && (await gone("#usage-banner")) && (await picked("#account-select")) === "Gateway");
+
+  await page.click("#account-chip");
+  const card = page.locator(".account", { has: page.locator(".name", { hasText: /^Gateway$/ }) });
+  const facts = await card.innerText();
+  check("the account's card says how it differs", ["paid by use", "Goes through gateway.example", "Only you put sessions here", "No Auto", "finish lines: made-up/small"].every((fact) => facts.includes(fact)), facts);
+  await page.keyboard.press("Escape");
+
+  await page.click("#new-session", { modifiers: ["Shift"] });
+  const starts = await picked("#new-account");
+  const quiet = await gone("#new-account-note");
+  await pick("#new-account", "Gateway");
+  check("the dialog for a new session says where prompts go once the gateway is picked", starts === "a@example.com" && quiet && (await has("#new-account-note", "Prompts and files go through gateway.example")) && (await has("#new-account-note", "no Auto there")), starts);
+  await page.locator("#new-form button[type=submit]").click();
+  check("and the session starts there on one of its models, asking first", (await has("#session-model", "made-up/large")) && (await becomes("#access-select", "Ask first")) === true);
+}
+
+const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
