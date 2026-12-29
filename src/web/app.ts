@@ -3352,9 +3352,12 @@ const drafts = new Map<string, string>(Object.entries(JSON.parse(localStorage.ge
 
 /** Keeps what is typed in the message box per session, across switching sessions and reloading the page. */
 function saveDraft(): void {
-  if (!current) return;
-  if (promptEl.value) drafts.set(current.id, promptEl.value);
-  else drafts.delete(current.id);
+  if (current) keepDraft(current.id, promptEl.value);
+}
+
+function keepDraft(sessionId: string, text: string): void {
+  if (text) drafts.set(sessionId, text);
+  else drafts.delete(sessionId);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
 }
 
@@ -3372,7 +3375,7 @@ function resetLiveView(): void {
 /** Drops what the page keeps for a session that was deleted, and leaves the session when it is the open one. */
 function forgetSession(session: SessionRow): void {
   for (const tab of panelTabs.get(session.id) ?? []) tab.onClose?.();
-  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, folders]) kept.delete(session.id);
+  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, notesForLater, folders]) kept.delete(session.id);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
   delete seen[session.id];
   localStorage.setItem(seenKey, JSON.stringify(seen));
@@ -3487,6 +3490,8 @@ async function openSession(id: string, resync = false): Promise<void> {
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
   for (const event of early) if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
+  notesForLater.get(id)?.forEach(note);
+  notesForLater.delete(id);
   renderApprovals();
   renderQueue();
   renderSessions();
@@ -4025,12 +4030,33 @@ async function submitPrompt(): Promise<void> {
     });
     files.forEach((file) => URL.revokeObjectURL(file.url));
   } catch (error) {
-    promptEl.value = text;
-    pendingFiles.set(sessionId, files);
-    saveDraft();
-    if (current?.id === sessionId) renderAttached();
-    note(errorText(error));
+    takeBack(sessionId, text, files, errorText(error));
   }
+}
+
+/** What sessions have to say that were not open when it came up, shown when they are opened next. */
+const notesForLater = new Map<string, string[]>();
+
+/**
+ * Puts a message that could not be sent back into the box of the session it was written in, before what was typed there
+ * since, and says so there. When another session is open by now, it says so in that one too, where the user is.
+ */
+function takeBack(sessionId: string, text: string, files: PendingFile[], why: string): void {
+  const isOpen = current?.id === sessionId;
+  const typed = isOpen ? promptEl.value : (drafts.get(sessionId) ?? "");
+  const whole = [text, typed].filter((part) => part.trim()).join("\n\n");
+  keepDraft(sessionId, whole);
+  pendingFiles.set(sessionId, [...files, ...(pendingFiles.get(sessionId) ?? [])]);
+  const problem = `Your message was not sent. ${why}`;
+  if (isOpen) {
+    promptEl.value = whole;
+    growPrompt();
+    renderAttached();
+    return note(problem);
+  }
+  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), problem]);
+  const title = app.sessions.find((session) => session.id === sessionId)?.title ?? "another session";
+  tellProblem(`Your message to “${title}” was not sent, and is back in its message box. ${why}`);
 }
 
 attachButton.addEventListener("click", () => attachInput.click());

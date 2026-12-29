@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|unsent|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -729,7 +729,7 @@ async function access(kit: Kit): Promise<void> {
   await settled();
   check(
     "it is not sent, and is back in the box, when the engine did not take the level",
-    (await page.inputValue("#prompt")) === "short two" && sentAt.length === 1 && (await both("Small")) === "auto,auto" && (await has(".msg.system", "Not sent")),
+    (await page.inputValue("#prompt")) === "short two" && sentAt.length === 1 && (await both("Small")) === "auto,auto" && (await has(".msg.system", "Your message was not sent.")),
     [sentAt, await both("Small")],
   );
 
@@ -767,6 +767,31 @@ async function access(kit: Kit): Promise<void> {
 
   await patch(kit, "Medium", { access: "read" });
   check("a level changed in another window shows here too", await until(async () => (await shown()) === "read"), await shown());
+}
+
+/** A message that could not be sent, when the user has gone on to another session by the time that shows. */
+async function unsent({ page, check, has, open, say }: Kit): Promise<void> {
+  await open("Medium");
+  await page.fill("#prompt", "typed in Medium");
+  await open("Small");
+  await page.setInputFiles("#attach-input", { name: "build.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
+  await has("#attached", "build.png");
+  await page.route("**/api/sessions/*/messages", async (route: any) => {
+    await Bun.sleep(1500);
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "No space left." }) });
+  });
+  await say("short lost");
+  await page.fill("#prompt", "typed after it");
+  await open("Medium");
+  const named = await has(".msg.system", "Your message to “Small” was not sent, and is back in its message box. No space left.");
+  const elsewhere = [await page.inputValue("#prompt"), await page.locator("#attached").isVisible()];
+  check("a message that fails after a switch leaves the other session's box alone, which says so", named && elsewhere.join() === "typed in Medium,false", [named, elsewhere]);
+  await open("Small");
+  check(
+    "it is back in the box of its own session, with its file and before what was typed there since, and that session says so",
+    (await page.inputValue("#prompt")) === "short lost\n\ntyped after it" && (await has("#attached", "build.png")) && (await has(".msg.system", "Your message was not sent. No space left.")),
+    await page.inputValue("#prompt"),
+  );
 }
 
 /** Notifications from an agent and from a script, in a browser and in KerfL's window, and beside KerfL's own. */
@@ -1387,7 +1412,7 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   check("and starts there once it is picked", (await until(() => store.listSessions().length === known + 2)) && newest().accountId === "g" && (await has("#session-model", "made-up/large")));
 }
 
-const PARTS = { talk, access, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
+const PARTS = { talk, access, unsent, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
