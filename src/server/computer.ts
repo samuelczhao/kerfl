@@ -128,7 +128,7 @@ const BLOCKED = new Map<string, string>([
 /** What computer use may do in an app, or why it may not touch it. */
 export type AppLevel = AppTier | { blocked: string };
 
-/** The apps KerfL has a rule for, to find copies of them under another id or none. */
+/** The apps that KerfL allows less in than in others, to find copies of them under another id or none. */
 const KNOWN_APPS = [...BROWSERS, ...VIEW_ONLY_APPS, ...TERMINALS_AND_EDITORS, ...BLOCKED.keys()];
 
 /**
@@ -144,9 +144,9 @@ function isTerminalOrEditor(id: string): boolean {
   return idAmong(TERMINALS_AND_EDITORS, id) !== undefined || id.startsWith("com.jetbrains.");
 }
 
-/** Whether KerfL has a rule for the app with this id. */
+/** Whether KerfL allows less in the app with this id than in others, whatever macOS says of it. */
 function isKnownApp(id: string): boolean {
-  return idAmong(KNOWN_APPS, id) !== undefined || isTerminalOrEditor(id) || NOT_BROWSERS.has(id);
+  return idAmong(KNOWN_APPS, id) !== undefined || isTerminalOrEditor(id);
 }
 
 /** What `origins.ts` found out about an app, as far as its level depends on it. */
@@ -740,11 +740,17 @@ export class Computer {
    * such a program is known by its run: a grant ends when it quits, and none can be for good.
    */
   private describe(found: FoundApp, origin: Origin): KnownApp {
-    const { state, signer, signedAs, copyOf, program } = origin;
+    const { state, signer, signedAs, names, copyOf, program } = origin;
     const isLasting = found.bundleId !== "" && state === "intact";
     const key = isLasting ? `app ${found.bundleId} ${signer}` : program && state !== "unclear" ? `run ${program.run}` : null;
     // An app that its own id already rules out needs no more said about it.
-    if (isLasting || idAmong(BLOCKED.keys(), found.bundleId)) return { ...found, origin, isLasting, key, why: "", label: shown(found.name), hasMarks: false };
+    if (idAmong(BLOCKED.keys(), found.bundleId)) return { ...found, origin, isLasting, key, why: "", label: shown(found.name), hasMarks: false };
+    if (isLasting) {
+      // A running app says its own name, so one that it was not signed with stands beside the id, which it cannot choose.
+      const isItsName = found.pid === undefined || names.some((name) => onCard(name, NAME_CHARS) === found.name);
+      const label = isItsName ? shown(found.name) : `${shown(found.name)} (signed as ${shown(signedAs, ID_CHARS)})`;
+      return { ...found, origin, isLasting, key, why: "", label, hasMarks: !isItsName };
+    }
     const same = new Set([signedAs, ...copyOf].map((id) => idAmong(KNOWN_APPS, id)).filter((id) => id !== undefined && id !== idAmong(KNOWN_APPS, found.bundleId)));
     const marks = [
       ...(state === "unsigned" ? ["not signed by a developer"] : state === "changed" ? ["not as its developer signed it"] : []),

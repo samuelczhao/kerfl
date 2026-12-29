@@ -1,5 +1,5 @@
-import { closeSync, constants, openSync, readSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, constants, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { APPLE, NO_TEAM, type Program, type ProgramLookup } from "./programs.ts";
 
 /** An app as its origin is asked for: `pid` is there when it runs, `path` when it was looked up among the installed ones. */
@@ -11,7 +11,8 @@ export interface AskedApp {
 
 /**
  * How an app is signed. `intact`: by Apple or a developer whom Apple knows, for its id and for every file in it. `changed`: by
- * one of them, but the app is not as they signed it. `unsigned`: by nobody whom Apple knows. `unclear`: macOS has not said yet.
+ * one of them, but the app is not as they signed it, or their program runs as another app. `unsigned`: by nobody whom Apple
+ * knows. `unclear`: macOS has not said yet.
  */
 export type SignatureState = "intact" | "changed" | "unsigned" | "unclear";
 
@@ -22,18 +23,29 @@ export interface Origin {
   signer: string | null;
   /** The id it was signed under. It counts for something only with a `signer`. */
   signedAs: string;
+  /** The names it was signed with, once it runs and is `intact`. Empty while macOS has not said them. */
+  names: string[];
   /** The apps KerfL knows that it is a copy of, by their ids. */
   copyOf: string[];
   /** The program that runs, or null when none does or macOS does not say. */
   program: Program | null;
 }
 
-/** What `origins.ts` asks macOS about files. Each answers null, or throws, when macOS gives no answer. */
+/** What macOS shows of a running app: where it is, and what its Info.plist calls it. */
+export interface Face {
+  /** Its folder, or the file of a program without one, with links resolved. */
+  place: string;
+  names: string[];
+}
+
+/** What `origins.ts` asks macOS about apps and their files. Each answers null, or throws, when macOS gives no answer. */
 export interface FileLookup {
   /** Whether Apple or a developer whom it knows signed the app or program at this path, and nothing in it changed since. */
   isIntact(path: string): Promise<boolean | null>;
   /** What the signature of the app at this path says, whether or not it holds. */
   signatureOf(path: string): Promise<{ signer: string | null; signedAs: string } | null>;
+  /** The app that macOS takes this process for. Its program and environment decide that, so it may be another than the signed one. */
+  faceOf(pid: number): Promise<Face | null>;
   /** The programs of the installed apps with these ids. */
   programsOf(ids: string[]): Promise<{ id: string; path: string }[]>;
 }
@@ -54,6 +66,18 @@ function run(argv) {
   const said = ObjC.castRefToObject(info[0]);
   const word = (key) => { const value = said.objectForKey(key); return value.isNil() ? null : String(ObjC.unwrap(value)); };
   return JSON.stringify({ signedAs: word("identifier"), team: word("teamid"), platform: word("platform-identifier") });
+}`;
+
+const FACE_SCRIPT = `
+ObjC.import("AppKit");
+function run(argv) {
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(argv[0]));
+  if (app.isNil() || app.bundleURL.isNil()) return "null";
+  const bundle = $.NSBundle.bundleWithURL(app.bundleURL);
+  const keys = bundle.isNil() ? [] : ["CFBundleDisplayName", "CFBundleName"];
+  // The one in the user's language, and the one that stands in the file itself.
+  const names = keys.flatMap((key) => [bundle.objectForInfoDictionaryKey(key), bundle.infoDictionary.objectForKey(key)]);
+  return JSON.stringify({ place: ObjC.unwrap(app.bundleURL.path), names: [...new Set(names.filter((name) => !name.isNil()).map((name) => String(ObjC.unwrap(name))))] });
 }`;
 
 const PROGRAMS_SCRIPT = `
@@ -89,23 +113,29 @@ export const macFiles: FileLookup = {
     const said = (await askMacOS(SIGNATURE_SCRIPT, path)) as { signedAs: string | null; team: string | null; platform: string | null } | null;
     return said && { signer: said.platform ? APPLE : (said.team ?? NO_TEAM), signedAs: said.signedAs ?? "" };
   },
+  async faceOf(pid) {
+    const face = (await askMacOS(FACE_SCRIPT, String(pid))) as Face | null;
+    return face && { ...face, place: resolved(face.place) };
+  },
   programsOf: (ids) => askMacOS(PROGRAMS_SCRIPT, JSON.stringify(ids)),
 };
 
 /** How long an answer waits for macOS to read all files of an app. The reading goes on meanwhile, for the next time. */
 const PATIENCE_MS = 15_000;
 
+type Verdict = Pick<Origin, "state" | "names">;
+
 /** Finds out who made an app, and which app a program really is that has no bundle id or another one than it should. */
 export class Origins {
   /** Runs found to be as their developer signed them. Only this is kept: an app that is being updated can look changed for a moment. */
-  private readonly intact = new Set<string>();
-  /** Checks of files that go on, by run or path. */
-  private readonly checking = new Map<string, Promise<boolean | null>>();
+  private readonly intact = new Map<string, Verdict>();
+  /** Checks that go on, by run or path. */
+  private readonly checking = new Map<string, Promise<Verdict | null>>();
   /** What each run is a copy of. */
   private readonly copies = new Map<string, string[]>();
   private known: Promise<Map<string, Set<string>>> | null = null;
 
-  /** `knownIds` are the apps that KerfL has a rule for; `isKnown` says so of an id. */
+  /** `knownIds` are the apps that KerfL allows less in than in others; `isKnown` says so of an id. */
   constructor(
     private readonly whichProgram: ProgramLookup,
     private readonly files: FileLookup,
@@ -117,46 +147,48 @@ export class Origins {
   async of(app: AskedApp): Promise<Origin> {
     if (app.pid === undefined) return this.ofInstalled(app);
     const program = this.whichProgram(app.pid);
-    if (!program) return { state: "unclear", signer: null, signedAs: "", copyOf: [], program };
+    if (!program) return { state: "unclear", signer: null, signedAs: "", names: [], copyOf: [], program };
     const { signer, signedAs } = program;
-    const state = signer ? await this.stateOf(app, signedAs, program.path, program.run) : "unsigned";
+    const { state, names }: Verdict = signer ? await this.verdictOn(app, signedAs, program.path, program.run) : { state: "unsigned", names: [] };
     // An app that is signed under the id of a known one is that app, and needs no comparing.
     const copyOf = signer && this.isKnown(signedAs) ? [] : await this.copiedFrom(program);
-    return { state: copyOf ? state : "unclear", signer, signedAs, copyOf: copyOf ?? [], program };
+    return { state: copyOf ? state : "unclear", signer, signedAs, names, copyOf: copyOf ?? [], program };
   }
 
   private async ofInstalled(app: AskedApp): Promise<Origin> {
     const signature = app.path === undefined ? null : await this.files.signatureOf(app.path).catch(() => null);
-    if (!signature) return { state: "unclear", signer: null, signedAs: "", copyOf: [], program: null };
+    if (!signature) return { state: "unclear", signer: null, signedAs: "", names: [], copyOf: [], program: null };
     const { signer, signedAs } = signature;
-    const state = await this.stateOf(app, signedAs, app.path!, null);
+    const { state } = await this.verdictOn(app, signedAs, app.path!, null);
     // Without a check that holds, what the signature says are only words.
-    if (state !== "intact") return { state: state === "changed" && signer === NO_TEAM ? "unsigned" : state, signer: null, signedAs, copyOf: [], program: null };
-    return { state, signer, signedAs, copyOf: [], program: null };
+    if (state !== "intact") return { state: state === "changed" && signer === NO_TEAM ? "unsigned" : state, signer: null, signedAs, names: [], copyOf: [], program: null };
+    return { state, signer, signedAs, names: [], copyOf: [], program: null };
   }
 
-  private async stateOf(app: AskedApp, signedAs: string, path: string, run: string | null): Promise<SignatureState> {
-    if (app.bundleId && app.bundleId !== signedAs) return "changed";
-    if (run && this.intact.has(run)) return "intact";
-    const isIntact = await Promise.race([this.check(path, run), Bun.sleep(this.patienceMs).then(() => null)]);
+  private async verdictOn(app: AskedApp, signedAs: string, path: string, run: string | null): Promise<Verdict> {
+    if (app.bundleId && app.bundleId !== signedAs) return { state: "changed", names: [] };
+    const found = run === null ? undefined : this.intact.get(run);
+    if (found) return found;
+    const verdict = await Promise.race([this.check(app.pid, path, run), Bun.sleep(this.patienceMs).then(() => null)]);
     // An app KerfL knows has its level by the id it was signed under, so nothing in its files could raise it.
-    if (isIntact === null) return this.isKnown(signedAs) ? "intact" : "unclear";
-    return isIntact ? "intact" : "changed";
+    return verdict ?? { state: this.isKnown(signedAs) ? "intact" : "unclear", names: [] };
   }
 
-  /** Has macOS read the files at this path, once for all who wait for it. */
-  private check(path: string, run: string | null): Promise<boolean | null> {
+  /** Has macOS read the files at this path and say what the process looks like, once for all who wait for it; null without an answer. */
+  private check(pid: number | undefined, path: string, run: string | null): Promise<Verdict | null> {
     const key = run ?? path;
     const going = this.checking.get(key);
     if (going) return going;
-    const check = this.files
-      .isIntact(path)
-      .catch(() => null)
-      .then((isIntact) => {
-        if (isIntact && run) this.intact.add(run);
-        this.checking.delete(key);
-        return isIntact;
-      });
+    const isIntact = this.files.isIntact(path).catch(() => null);
+    const face = pid === undefined ? null : this.files.faceOf(pid).catch(() => null);
+    const check = Promise.all([isIntact, face]).then(([isIntact, face]): Verdict | null => {
+      this.checking.delete(key);
+      if (isIntact === false || (face && !isAt(face.place, path))) return { state: "changed", names: [] };
+      if (isIntact === null || (pid !== undefined && !face)) return null;
+      const verdict: Verdict = { state: "intact", names: face?.names ?? [] };
+      if (run) this.intact.set(run, verdict);
+      return verdict;
+    });
     this.checking.set(key, check);
     return check;
   }
@@ -184,6 +216,26 @@ export class Origins {
     }
     return known;
   }
+}
+
+/**
+ * Whether the program at `path` is the one of the app at `place`. It is not when an app only links to it, or when it was
+ * started with word that it belongs to another app: then the name, the id and the files it uses are those of the other app,
+ * which its developer did not sign.
+ */
+function isAt(place: string, path: string): boolean {
+  const folder = dirname(path);
+  // An app made for iPhone has its program right in its folder.
+  const app = folder.endsWith("/Contents/MacOS") ? dirname(dirname(folder)) : folder.endsWith(".app") ? folder : path;
+  return place === app || place === path;
+}
+
+/** A place with links resolved, except that the file of a program without an app keeps its own name, since it may be a link too. */
+function resolved(place: string): string {
+  if (!statSync(place).isDirectory()) return join(realpathSync(dirname(place)), basename(place));
+  // macOS puts a folder around an app made for iPhone, with a link to it.
+  const inner = join(place, "WrappedBundle");
+  return realpathSync(existsSync(inner) && !existsSync(join(inner, "Contents")) ? inner : place);
 }
 
 /** Reads from a file, or null when it cannot be read or ends before. A pipe in its place cannot hold KerfL up. */

@@ -7,7 +7,7 @@ import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
 import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort, shown } from "../src/server/computer.ts";
 import { type ApprovalAnswer, KERFL_ASK_CHARS, type KerflAsk } from "../src/server/engine.ts";
 import type { FileLookup } from "../src/server/origins.ts";
-import type { Program } from "../src/server/programs.ts";
+import type { Program, ProgramLookup } from "../src/server/programs.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access } from "../src/server/types.ts";
 
@@ -36,8 +36,13 @@ const RUNS: Record<number, Program> = { 51: signed("tool", "/opt/tools/Tool", "9
 const honest = (app: { name: string; bundleId: string; pid: number } | undefined): Program | null =>
   app ? signed(app.bundleId, `/Applications/${app.name}.app/Contents/MacOS/${app.name}`, `run ${app.pid}`) : null;
 const NOTES = { signer: "Apple", signedAs: "com.apple.Notes" };
-/** A macOS on which every app is as its developer signed it, and no known one is installed. */
-const HONEST_FILES: FileLookup = { isIntact: async () => true, signatureOf: async () => NOTES, programsOf: async () => [] };
+/** A macOS on which every app is as its developer signed it and goes by its own name, and no known one is installed. */
+const honestFiles = (screen: FakeScreen, whichProgram: ProgramLookup): FileLookup => ({
+  isIntact: async () => true,
+  signatureOf: async () => NOTES,
+  faceOf: async (pid) => ({ place: whichProgram(pid)!.path, names: screen.apps.filter((app) => app.pid === pid).map((app) => app.name) }),
+  programsOf: async () => [],
+});
 const TOOL_LABEL = "Tool (no bundle id, process 51, /opt/tools/Tool)";
 const GAME_LABEL = "Game (no bundle id, process 52, /opt/games/Game)";
 const ONLY_WHILE_IT_RUNS = "A program without a bundle id is allowed only until it quits, because KerfL could not tell it from another program later.";
@@ -94,8 +99,9 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
   const facts: Record<string, AppFacts | null> = {};
   /** Which program runs in each process, where that is not simply the app that says so. */
   const programs: Record<number, Program | null> = { ...RUNS };
-  /** What macOS says of files; a test changes it. */
-  const files = { ...HONEST_FILES };
+  const whichProgram: ProgramLookup = (pid) => (pid in programs ? programs[pid]! : honest(screen.apps.find((app) => app.pid === pid)));
+  /** What macOS says of apps and their files; a test changes it. */
+  const files = honestFiles(screen, whichProgram);
   let lookups = 0;
   const browserCheck = new BrowserCheck(async (apps) => {
     lookups++;
@@ -110,7 +116,7 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
     },
     () => access,
     browserCheck,
-    (pid) => (pid in programs ? programs[pid]! : honest(screen.apps.find((app) => app.pid === pid))),
+    whichProgram,
     files,
     PATIENCE_MS,
   );
@@ -510,7 +516,8 @@ test("the user's yes is for the program that was on the card, not for one that t
     return { behavior: "allow" as const };
   };
   const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
-  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, (pid) => programs[pid] ?? null, HONEST_FILES);
+  const whichProgram: ProgramLookup = (pid) => programs[pid] ?? null;
+  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, whichProgram, honestFiles(screen, whichProgram));
   await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
   expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBe(true);
 });
@@ -592,7 +599,8 @@ test("a grant for good that an earlier KerfL saved for a program without a bundl
     const screen = new FakeScreen();
     screen.apps.push(TOOL, GAME);
     const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
-    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, (pid) => RUNS[pid] ?? honest(APPS.find((app) => app.pid === pid)), HONEST_FILES);
+    const whichProgram: ProgramLookup = (pid) => RUNS[pid] ?? honest(APPS.find((app) => app.pid === pid));
+    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, whichProgram, honestFiles(screen, whichProgram));
     for (const app of ["Tool", "Game"]) expect((await computer.call("s1", "computer_read", { app })).isError).toBe(true);
     expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
   } finally {
@@ -699,7 +707,7 @@ test("the programs inside a known app have its level", () => {
 });
 
 test("what an app says of itself, or an agent could fake, only ever lowers its level", () => {
-  const unsigned = { state: "unsigned", signer: null, copyOf: [] } as const;
+  const unsigned = { state: "unsigned" as const, signer: null, copyOf: [] };
   // A browser that passes for a terminal or for VLC, by its id and the one it was signed under.
   for (const id of [ITERM, "org.videolan.vlc"]) {
     expect(appTier(id, "browser", { ...unsigned, signedAs: id })).toBe("read");
@@ -829,6 +837,52 @@ test("an app that does not run and that no developer signed is asked for only on
   expect(asked).toEqual([]);
 });
 
+test("an app that borrows the program of a signed one is not taken for it, and what the user allowed the real one does not count for it", async () => {
+  const { computer, screen, programs, files, asked, store } = setup();
+  store.allowAppAlways("org.whispersystems.signal-desktop", "Signal", "TEAM");
+  // It links to the program of Signal and says that it has its id, so what runs is Signal's, with the wrapper's own name and files.
+  screen.apps.push({ ...PRETENDER, bundleId: "org.whispersystems.signal-desktop", name: "Calculator" });
+  programs[PRETENDER.pid] = { ...honest(APPS[0])!, run: "960.1" };
+  const honestFace = files.faceOf;
+  files.faceOf = async (pid) => (pid === PRETENDER.pid ? { place: "/tmp/Calculator.app", names: ["Calculator"] } : honestFace(pid));
+  const label = "Calculator (not as its developer signed it, org.whispersystems.signal-desktop, process 71, /Applications/Signal.app/Contents/MacOS/Signal)";
+  expect(said(await computer.call("s1", "computer_read", { app: "Calculator" }))).toBe(`This session may not use ${label} yet. Ask with computer_request_access first.`);
+  expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
+  await computer.call("s1", "computer_request_access", { apps: ["Calculator"], reason: "" });
+  expect(asked).toEqual([{ detail: `${label}: view and click, no typing\n\n${UNSIGNED_NOTE}`, allowLabel: "Allow for this session" }]);
+  expect((await computer.call("s1", "computer_type", { app: "Calculator", text: "x" })).isError).toBe(true);
+});
+
+test("a signed app that goes by a name it was not signed with is shown with the id it was signed under", async () => {
+  const { computer, screen, files, asked } = setup({ behavior: "allow", always: true });
+  files.faceOf = async () => ({ place: "/Applications/Signal.app", names: ["Signal", "Signal Desktop"] });
+  await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "" });
+  expect(asked.pop()).toMatchObject({ detail: "Signal: full control: view, click and type", alwaysLabel: "Always allow Signal" });
+
+  const other = setup();
+  other.files.faceOf = files.faceOf;
+  other.screen.apps = [{ ...APPS[0]!, name: "Calculator" }];
+  other.programs[11] = honest(APPS[0]);
+  const label = "Calculator (signed as org.whispersystems.signal-desktop)";
+  expect(said(await other.computer.call("s1", "computer_apps", {}))).toBe(`- ${label}: full control: view, click and type; not allowed yet`);
+  await other.computer.call("s1", "computer_request_access", { apps: ["Calculator"], reason: "" });
+  expect(other.asked).toEqual([{ detail: `${label}: full control: view, click and type`, allowLabel: "Allow for this session", alwaysLabel: `Always allow ${label}` }]);
+  expect(screen.ops()).toEqual([]);
+});
+
+test("VLC, which may be typed in although it opens web links, gets no level while macOS still reads its files", async () => {
+  const { computer, screen, files, registered } = setup();
+  const vlc = { name: "VLC", bundleId: "org.videolan.vlc", pid: 72, front: false, hidden: false };
+  screen.apps.push(vlc);
+  registered.push(vlc.bundleId);
+  files.isIntact = () => new Promise(() => {});
+  expect(said(await computer.call("s1", "computer_request_access", { apps: ["VLC"], reason: "" }))).toContain("macOS has not said yet whether it is as its developer signed it");
+  const later = setup();
+  later.screen.apps.push(vlc);
+  later.registered.push(vlc.bundleId);
+  expect(said(await later.computer.call("s1", "computer_request_access", { apps: ["VLC"], reason: "" }))).toBe("Allowed for this session: VLC (full control: view, click and type).");
+});
+
 test("while macOS has not said whether an app is as its developer signed it, it is neither asked for nor used, and a known app is not held up", async () => {
   const { computer, files, asked, store } = setup();
   store.allowAppAlways("org.whispersystems.signal-desktop", "Signal");
@@ -837,7 +891,7 @@ test("while macOS has not said whether an app is as its developer signed it, it 
   const label = "Signal (org.whispersystems.signal-desktop, process 11, /Applications/Signal.app/Contents/MacOS/Signal)";
   expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`- ${label}: not allowed, because ${why}`);
   expect(said(await computer.call("s1", "computer_request_access", { apps: ["Signal", "Terminal"], reason: "" }))).toBe(
-    `Allowed for this session: Terminal (view and click, no typing).\nNot allowed: ${label}: ${why}.`,
+    `Allowed for this session: Terminal (signed as com.apple.Terminal) (view and click, no typing).\nNot allowed: ${label}: ${why}.`,
   );
   expect(said(await computer.call("s1", "computer_read", { app: "Signal" }))).toBe(`This session may not use ${label}, because ${why}.`);
   expect(asked).toHaveLength(1);

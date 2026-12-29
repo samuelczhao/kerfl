@@ -989,6 +989,8 @@ A session in **Read only** or **Plan first** only looks, in every app.
   level when it is started without its app, or in an app with another id. A changed copy that was signed anew is recognised too,
   as long as the original is installed on this Mac: by the build id in its program, or for an app built on Electron by the start
   of its list of files. An id that only the app itself or an unknown signature names can lower a level, never raise it.
+- **A signed program counts only as its own app.** An app that borrows the program of another one, by a link to it for example, brings
+  its own name and files, which nobody signed. So it counts as not being as its developer signed it.
 - **An app that no developer signed,** or that is not as its developer signed it, could be anything. The card says so and shows its
   id, path and process number. Agents cannot type in it, since it may be a terminal, where typing would run commands past KerfL's
   permission checks. What you allow covers that one running program until it quits, there is no **Always allow** for it, and it has
@@ -1001,12 +1003,14 @@ A session in **Read only** or **Plan first** only looks, in every app.
   **Always allow** for it. Started again, it is asked for again.
 - **What you allowed for good** is for the app of that id and that developer. The same id from anybody else is asked for again.
 - **Names on the card** take one line, are cut when they are long, and lose characters that are invisible or turn the text around. One
-  that could pass for KerfL's own words stands in quotes. The same goes for bundle ids, paths and the reason an agent gives.
+  that could pass for KerfL's own words stands in quotes. The same goes for bundle ids, paths and the reason an agent gives. When a
+  signed app goes by a name that it was not signed with, the id it was signed under stands beside it.
 - **What KerfL cannot recognise:** a terminal that somebody built from source, a copy whose original is not on this Mac, and one whose
   build id was changed as well. All of these count as not signed by a developer, so there is no typing in them. A terminal that
-  a developer signed and that is not on KerfL's list counts as any other app, and so does a signed program that runs whatever script
-  it is given, such as Python. KerfL reads an app's files once each time it runs, so it does not see a change after that. And if
-  your keychain holds a signing certificate that agents may use, an agent can sign as you.
+  a developer signed and that is not on KerfL's list counts as any other app, and so does a signed program that runs whatever code
+  it is given, such as Python, or an app that was started with options or settings that load some. KerfL reads an app's files once
+  each time it runs, so it does not see a change after that, nor one that was undone before. And if your keychain holds a signing
+  certificate that agents may use, an agent can sign as you.
 - **When macOS gives no answer,** or an app cannot be read, agents cannot click or type in an app KerfL does not know, nor ask
   you for it, until that changes. Apps KerfL knows are not held up. An app of many gigabytes can take a few tries, because macOS reads
   all its files before it says that they are as the developer signed them.
