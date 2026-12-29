@@ -823,6 +823,9 @@ A session in **Read only** or **Plan first** only looks, in every app.
   and the common terminals, iTerm2 among them, and leaves those as they are.
 - **What you allowed follows the rule.** An app that comes to count as a browser is look only from then on, also when you allowed
   it before with full control. The other way round, an app you allowed for the session as look only stays so until you agree to more.
+- **A program without a bundle id,** such as a bare binary or a script with a window, has nothing by which KerfL could know it
+  again. What you allow covers that one running program until it quits, and the card shows its path and process number and has no
+  **Always allow** for it. Started again, it is asked for again.
 - **When macOS gives no answer,** or an app cannot be read, agents cannot click or type in an app KerfL does not know, nor ask
   you for it, until that changes. Apps KerfL knows are not held up.
 
