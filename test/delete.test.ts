@@ -83,6 +83,7 @@ function rowsFor(path: string, ids: string[]): Record<string, number> {
 }
 
 function fill(store: Store, id: string): void {
+  store.saveFolderNews(id, "Your folder is back.");
   store.appendMessage(id, { role: "user", vendor: null, accountId: null, text: "hello" });
   store.setCursor(id, "claude", { nativeSessionId: "native", seenSeq: 1 });
   store.appendToolCall(id, { callId: "c", parentCallId: null, name: "Bash", summary: "ls", result: "", ok: true });
@@ -104,7 +105,7 @@ test("deleting a session removes it and all its sub-sessions from every table, a
   const family = [ctx.lead.id, child.id, grandchild.id];
   for (const id of [...family, other.id]) fill(ctx.store, id);
   const before = rowsFor(ctx.path, family);
-  expect(Object.keys(before).sort()).toEqual(["always_allowed", "cards", "cursors", "messages", "notices", "open_turns", "session_items", "sessions", "tool_calls", "waiting", "wake_ups"]);
+  expect(Object.keys(before).sort()).toEqual(["always_allowed", "cards", "cursors", "folder_news", "messages", "notices", "open_turns", "session_items", "sessions", "tool_calls", "waiting", "wake_ups"]);
   for (const count of Object.values(before)) expect(count).toBeGreaterThanOrEqual(3);
   const others = rowsFor(ctx.path, [other.id]);
 

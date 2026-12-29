@@ -191,9 +191,9 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **New accounts are not picked up.** KerfL looks for logins only the first time it starts; after that you edit `config.json`.
 - **macOS asks again after a rebuild** for the folders, the microphone and whatever else you allowed, unless you
   [sign KerfL with a certificate](#keep-what-you-allowed).
-- **Archiving loses the files git ignores in a worktree.** When a session in a worktree KerfL made is archived, by you, its
-  lead or KerfL itself, its folder goes, and with it installed packages, build output and copies of `.env`. What git tracks
-  is safe, and the folder comes back with the session; see [Archived worktrees](#archived-worktrees).
+- **A session that comes back from the archive has to install its packages again.** When a session in a worktree KerfL made is
+  archived, by you, its lead or KerfL itself, its folder goes, and installed packages, build output and caches go for good.
+  Your work comes back with the session, `.env` files included; see [Archived worktrees](#archived-worktrees).
 - **Nothing updates KerfL,** and nothing tells you that there is a new version.
 
 Not built yet:
@@ -237,13 +237,13 @@ the checks, the conventions, and how to send a change.
   end of the list shows them again, dimmed; open one and click the box to bring it back, with the sub-sessions that
   were archived together with it. A message brings a session back too, by itself. A session that is working or has a
   terminal open must be stopped first. The conversation stays, and so does your own project folder. A worktree folder
-  that KerfL made goes when git has everything in it, and comes back with the session; see
+  that KerfL made goes when no work is lost by it, and comes back with the session; see
   [Archived worktrees](#archived-worktrees). KerfL archives [finished sub-sessions](#sub-sessions) by itself after a day.
 - **Delete…** (right-click a session in the list) removes a session and its sub-sessions for good, after asking.
   It ends their shells and removes the worktree folders KerfL made for them, with their branches. A folder with
   uncommitted or untracked files, one whose branch git does not count as merged, and one another session works in
   stay, and KerfL says which. So does the unmerged branch of a folder that went when its session was archived. Files git
-  ignores go with the folder. Claude Code's and Codex's own conversation
+  ignores go with the folder, and so do those KerfL kept of a folder that is gone. Claude Code's and Codex's own conversation
   files stay, and **From Claude app** does not bring a deleted session back. Agents cannot delete sessions.
 - **From Claude app** opens every session that is open in the Claude app's Code tab, sub-sessions included, with
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
@@ -578,21 +578,26 @@ KerfL made under `~/.kerfl/worktrees`; it never touches a project folder of your
 |---|---|
 | The conversation and every commit | Stay. |
 | The branch | Stays until it is merged into the branch your main project folder is on; then it goes too. |
-| Files git ignores: installed packages, build output, `.env` copies, anything else in an ignored folder | **Gone for good.** KerfL does not look at them first. |
+| Installed packages, build output and caches | **Gone for good.** These are ignored folders such as `node_modules`, `.venv`, `dist`, `build` and `.next`; the list is `REBUILDABLE_FOLDERS` in `src/server/ignored-files.ts`. Whatever is in one goes with it, also a file you put there yourself. |
+| Other files git ignores, such as `.env` and local settings | Kept in `~/.kerfl/kept-files`, where only your user account can read them, and put back when the session returns. Deleting the session deletes them. |
 
 **The folder stays, with everything in it,** when
 
 - it has uncommitted or untracked files, or files whose changes git was told to overlook;
 - a rebase, merge or the like is not finished in it, or it is locked in git;
 - it is on a commit that no branch has;
-- another worktree is inside it;
+- it has submodules that were checked out, because git does not remove such a worktree;
+- another repository or worktree is inside it, also in an ignored folder. Only a worktree that is itself clean, on a branch
+  and without ignored files to keep goes along, and is made again with the folder;
+- it has more than 32 MB or 2,000 files that would have to be kept, or one that cannot be read;
 - another session that is not archived works in it, or its shell in the side panel is open.
 
 **When the session comes back,** by a message or a click on the box, the folder is made again before its agent starts: at the
 same path and on the same branch, or, when that was merged and deleted, on a new branch of that name at the commit it had. The
-agent is told that ignored files are gone, so that it can install its packages again. Sub-sessions that come back with their lead get
-their folders when they are next used. If a folder cannot be made, for example because its branch is checked out somewhere
-else, the session says why and does not start; write to it again once that is put right.
+kept files are put back as they were. The agent is told which ones, and that it has to install packages again. If the branch
+has a file of its own in the place of one by now, yours goes into the folder `kept-by-kerfl` beside it. Sub-sessions that come
+back with their lead get their folders when they are next used. If a folder cannot be made, for example because its branch is
+checked out somewhere else, the session says why and does not start; write to it again once that is put right.
 
 **While the folder is gone,** the conversation, the branch's diff and its commits show as before. The session's shell and side
 questions say that the folder is not there; opening its terminal view brings the session and the folder back.

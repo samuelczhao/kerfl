@@ -395,7 +395,7 @@ const server = Bun.serve({
     },
 
     /**
-     * The worktree folders of archived sessions. GET lists which could be removed without losing anything git tracks, what
+     * The worktree folders of archived sessions. GET lists which could be removed without losing work, what
      * they take up, and why the others stay; it changes nothing. DELETE removes the removable ones. Both can take minutes.
      */
     "/api/archived-worktrees": {

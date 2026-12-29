@@ -1,13 +1,21 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { stopEarlyIn } from "./early.ts";
 import { branchStart, git, mainFolderBranch, removedTip, type RemovedWorktree } from "./git.ts";
+import { APART, filesToPutAside, putAside, putBack, sameFiles, type IgnoredFile } from "./ignored-files.ts";
 import { realPath } from "./real-paths.ts";
 import type { Store } from "./store.ts";
 import type { Session } from "./types.ts";
 
 /** Where a worktree lies while its files are deleted, inside the folder KerfL makes worktrees in. */
 const ASIDE = ".removed";
+
+/** Where the ignored files are that were put aside, beside the folder KerfL makes worktrees in: a folder for each worktree. */
+const KEPT_FILES = "kept-files";
+
+/** How many files the agent and the user are told of by name. */
+const FILES_NAMED = 10;
 
 /** What git was in the middle of, by the file or folder it keeps for that. */
 const UNDER_WAY: Record<string, string> = {
@@ -21,12 +29,34 @@ const UNDER_WAY: Record<string, string> = {
 
 /** What someone reads where the folder of an archived session is asked for. */
 export const FOLDER_REMOVED =
-  "KerfL removed this session's worktree folder when it was archived. Its commits are safe, and the folder comes back when you unarchive the session or send it a message.";
+  "KerfL removed this session's worktree folder when it was archived. Its work is safe, and the folder comes back when you unarchive the session or send it a message.";
 
-/** What the agent of a session whose folder was made again is told with its next message. */
+/** How what the agent is told begins, with its next message after its folder was made again. */
 export const FOLDER_IS_BACK =
-  "[From KerfL: your worktree folder was removed while this session was archived and has been made again, at the same path and with everything that was committed. " +
-  "Files git ignores, such as installed packages, build output and .env files, are not in it any more: install or copy what you need again.]";
+  "[From KerfL: your worktree folder was removed while this session was archived and has been made again, at the same path and with everything that was committed.";
+
+/** What is kept of a worktree whose folder is gone: beside its commit, the ignored files put aside and the worktrees that were in it. */
+export interface LeftWorktree extends RemovedWorktree {
+  files: IgnoredFile[];
+  /** Worktrees of other repositories, or of the same one, each by its path in the folder. */
+  inner: (RemovedWorktree & { path: string })[];
+}
+
+/** What to say of a folder that was made again, beyond that it is there. */
+function returnWords(left: LeftWorktree, apart: string[], missing: string[]): string {
+  const files = left.files.flatMap(({ kind, path }) => (kind === "folder" ? [] : [path]));
+  const named = files.slice(0, FILES_NAMED).join(", ") + (files.length > FILES_NAMED ? ` and ${files.length - FILES_NAMED} more` : "");
+  return [
+    files.length > 0 ? `The ignored files that no tool can make again were put back: ${named}.` : "",
+    apart.length > 0 ? `The repository has something else now in the place of ${apart.join(", ")}, so the earlier version is in ${APART}/.` : "",
+    ...missing,
+    "Installed packages, build output and caches are not in it any more: install or build again what is needed.",
+  ].filter(Boolean).join(" ");
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** The branch KerfL makes for the worktree folder it makes at `folder`. */
 export function worktreeBranch(folder: string): string {
@@ -48,11 +78,24 @@ async function overlookedFile(path: string): Promise<string | null> {
 }
 
 /**
- * Looks whether the worktree at `path` can go without losing anything git tracks. That takes a folder with no uncommitted
- * or untracked file and no other worktree in it, and a commit that a branch holds. It writes nothing, not even git's index.
- * Returns why the folder has to stay, or what it takes to make it again, without the start of its branch.
+ * The repositories and worktrees inside the folder at `path`, whatever repository they belong to and however deep they are,
+ * by the folder each is in. Null when some of it cannot be read. `find` reads names only, so a large package tree takes seconds.
  */
-export async function lookAtWorktree(path: string): Promise<{ kept: string } | { found: RemovedWorktree }> {
+async function repositoriesIn(path: string): Promise<string[] | null> {
+  const find = Bun.spawn(["/usr/bin/find", path, "-mindepth", "2", "(", "-name", ".git", "-o", "-name", "HEAD", ")", "-prune", "-print0"], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+  const found = (await new Response(find.stdout).text()).split("\0").filter(Boolean);
+  if ((await find.exited) !== 0) return null;
+  // One without a working folder has no `.git`, and is known by what lies beside its HEAD.
+  return found.filter((file) => basename(file) === ".git" || ["objects", "refs"].every((name) => existsSync(join(dirname(file), name)))).map((file) => dirname(file));
+}
+
+/**
+ * Looks whether the worktree at `path` can go without losing work. That takes a folder with no uncommitted or untracked
+ * file, a commit that a branch holds, no repository in it that is not just as safe, and no more ignored files than KerfL
+ * puts aside. It writes nothing, not even git's index. Returns why the folder has to stay, or what it takes to make it
+ * again, without the start of its branch.
+ */
+export async function lookAtWorktree(path: string): Promise<{ kept: string } | { found: LeftWorktree }> {
   if (!existsSync(join(path, ".git"))) return { kept: "it is not a git worktree" };
   const [changes, folders, worktrees, head, ref] = await Promise.all([
     git(path, CHANGES),
@@ -68,12 +111,11 @@ export async function lookAtWorktree(path: string): Promise<{ kept: string } | {
   if (changes.out) return { kept: "it has uncommitted or untracked files" };
   const under = Object.keys(UNDER_WAY).find((name) => existsSync(join(own, name)));
   if (under) return { kept: `${UNDER_WAY[under]} is under way in it` };
+  if (existsSync(join(own, "modules"))) return { kept: "it has submodules, and git does not remove a worktree with those" };
 
   const entries = worktrees.out.split("\n\n").map((entry) => entry.split("\n"));
-  const places = entries.map(([first = ""]) => first.slice("worktree ".length));
-  const real = realPath(path);
-  if (places.some((place) => place.startsWith(`${real}/`) && existsSync(place))) return { kept: "another worktree is inside it" };
-  if (entries[places.indexOf(real)]?.some((line) => /^locked\b/.test(line))) return { kept: "it is locked in git" };
+  const entry = entries.find(([first]) => first === `worktree ${realPath(path)}`);
+  if (entry?.some((line) => /^locked\b/.test(line))) return { kept: "it is locked in git" };
   const overlooked = await overlookedFile(path);
   if (overlooked) return { kept: `git was told to overlook changes in ${overlooked}` };
 
@@ -82,20 +124,25 @@ export async function lookAtWorktree(path: string): Promise<{ kept: string } | {
     const holders = await git(repo, ["for-each-ref", "--count=1", "--format=%(refname)", `--contains=${head.out}`, "refs/heads"]);
     if (!holders.ok || !holders.out) return { kept: `no branch has its commit ${head.out.slice(0, 8)}` };
   }
-  return { found: { repo, branch, head: head.out, base: null } };
+
+  const inside = await repositoriesIn(path);
+  if (!inside) return { kept: "some of it cannot be read" };
+  const inner: LeftWorktree["inner"] = [];
+  for (const place of inside) {
+    const looked = await lookAtWorktree(place);
+    const at = relative(path, place);
+    // One whose repository is in here too would go with it. In doubt the folder stays, as with anything there to put aside.
+    const isSafe = "found" in looked && !`${looked.found.repo}${sep}`.startsWith(`${realPath(path)}${sep}`) && looked.found.files.length + looked.found.inner.length === 0;
+    if (!isSafe) return { kept: `another repository or worktree is inside it, at ${at}` };
+    inner.push({ repo: looked.found.repo, branch: looked.found.branch, head: looked.found.head, base: null, path: at });
+  }
+  const ignored = await filesToPutAside(path, inner.map((worktree) => worktree.path));
+  if ("kept" in ignored) return ignored;
+  return { found: { repo, branch, head: head.out, base: null, files: ignored.files, inner } };
 }
 
-/**
- * Deletes a worktree that was moved to `aside`, with all in it, and git's record of it. `begun` is set to finish a deletion
- * that was cut off, whose tracked files are partly gone. Returns false, with nothing deleted, when there is something in it
- * that git does not have.
- */
-async function deleteAside(repo: string, aside: string, begun: boolean): Promise<boolean> {
-  if (existsSync(join(aside, ".git"))) {
-    const changes = await git(aside, CHANGES);
-    const missing = begun && changes.out.split("\n").every((line) => !line || /^ ?D \S/.test(line));
-    if (!changes.ok || (changes.out && !missing)) return false;
-  } else if (!begun) return false;
+/** Deletes the worktree of `path` that was moved to `aside`, with all in it, and git's record of it and of those in it. */
+async function deleteAside(path: string, aside: string, { repo, inner }: Pick<LeftWorktree, "repo" | "inner">): Promise<void> {
   const run = (...cmd: string[]) => Bun.spawn(cmd, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
   if ((await run("/bin/rm", "-rf", aside)) !== 0 && existsSync(aside)) {
     // Some tools take the write permission off the folders of what they install, and nothing in those can be deleted.
@@ -103,13 +150,10 @@ async function deleteAside(repo: string, aside: string, begun: boolean): Promise
     if ((await run("/bin/rm", "-rf", aside)) !== 0) console.error(`Could not delete all of ${aside}.`);
   }
   await git(repo, ["worktree", "remove", "--force", aside]);
-  return true;
-}
-
-/** Deletes a worktree at `path` that KerfL was stopped in the middle of making. */
-async function deleteHalfMade(repo: string, path: string): Promise<void> {
-  await Bun.spawn(["/bin/rm", "-rf", path], { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
-  await git(repo, ["worktree", "remove", "--force", path]);
+  for (const { repo: other, path: inside } of inner) {
+    const place = join(path, inside);
+    if (!existsSync(place)) await git(other, ["worktree", "remove", "--force", place]);
+  }
 }
 
 /** Deletes a branch KerfL made once the branch the repository's main working folder is on has all of it. */
@@ -170,7 +214,7 @@ export interface ArchivedWorktree {
 }
 
 export interface ArchivedWorktrees {
-  /** Those that can go without losing anything git tracks, the largest first. `bytes` is null when it could not be measured. */
+  /** Those that can go without losing work, the largest first. `bytes` is null when it could not be measured. */
   removable: (ArchivedWorktree & { bytes: number | null })[];
   /** What the removable ones take up together. */
   bytes: number;
@@ -241,13 +285,16 @@ export interface Removal {
 
 /**
  * The worktree folders KerfL made for sub-sessions, from when their sessions are archived until they come back. A folder
- * goes when nothing git tracks is lost by it, and is made again at the same path before an agent starts in it. What it takes
- * to make it again is saved before the folder goes, so a restart at any point loses nothing.
+ * goes when no work is lost by it, and is made again at the same path before an agent starts in it. What it takes to make it
+ * again is saved before the folder goes, ignored files that no tool can make again included, so a restart at any point loses
+ * nothing.
  *
  * Folders are removed one after the other, by other programs, so that neither the engine nor the disk is held up. What
  * is done to one folder waits for what is under way there, and for nothing else.
  */
 export class Worktrees {
+  /** Where the ignored files of removed worktrees are, a folder for each. Only the user can read what is in there. */
+  private readonly keptFiles: string;
   private queue: Promise<unknown> = Promise.resolve();
   private readonly busy = new Map<string, Promise<unknown>>();
 
@@ -257,20 +304,32 @@ export class Worktrees {
     private readonly store: Store,
     private readonly inUse: InUse,
     private readonly changed: (folder: string) => void,
-  ) {}
+  ) {
+    this.keptFiles = join(dirname(root), KEPT_FILES);
+  }
 
   /** The worktree folder `cwd` is or lies in, whether it is there or not; null when KerfL made none for it. */
   folderOf(cwd: string): string | null {
     return worktreeUnder(this.root, cwd);
   }
 
-  /** What is known of the worktree `cwd` is in when KerfL removed it and has not made it again, else null. */
-  removed(cwd: string): RemovedWorktree | null {
+  /** What is known of the worktree `cwd` is in when KerfL removed it and it is not there again, else null. */
+  removed(cwd: string): LeftWorktree | null {
     const folder = this.folderOf(cwd);
     const row = folder && this.store.getWorktree(folder);
-    // One that is being made again counts as removed until all of it is there.
-    if (!row || (row.state !== "returning" && this.isThere(row.path))) return null;
-    return row.removed;
+    if (!row?.removed || this.isThere(row.path)) return null;
+    return { ...row.removed, inside: relative(folder!, realPath(cwd)) };
+  }
+
+  /**
+   * Whether nothing is being done to the folder of `cwd` and `giveBack` has nothing to do there. So it is for a folder that
+   * is not KerfL's, or that someone else deleted.
+   */
+  isReady(cwd: string): boolean {
+    const folder = this.folderOf(cwd);
+    if (!folder) return true;
+    const row = this.store.getWorktree(folder);
+    return !this.busy.has(folder) && (!row || (row.state === "leaving" && this.isThere(folder)));
   }
 
   /** Whether the folder of `cwd` is being removed or made again right now. */
@@ -290,12 +349,9 @@ export class Worktrees {
    * restart does not leave them behind. The promise tells what became of each.
    */
   remove(cwds: string[]): Promise<Removal[]> {
-    const folders = [...new Set(cwds.map((cwd) => this.folderOf(cwd)))].filter((folder) => folder !== null && this.isThere(folder)) as string[];
-    for (const path of folders) {
-      // One that is just going or coming back keeps what it is made from; a returning one goes once it is there.
-      const state = this.store.getWorktree(path)?.state;
-      if (state !== "leaving" && state !== "returning") this.store.saveWorktree(path, "leaving", null);
-    }
+    const folders = [...new Set(cwds.map((cwd) => this.folderOf(cwd)))].filter((folder) => folder !== null && (this.isThere(folder) || this.busy.has(folder))) as string[];
+    // One that is on its way out, or whose files are not back in it yet, keeps what is known of it.
+    for (const path of folders) if (this.isThere(path) && !this.store.getWorktree(path)) this.store.saveWorktree(path, "leaving", null);
     return Promise.all(folders.map((path) => this.enqueue(path)));
   }
 
@@ -312,56 +368,52 @@ export class Worktrees {
   resume(): void {
     for (const { path, state, removed } of this.store.listWorktrees()) {
       const there = this.isThere(path);
-      if (state === "leaving" ? there || removed : state === "removed" && !there && existsSync(this.aside(path))) void this.enqueue(path);
-      // It was deleted, or made again, by someone else.
-      else if (state === "leaving" || (state === "removed" && there)) this.store.forgetWorktree(path);
+      if (state === "leaving" ? there || removed : existsSync(this.aside(path))) void this.enqueue(path);
+      // It was deleted by someone else, or made again, with nothing to put back in it.
+      else if (state === "leaving" || (there && removed!.files.length === 0)) this.store.forgetWorktree(path);
+    }
+    // Copies of files that are in their folder, from a stop just before the copies were to go.
+    for (const name of existsSync(this.keptFiles) ? readdirSync(this.keptFiles) : []) {
+      const path = join(realPath(this.root), name);
+      if (this.isThere(path) && !this.store.getWorktree(path)) void this.dropFiles(path);
     }
   }
 
   /**
-   * Makes the worktree that `cwd` is in again if KerfL removed it, once a removal under way there is over. Returns whether
-   * it did.
+   * Makes the worktree that `cwd` is in again if KerfL removed it, once a removal under way there is over. One that someone
+   * else made again gets the files that were put aside. The agents of the sessions in it hear of it with their next message.
+   * Returns what to tell the user of it, or null when there was nothing to do.
    * @throws {Error} saying why the folder cannot be made; it is tried again the next time.
    */
-  async giveBack(cwd: string): Promise<boolean> {
+  async giveBack(cwd: string): Promise<string | null> {
     const folder = this.folderOf(cwd);
-    if (!folder || (!this.busy.has(folder) && !this.removed(cwd))) return false;
+    if (!folder || this.isReady(cwd)) return null;
     return this.alone(folder, async () => {
-      const removed = this.removed(cwd);
-      if (!removed) return false;
-      const aside = this.aside(folder);
-      // A folder that KerfL was making when it was stopped may lack files, and no agent has been in it.
-      if (this.store.getWorktree(folder)!.state === "returning") await deleteHalfMade(removed.repo, folder);
-      if (existsSync(aside) && !(await deleteAside(removed.repo, aside, true))) throw new Error(`its files are still in ${aside}`);
-      if (existsSync(folder) && readdirSync(folder).length > 0) throw new Error(`something else is at ${folder} now`);
-      this.store.saveWorktree(folder, "returning", removed);
-      try {
-        await remakeWorktree(folder, removed);
-      } catch (error) {
-        this.store.saveWorktree(folder, "removed", removed);
-        throw error;
-      }
-      // A session can work in a folder inside it that git ignored, and which is therefore not there again.
-      for (const { cwd: place } of this.sessionsIn(folder)) if (!existsSync(place)) mkdirSync(place, { recursive: true });
-      this.store.forgetWorktree(folder);
-      this.changed(folder);
-      return true;
+      const row = this.store.getWorktree(folder);
+      if (!row?.removed || (row.state === "leaving" && this.isThere(folder)) || (await this.movedBack(folder))) return null;
+      // KerfL has not looked at those since they were moved, so they may have more than what is known of them.
+      if (row.state === "leaving" && existsSync(this.aside(folder))) throw new Error(`its files are in ${this.aside(folder)}, and git could not move them back`);
+      return this.isThere(folder) ? this.fillIn(folder, row.removed) : this.make(folder, row.removed);
     });
   }
 
   /**
-   * Drops what is kept to make a removed folder again, for when its last session was deleted, and deletes the branch KerfL
-   * made for it if git counts that as merged. Returns the branch when it stays, else null. `wasRemoved` is false when the
-   * folder is still there.
+   * Drops what is kept to make a removed folder again, for when its last session was deleted: the files that were put aside,
+   * and the branch KerfL made for it if git counts that as merged. Returns the branch when it stays, else null. `wasRemoved`
+   * is false when the folder is still there.
    */
   forget(folder: string): Promise<{ wasRemoved: boolean; keptBranch: string | null }> {
     return this.alone(folder, async () => {
-      const removed = this.removed(folder);
+      await this.movedBack(folder);
+      const row = this.store.getWorktree(folder);
+      const left = this.removed(folder);
+      if (row?.state === "removed") await deleteAside(folder, this.aside(folder), row.removed!);
+      await this.dropFiles(folder);
       this.store.forgetWorktree(folder);
-      if (!removed) return { wasRemoved: false, keptBranch: null };
+      if (!left) return { wasRemoved: false, keptBranch: null };
       const branch = worktreeBranch(folder);
-      await git(removed.repo, ["branch", "-d", branch]);
-      const stays = (await git(removed.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
+      await git(left.repo, ["branch", "-d", branch]);
+      const stays = (await git(left.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
       return { wasRemoved: true, keptBranch: stays ? branch : null };
     });
   }
@@ -377,6 +429,28 @@ export class Worktrees {
 
   private aside(path: string): string {
     return join(this.root, ASIDE, basename(path));
+  }
+
+  /** Where the copies of a worktree's ignored files are. */
+  private copiesOf(path: string): string {
+    return join(this.keptFiles, basename(path));
+  }
+
+  private dropFiles(path: string): Promise<void> {
+    const copies = this.copiesOf(path);
+    return rm(copies, { recursive: true, force: true }).catch((error) => console.error(`Could not delete ${copies}:`, error));
+  }
+
+  /** Moves a folder back to its place that was moved aside when KerfL was stopped, and of which nothing was deleted yet. */
+  private async movedBack(path: string): Promise<boolean> {
+    const row = this.store.getWorktree(path);
+    const aside = this.aside(path);
+    if (row?.state !== "leaving" || !row.removed || this.isThere(path) || !existsSync(aside)) return false;
+    if (!(await git(row.removed.repo, ["worktree", "move", aside, path])).ok) return false;
+    this.store.forgetWorktree(path);
+    await this.dropFiles(path);
+    this.changed(path);
+    return true;
   }
 
   /** Runs `act` once nothing else is being done to `folder`. */
@@ -395,59 +469,132 @@ export class Worktrees {
     const taken = this.queue.then(() =>
       this.alone(path, async () => ({ path, reason: await this.take(path) })).catch((error) => {
         console.error(`Could not remove the worktree ${path}:`, error);
-        return { path, reason: error instanceof Error ? error.message : String(error) };
+        return { path, reason: errorText(error) };
       }),
     );
     this.queue = taken;
     return taken;
   }
 
+  /** Makes a removed folder again. It is made where nobody finds it and comes to its place whole, in one step. */
+  private async make(path: string, left: LeftWorktree): Promise<string> {
+    const aside = this.aside(path);
+    // What a cut-off deletion, or a cut-off return, left there.
+    if (existsSync(aside)) await deleteAside(path, aside, left);
+    if (existsSync(aside)) throw new Error(`KerfL cannot delete ${aside}, which is in the way`);
+    if (existsSync(path) && readdirSync(path).length > 0) throw new Error(`something else is at ${path} now`);
+    mkdirSync(join(this.root, ASIDE), { recursive: true });
+    await remakeWorktree(aside, left);
+    let apart: string[];
+    try {
+      const copies = this.copiesOf(path);
+      apart = await putBack(copies, aside, left.files, true).catch((error) => {
+        throw new Error(`its ignored files, which are safe in ${copies}, could not be put back: ${errorText(error)}`);
+      });
+      const moved = await git(left.repo, ["worktree", "move", aside, path]);
+      if (!moved.ok) throw new Error(`git could not move it to its place: ${moved.err.split("\n").at(-1)}`);
+    } catch (error) {
+      await deleteAside(path, aside, left);
+      throw error;
+    }
+    return this.isBack(path, left, apart, "KerfL made this session's worktree folder again, which it had removed when the session was archived.");
+  }
+
+  /** Puts back the ignored files of a folder that someone else made again, where they are not in it. */
+  private async fillIn(path: string, left: LeftWorktree): Promise<string | null> {
+    if (left.files.length === 0) {
+      this.store.forgetWorktree(path);
+      return null;
+    }
+    const apart = await putBack(this.copiesOf(path), path, left.files, false);
+    return this.isBack(path, left, apart, "This session's worktree folder, which KerfL removed when the session was archived, was there again.");
+  }
+
+  /** Finishes the return of a folder that is in its place. Returns what to tell the user, which begins with `what`. */
+  private async isBack(path: string, left: LeftWorktree, apart: string[], what: string): Promise<string> {
+    const missing: string[] = [];
+    for (const { path: inside, ...worktree } of left.inner) {
+      const place = join(path, inside);
+      const why = existsSync(place) ? null : await remakeWorktree(place, worktree).then(() => null, errorText);
+      if (why) missing.push(`The worktree that was at ${inside}, of ${worktree.repo}, could not be made again: ${why}.`);
+    }
+    const sessions = this.sessionsIn(path);
+    // A session can work in a folder inside it that git ignored, and which is therefore not there again.
+    for (const { cwd } of sessions) if (!existsSync(cwd)) mkdirSync(cwd, { recursive: true });
+    const words = returnWords(left, apart, missing);
+    // Saved, since the next message can be long after a restart.
+    for (const { id, vendor } of sessions) if (this.store.getCursor(id, vendor).nativeSessionId) this.store.saveFolderNews(id, `${FOLDER_IS_BACK} ${words}]`);
+    this.store.forgetWorktree(path);
+    await this.dropFiles(path);
+    this.changed(path);
+    return `${what} ${words}`;
+  }
+
   /** Removes one folder that is to go, or goes on with that. Returns why it stays, or null when it is gone. */
   private async take(path: string): Promise<string | null> {
     const row = this.store.getWorktree(path);
-    if (row?.state === "returning") return "it was only half made again when KerfL stopped";
-    if (row?.removed && !this.isThere(path)) return this.deleteMoved(path, row.removed, true);
-    if (row?.state === "removed") return null;
+    const aside = this.aside(path);
+    if (row?.state === "removed") {
+      if (existsSync(aside)) await deleteAside(path, aside, row.removed!);
+      if (!this.isThere(path)) {
+        await deleteMergedBranch(row.removed!.repo, worktreeBranch(path));
+        return null;
+      }
+      await this.fillIn(path, row.removed!);
+    }
+    if (row?.state === "leaving" && row.removed && !this.isThere(path)) return this.finish(path, row.removed);
+    if (!this.isThere(path)) return null;
 
-    const stays = (reason: string) => {
+    const stays = async (reason: string) => {
       this.store.forgetWorktree(path);
+      await this.dropFiles(path);
       return reason;
     };
-    const sessions = this.sessionsIn(path);
-    const used = sessions.length === 0 ? "its sessions were deleted" : usedBy(this.root, sessions, this.inUse);
+    const isUsed = () => {
+      const sessions = this.sessionsIn(path);
+      return sessions.length === 0 ? "its sessions were deleted" : usedBy(this.root, sessions, this.inUse);
+    };
+    const used = isUsed();
     if (used) return stays(used);
-    const looked = await lookAtWorktree(path).catch((error) => ({ kept: error instanceof Error ? error.message : String(error) }));
+    const looked = await lookAtWorktree(path).catch((error) => ({ kept: errorText(error) }));
     if ("kept" in looked) return stays(looked.kept);
-    const aside = this.aside(path);
-    if (existsSync(aside) && !(await deleteAside(looked.found.repo, aside, true))) return stays(`${aside} is in the way`);
+    if (existsSync(aside)) return stays(`${aside} is in the way`);
     const start = await branchStart(path);
-    const found: RemovedWorktree = { ...looked.found, base: start && { name: start.name, commit: start.commit } };
+    const left: LeftWorktree = { ...looked.found, base: start && { name: start.name, commit: start.commit } };
+    const failed = await putAside(path, this.copiesOf(path), left.files).then(() => null, errorText);
+    if (failed) return stays(`KerfL could not put its ignored files aside: ${failed}`);
     // Looking takes a while in a large folder, and a session may have come back meanwhile. From here on it waits.
-    const since = usedBy(this.root, this.sessionsIn(path), this.inUse);
+    const since = isUsed();
     if (since) return stays(since);
 
-    this.store.saveWorktree(path, "leaving", found);
+    this.store.saveWorktree(path, "leaving", left);
     stopEarlyIn(path);
     mkdirSync(join(this.root, ASIDE), { recursive: true });
     // In one step, so that nobody ever finds half a folder at its place while the rest is being deleted.
-    const moved = await git(found.repo, ["worktree", "move", path, aside]);
+    const moved = await git(left.repo, ["worktree", "move", path, aside]);
     if (!moved.ok) return stays(`git did not remove it: ${moved.err.split("\n").at(-1)}`);
-    return this.deleteMoved(path, found, false);
+    return this.finish(path, left);
   }
 
-  private async deleteMoved(path: string, removed: RemovedWorktree, begun: boolean): Promise<string | null> {
+  /**
+   * Deletes a worktree that was moved aside. KerfL looks at it once more first, where nobody finds it any more, and moves it
+   * back when something was written in it since it was looked at.
+   */
+  private async finish(path: string, left: LeftWorktree): Promise<string | null> {
     const aside = this.aside(path);
-    this.store.saveWorktree(path, "removed", removed);
     this.changed(path);
-    if (existsSync(aside) && !(await deleteAside(removed.repo, aside, begun))) {
-      // Something was written in it after KerfL looked.
-      const back = await git(removed.repo, ["worktree", "move", aside, path]);
-      if (!back.ok) return `its files are in ${aside}, because git could not move them back: ${back.err.split("\n").at(-1)}`;
-      this.store.forgetWorktree(path);
-      this.changed(path);
-      return "it has uncommitted or untracked files";
+    if (existsSync(aside)) {
+      const looked = await lookAtWorktree(aside).catch((error) => ({ kept: errorText(error) }));
+      const isSame = "found" in looked && looked.found.head === left.head && looked.found.inner.length === left.inner.length && sameFiles(left.files, looked.found.files);
+      if (!isSame) {
+        const reason = "kept" in looked ? looked.kept : "something was written in it while KerfL looked at it";
+        return (await this.movedBack(path)) ? reason : `its files are in ${aside}, and git could not move them back`;
+      }
     }
-    await deleteMergedBranch(removed.repo, worktreeBranch(path));
+    // From here on nothing in there is needed any more, so a deletion that is cut off just goes on.
+    this.store.saveWorktree(path, "removed", left);
+    await deleteAside(path, aside, left);
+    await deleteMergedBranch(left.repo, worktreeBranch(path));
     return null;
   }
 }

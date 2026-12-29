@@ -127,6 +127,8 @@ export interface RemovedWorktree {
   head: string;
   /** Where the work of the branch started, for when the branch is gone too. */
   base: { name: string; commit: string } | null;
+  /** The folder that is asked about, relative to the worktree; empty for the worktree itself. */
+  inside?: string;
 }
 
 /** What is checked out in a working folder. */
@@ -577,7 +579,7 @@ const SKIPPED_FOLDERS = new Set(["node_modules", ".git", "dist", "build", ".next
  */
 export async function mentionableFiles(cwd: string, removed: RemovedWorktree | null = null): Promise<string[]> {
   const listed = removed
-    ? await git(removed.repo, ["ls-tree", "-r", "--name-only", (await removedTip(removed)).commit])
+    ? await git(removed.repo, ["ls-tree", "-r", "--name-only", `${(await removedTip(removed)).commit}:${removed.inside ?? ""}`])
     : await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard"]);
   const files = listed.ok ? listed.out.split("\n").filter(Boolean).slice(0, MENTION_LIMIT) : await walkFolder(cwd);
   const folders = new Set<string>();

@@ -1,6 +1,5 @@
 import { Database } from "bun:sqlite";
 import type { CardEnding, CardRecord } from "./cards.ts";
-import type { RemovedWorktree } from "./git.ts";
 import type { SignInNotice } from "./sign-ins.ts";
 import { readTodos, withSince } from "./todos.ts";
 import type {
@@ -21,6 +20,7 @@ import type {
   Vendor,
   VendorCursor,
 } from "./types.ts";
+import type { LeftWorktree } from "./worktrees.ts";
 
 /** The shared record of every conversation: sessions, their messages, and where each vendor's harness stands. */
 export class Store {
@@ -89,8 +89,9 @@ export class Store {
         PRIMARY KEY (session_id, tool)
       );
       CREATE TABLE IF NOT EXISTS worktrees (
-        path TEXT PRIMARY KEY, state TEXT NOT NULL, repo TEXT, branch TEXT, head TEXT, base_name TEXT, base_commit TEXT
+        path TEXT PRIMARY KEY, state TEXT NOT NULL, repo TEXT, branch TEXT, head TEXT, base_name TEXT, base_commit TEXT, files TEXT, inner_worktrees TEXT
       );
+      CREATE TABLE IF NOT EXISTS folder_news (session_id TEXT PRIMARY KEY, text TEXT NOT NULL);
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
     if (!columns.includes("parent_id")) this.db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
@@ -207,6 +208,7 @@ export class Store {
          SELECT ?, after_seq, name, summary, result, ok, created_at, call_id, parent_call_id FROM tool_calls WHERE session_id = ? ORDER BY id`,
       )
       .run(copy.id, id);
+    this.saveFolderNews(copy.id, this.folderNews(id));
     return copy;
   }
 
@@ -462,11 +464,12 @@ export class Store {
     for (const id of ids) at === null ? bringBack.run(Date.now(), id) : archive.run(at, id);
   }
 
-  /** Saves how far the removal or the return of a worktree folder is, and what it takes to make the folder again. */
-  saveWorktree(path: string, state: WorktreeRow["state"], removed: RemovedWorktree | null): void {
+  /** Saves how far the removal of a worktree folder is, and what it takes to make the folder again. */
+  saveWorktree(path: string, state: WorktreeRow["state"], removed: LeftWorktree | null): void {
+    const lists = removed ? [JSON.stringify(removed.files), JSON.stringify(removed.inner)] : [null, null];
     this.db
-      .query("INSERT OR REPLACE INTO worktrees (path, state, repo, branch, head, base_name, base_commit) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(path, state, removed?.repo ?? null, removed?.branch ?? null, removed?.head ?? null, removed?.base?.name ?? null, removed?.base?.commit ?? null);
+      .query("INSERT OR REPLACE INTO worktrees (path, state, repo, branch, head, base_name, base_commit, files, inner_worktrees) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(path, state, removed?.repo ?? null, removed?.branch ?? null, removed?.head ?? null, removed?.base?.name ?? null, removed?.base?.commit ?? null, ...lists);
   }
 
   getWorktree(path: string): WorktreeRow | null {
@@ -480,6 +483,16 @@ export class Store {
 
   forgetWorktree(path: string): void {
     this.db.query("DELETE FROM worktrees WHERE path = ?").run(path);
+  }
+
+  /** What a session's agent is still to be told of its folder, which was made again; null when there is nothing. */
+  folderNews(sessionId: string): string | null {
+    return (this.db.query("SELECT text FROM folder_news WHERE session_id = ?").get(sessionId) as { text: string } | null)?.text ?? null;
+  }
+
+  saveFolderNews(sessionId: string, text: string | null): void {
+    if (text === null) this.db.query("DELETE FROM folder_news WHERE session_id = ?").run(sessionId);
+    else this.db.query("INSERT OR REPLACE INTO folder_news (session_id, text) VALUES (?, ?)").run(sessionId, text);
   }
 
   /**
@@ -819,17 +832,18 @@ export interface Notice {
   at: number;
 }
 
-/** A worktree folder KerfL is removing, has removed or is making again; one that is simply there has no row. */
+/** A worktree folder KerfL is removing or has removed; one that is simply there has no row. */
 export interface WorktreeRow {
   path: string;
-  state: "leaving" | "removed" | "returning";
+  state: "leaving" | "removed";
   /** What it takes to make the folder again; null for one that is to go and was not looked at yet. */
-  removed: RemovedWorktree | null;
+  removed: LeftWorktree | null;
 }
 
 function toWorktree(row: Record<string, any>): WorktreeRow {
   const base = row.base_name && row.base_commit ? { name: row.base_name, commit: row.base_commit } : null;
-  return { path: row.path, state: row.state, removed: row.head ? { repo: row.repo, branch: row.branch, head: row.head, base } : null };
+  const removed = row.head ? { repo: row.repo, branch: row.branch, head: row.head, base, files: JSON.parse(row.files), inner: JSON.parse(row.inner_worktrees) } : null;
+  return { path: row.path, state: row.state, removed };
 }
 
 /** A list per session that saves each change as it is made, so what it holds is back after a restart. */

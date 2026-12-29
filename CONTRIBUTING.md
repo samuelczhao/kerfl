@@ -46,6 +46,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
 | Archiving finished sub-sessions: when one's work is over, and what keeps it in the list | `src/server/tidy.ts` |
 | Removing the worktree folder of an archived session, what keeps it, and making it again | `src/server/worktrees.ts` |
+| Which ignored files of such a folder are kept, and how they are put aside and back | `src/server/ignored-files.ts` |
 | Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |
@@ -87,7 +88,7 @@ macOS goes by them too.
 
 | Command | What it covers |
 |---|---|
-| `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About half a minute. |
+| `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About a minute. |
 | `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |

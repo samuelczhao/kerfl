@@ -134,7 +134,7 @@ const TOOLS = [
     description:
       "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked, to keep the list short. It must not be working. " +
       "Its conversation stays, and so does its branch until that is merged: read_session still reads it, and send_message brings it back. " +
-      "A worktree folder KerfL made for it is removed when everything in it is committed, and made again when it comes back; files git ignores are lost with it. So read, compare or merge its work by the branch, not in the folder. " +
+      "A worktree folder KerfL made for it is removed when everything in it is committed, and made again when it comes back; installed packages, build output and caches are lost with it, and other ignored files, such as .env, are kept and put back. So read, compare or merge its work by the branch, not in the folder. " +
       "KerfL archives finished ones by itself after a day.",
     inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
   },

@@ -26,7 +26,7 @@ import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { carriedOver } from "./todos.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
-import { FOLDER_IS_BACK, FOLDER_REMOVED, worktreeBranch, Worktrees, type ArchivedWorktrees, type Removal } from "./worktrees.ts";
+import { FOLDER_REMOVED, worktreeBranch, Worktrees, type ArchivedWorktrees, type Removal } from "./worktrees.ts";
 import type {
   Access,
   Account,
@@ -578,8 +578,6 @@ export class Engine {
   private readonly approvalInputs = new Map<string, unknown>();
   /** The worktree folders of archived sessions; null when KerfL makes no worktrees. */
   private readonly worktrees: Worktrees | null;
-  /** Sessions whose worktree folder was made again and whose agent has not heard of it yet. */
-  private readonly folderIsBack = new Set<string>();
   /** What a session's agent was last told of a Chrome that it may not reach, until it hears that it can. */
   private readonly toldOfNoChrome = new Map<string, string>();
   private readonly identities = new Map<string, AccountIdentity>();
@@ -1763,7 +1761,7 @@ export class Engine {
 
   /**
    * Archives a session with all its sub-sessions for the user. This takes them out of the list and removes their worktree
-   * folders where nothing git tracks is lost by it; see `removeFolders`. Their conversations and unmerged branches stay.
+   * folders where no work is lost by it; see `removeFolders`. Their conversations and unmerged branches stay.
    * @throws {SessionBusyError} when one of them is working or has a terminal open.
    */
   archiveSession(sessionId: string): void {
@@ -1783,7 +1781,7 @@ export class Engine {
 
   /**
    * Removes the worktree folders of sessions that were just archived, in the background and one after the other. A folder
-   * stays when it has something git does not, when it is in use, or when no branch has its commit. Its branch goes only
+   * stays when work would be lost with it, or when it is in use; `lookAtWorktree` has the rules. Its branch goes only
    * once it is merged.
    */
   removeFolders(sessions: Session[]): Promise<Removal[]> {
@@ -1820,7 +1818,7 @@ export class Engine {
   /** Whether the session's folder is there and stays there, so that something can start in it right away. */
   private hasFolder(sessionId: string): boolean {
     const { cwd } = this.store.requireSession(sessionId);
-    return existsSync(cwd) && !this.worktrees?.isBusy(cwd) && !this.worktrees?.removed(cwd);
+    return existsSync(cwd) && (this.worktrees?.isReady(cwd) ?? true);
   }
 
   /**
@@ -1838,10 +1836,7 @@ export class Engine {
       if (!existsSync(cwd)) throw new Error(folderMissing(cwd));
       return false;
     }
-    for (const session of this.worktrees!.sessionsIn(this.worktrees!.folderOf(cwd)!)) {
-      if (this.store.getCursor(session.id, session.vendor).nativeSessionId) this.folderIsBack.add(session.id);
-    }
-    this.system(sessionId, "KerfL made this session's worktree folder again, which it had removed when the session was archived. Files git ignores, such as installed packages, are not in it any more.");
+    this.system(sessionId, isBack);
     return true;
   }
 
@@ -1851,11 +1846,11 @@ export class Engine {
    * @throws {Error} in words for the user, when a removed worktree folder is not there for the shell.
    */
   async enterFolderForShell(sessionId: string): Promise<void> {
-    const { cwd, archivedAt } = this.store.requireSession(sessionId);
-    if (archivedAt === null && !this.worktrees?.isBusy(cwd) && !this.removedFolder(sessionId)) return;
-    await this.worktrees?.settled(cwd);
-    if (!this.removedFolder(sessionId)) return;
-    if (this.store.requireSession(sessionId).archivedAt !== null) throw new Error(FOLDER_REMOVED);
+    const { cwd } = this.store.requireSession(sessionId);
+    if (!this.worktrees || this.worktrees.isReady(cwd)) return;
+    await this.worktrees.settled(cwd);
+    if (this.worktrees.isReady(cwd)) return;
+    if (this.removedFolder(sessionId) && this.store.requireSession(sessionId).archivedAt !== null) throw new Error(FOLDER_REMOVED);
     await this.enterFolder(sessionId);
   }
 
@@ -1870,7 +1865,7 @@ export class Engine {
     const together = this.store.listDescendants(sessionId).filter((member) => member.archivedAt === archivedAt && !member.reviewOf);
     this.store.setArchived([sessionId, ...together.map((member) => member.id)], null);
     this.changed();
-    if (!this.worktrees?.isBusy(this.store.requireSession(sessionId).cwd) && !this.removedFolder(sessionId)) return;
+    if (!this.worktrees || this.worktrees.isReady(this.store.requireSession(sessionId).cwd)) return;
     this.enterFolder(sessionId).catch((error) => {
       if (this.store.getSession(sessionId)) this.system(sessionId, error instanceof Error ? error.message : String(error), true);
     });
@@ -1925,7 +1920,6 @@ export class Engine {
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.toldOfNoChrome.delete(sessionId);
-    this.folderIsBack.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
@@ -2825,7 +2819,7 @@ export class Engine {
     // What follows a command is taken as its arguments.
     // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
     const news = prompt.startsWith("/") || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
-    const folderNews = !prompt.startsWith("/") && this.folderIsBack.has(sessionId) ? FOLDER_IS_BACK : null;
+    const folderNews = prompt.startsWith("/") ? null : this.store.folderNews(sessionId);
     const result = await driver.runTurn({
       ...setup,
       prompt: [withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
@@ -2930,7 +2924,7 @@ export class Engine {
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
 
     const outcome = result.outcome;
-    if (folderNews && outcome.status === "ok") this.folderIsBack.delete(sessionId);
+    if (folderNews && outcome.status === "ok") this.store.saveFolderNews(sessionId, null);
     if (news && outcome.status === "ok") {
       if (noChrome) this.toldOfNoChrome.set(sessionId, noChrome);
       else this.toldOfNoChrome.delete(sessionId);

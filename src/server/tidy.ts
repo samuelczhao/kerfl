@@ -48,7 +48,7 @@ function isDone(store: Store, { id, parentId, finishLine, review, broughtBackAt 
 /**
  * Archives the sub-sessions whose work is over, so that a lead's list holds only what is still of use. Each goes with
  * its own sub-sessions that are still open, and only when the work of all of them is over. Archiving takes a session out
- * of the list, and removes its worktree folder where nothing git tracks is lost by it: its conversation, its unmerged
+ * of the list, and removes its worktree folder where no work is lost by it: its conversation, its unmerged
  * branch and uncommitted changes stay, and a message brings it back. `now` is in ms.
  */
 export function tidySubSessions(store: Store, engine: TidyEngine, now = Date.now()): void {
