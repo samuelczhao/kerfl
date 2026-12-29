@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -640,6 +640,135 @@ async function ahead(kit: Kit): Promise<void> {
   check("once for each turn", claudes(from).length === 0, claudes(from));
 }
 
+/** Quick presses of Shift+Tab, when requests are slow, overtake each other, fail, cross a change from elsewhere or follow a restart. */
+async function access(kit: Kit): Promise<void> {
+  const { page, store, idOf, check, has, gone, open, say, restart } = kit;
+  const menu = page.locator("#access-select");
+  const shown = (): Promise<string> => menu.inputValue();
+  const held = (title: string) => store.requireSession(idOf(title)).access;
+  const press = async (times: number) => {
+    for (let i = 0; i < times; i++) await page.keyboard.press("Shift+Tab");
+  };
+
+  type Handling = { waitMs?: number; lateAnswerMs?: number; error?: string };
+  /** What happens to the page's next changes of a session, in turn; one that is not listed goes through at once. */
+  let handling: Handling[] = [];
+  let underway = 0;
+  let quietSince = Date.now();
+  await page.route("**/api/sessions/*", async (route: any) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const { waitMs = 0, lateAnswerMs = 0, error } = handling.shift() ?? {};
+    underway++;
+    await Bun.sleep(waitMs);
+    if (error) await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error }) });
+    else {
+      const response = await route.fetch();
+      await Bun.sleep(lateAnswerMs);
+      await route.fulfill({ response });
+    }
+    underway--;
+    quietSince = Date.now();
+  });
+  const settled = () => until(() => underway === 0 && Date.now() - quietSince > 400);
+  const startAt = async (level: string) => {
+    handling = [];
+    await menu.selectOption(level);
+    await settled();
+    await page.click("#prompt");
+  };
+  const both = async (title: string) => [await shown(), held(title)].join();
+
+  await open("Small");
+  await startAt("ask");
+  handling = [{ waitMs: 600 }, { waitMs: 300 }];
+  await press(3);
+  const atOnce = await shown();
+  await settled();
+  check("three quick presses of Shift+Tab move three steps, though the first request is the slowest", atOnce === "auto" && (await both("Small")) === "auto,auto", [atOnce, await both("Small")]);
+
+  await startAt("ask");
+  handling = [{ waitMs: 1500 }];
+  await press(1);
+  await patch(kit, "Small", { title: "Small again" });
+  await has("#session-title", "Small again");
+  const between = await shown();
+  await press(2);
+  await settled();
+  check("news from the engine between two presses takes no step back", between === "edit" && (await both("Small")) === "auto,auto", [between, await both("Small")]);
+
+  await startAt("ask");
+  handling = [{ waitMs: 300 }, { waitMs: 300, error: "No space left." }];
+  await press(3);
+  await settled();
+  check("a level the engine did not take is not shown, and the page says so", (await both("Small")) === "edit,edit" && (await has(".msg.system", "The access level could not be changed. No space left.")), await both("Small"));
+
+  await startAt("ask");
+  handling = [{ lateAnswerMs: 800 }];
+  await press(1);
+  await until(() => held("Small") === "edit");
+  await patch(kit, "Small", { access: "read" });
+  await settled();
+  check("an answer that arrives after newer news does not bring back an older level", (await both("Small")) === "read,read", await both("Small"));
+
+  const sentAt: string[] = [];
+  await page.route("**/messages", (route: any) => {
+    sentAt.push(held("Small"));
+    return route.continue();
+  });
+  await startAt("auto");
+  handling = [{ waitMs: 500 }];
+  await press(1);
+  await say("short one");
+  check("a message sent right after a press waits for the level", (await has(".msg.user", "short one")) && sentAt.join() === "ask", sentAt);
+  await has(".msg.assistant", "A short answer.");
+  await gone(".working");
+  await startAt("auto");
+  handling = [{ waitMs: 500, error: "No space left." }];
+  await press(1);
+  await say("short two");
+  await settled();
+  check(
+    "it is not sent, and is back in the box, when the engine did not take the level",
+    (await page.inputValue("#prompt")) === "short two" && sentAt.length === 1 && (await both("Small")) === "auto,auto" && (await has(".msg.system", "Not sent")),
+    [sentAt, await both("Small")],
+  );
+
+  await startAt("ask");
+  await say("stream it");
+  await has(".draft", "at1");
+  handling = [{ waitMs: 300 }, { waitMs: 100 }];
+  await press(3);
+  await settled();
+  check("presses add up while a turn runs, and it goes on", (await both("Small")) === "auto,auto" && (await page.locator("#stop").isVisible()), [await both("Small"), await page.locator(".working").count()]);
+  await page.click("#stop");
+  await gone(".working");
+
+  // The page's event stream comes back about three seconds after the engine went, so these presses are made without it.
+  await startAt("ask");
+  await restart();
+  await press(1);
+  await settled();
+  const afterOne = await both("Small");
+  await press(2);
+  await settled();
+  check("presses right after the engine restarted add up, and the menu follows each", afterOne === "edit,edit" && (await both("Small")) === "auto,auto", [afterOne, await both("Small")]);
+
+  await startAt("ask");
+  handling = [{ waitMs: 1500 }];
+  await page.click("#prompt");
+  await press(1);
+  await open("Medium");
+  await settled();
+  check(
+    "a press just before switching to another session changes only the one it was made in",
+    held("Small") === "edit" && (await both("Medium")) === "auto,auto" && (await page.locator("#session-title").textContent()) === "Medium",
+    [held("Small"), await both("Medium"), await page.locator("#session-title").textContent()],
+  );
+
+  await patch(kit, "Medium", { access: "read" });
+  check("a level changed in another window shows here too", await until(async () => (await shown()) === "read"), await shown());
+}
+
 /** Notifications from an agent and from a script, in a browser and in KerfL's window, and beside KerfL's own. */
 async function news(kit: Kit): Promise<void> {
   const { page, base, check, has, gone, run, open, say, idOf, reload } = kit;
@@ -1258,7 +1387,7 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   check("and starts there once it is picked", (await until(() => store.listSessions().length === known + 2)) && newest().accountId === "g" && (await has("#session-model", "made-up/large")));
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
+const PARTS = { talk, access, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
