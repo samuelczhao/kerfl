@@ -247,7 +247,10 @@ the checks, the conventions, and how to send a change.
   Claude Code or Codex compacts it by itself.
 - **Stop**: the button in the message box, Esc, or `/stop`.
 - **Side question**: `/btw your question`, also while a turn is running. The answer opens in the side panel's
-  Side questions tab, where you can ask the next one, and is not added to the session. Claude answers from a fork of its own conversation, in plan mode.
+  Side questions tab, where you can ask the next one, and is not added to the session. Your question has a bubble there, as
+  your messages in the conversation do, and the answer stands below it like a reply. A question of more than about six lines
+  folds, so that its answer stays in sight; **Show more** opens it. Claude answers from a fork of its own conversation, in
+  plan mode.
 - **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
   forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where

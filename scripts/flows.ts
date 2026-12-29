@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|away]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -857,6 +857,59 @@ async function tasks({ page, base, store, idOf, check, has, gone, run, open, say
   await gone(".working");
 }
 
+/** Side questions: who said what, a long question that folds, and an answer that comes into view. */
+async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit): Promise<void> {
+  await open("Small");
+  const said = () => store.listMessages(idOf("Small")).length;
+  const before = await said();
+  /** The looks that tell the user's words from the agent's, of the last message that fits. */
+  const looks = (selector: string) =>
+    run((selector: string) => {
+      const node = [...document.querySelectorAll<HTMLElement>(selector)].at(-1)!;
+      const { backgroundColor, borderRadius, color, fontWeight } = getComputedStyle(node);
+      return [backgroundColor, borderRadius, color, fontWeight].join(" ");
+    }, selector);
+  const inView = (selector: string) =>
+    run((selector: string) => {
+      const [box, view] = [[...document.querySelectorAll(selector)].at(-1)!, document.querySelector("#panel")!].map((node) => node.getBoundingClientRect());
+      return box!.height > 0 && box!.top >= view!.top - 1 && box!.top < view!.bottom - 20;
+    }, selector);
+  const [question, reply] = [".side-entry:last-of-type .msg.user > .bubble", ".side-entry:last-of-type .msg.assistant"];
+
+  await page.click("#toggle-panel");
+  await gone("#panel");
+  await say("/btw slowly, which is the short one?");
+  check("a side question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
+  check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")));
+  const [asked, answered] = [await looks(question), await looks(reply)];
+  check("the question looks like the user's messages and the answer like the agent's replies", asked === (await looks("#transcript .msg.user > .bubble")) && answered === (await looks("#transcript .msg.assistant")) && asked !== answered, [asked, answered]);
+  check("a question of a line or two does not fold", await gone(".side-entry .fold-toggle"));
+
+  const pasted = ["What is wrong here, in short?", ...Array.from({ length: 40 }, (_, line) => `line ${line} of a pasted log`)].join("\n");
+  await say(`/btw ${pasted}`);
+  await has(reply, "A short answer.");
+  const height = () => page.locator(question).evaluate((node) => (node as HTMLElement).clientHeight);
+  const folded = await height();
+  check("a long question folds, so its answer is in view with it", folded < 160 && (await inView(question)) && (await inView(reply)), folded);
+  check("a line parts one question and its answer from the next", (await page.locator(".side-entry").evaluateAll((entries) => entries.map((entry) => getComputedStyle(entry).borderTopWidth).join())) === "0px,1px");
+  await page.locator(".side-entry .fold-toggle", { hasText: "Show more" }).click();
+  const whole = await height();
+  await page.locator(".side-entry .fold-toggle", { hasText: "Show less" }).click();
+  check("it opens and folds again", whole > 800 && (await height()) === folded && (await page.locator(question).textContent()) === pasted, whole);
+
+  await page.fill(".side-ask input", "all of it");
+  await page.keyboard.press("Enter");
+  await has(".side-entry:last-of-type .msg.system", "Thinking…");
+  const waiting = await inView(".side-entry:last-of-type .msg.system");
+  await page.waitForFunction((reply: string) => (document.querySelector(reply)?.textContent?.length ?? 0) > 5000, reply, { timeout: 30_000 });
+  check("a long answer shows from its question on", waiting && (await inView(question)) && (await inView(reply)));
+
+  await page.route("**/side-question", (route: any) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "No usage left." }) }));
+  await say("/btw one more");
+  check("one that fails says why, and not as a reply of the agent", (await has(".side-entry:last-of-type .msg.system.error", "No usage left.")) && (await gone(reply)));
+  check("nothing of it is added to the session", (await said()) === before);
+}
+
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
 async function away({ page, base, store, idOf, check, has, gone, run, open, reload }: Kit): Promise<void> {
   const HOUR = 3_600_000;
@@ -1009,7 +1062,7 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   check("who sent a message from another window meanwhile was not away", await gone(banner));
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, away };
+const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

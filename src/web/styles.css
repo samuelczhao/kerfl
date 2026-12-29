@@ -796,7 +796,16 @@ del {
 
 .fold-toggle {
   margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
   font-size: 12px;
+}
+
+.fold-toggle:hover {
+  text-decoration: underline;
 }
 
 .msg.user > .msg-actions {
@@ -3026,22 +3035,30 @@ button.commit-row {
 }
 
 .side-entry {
-  padding: 10px 0 12px;
-  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 0;
 }
 
-.side-entry .question {
-  margin: 0 0 6px;
-  font-weight: 500;
+.side-entry + .side-entry {
+  border-top: 1px solid var(--border);
 }
 
-.side-entry .answer > :first-child {
-  margin-top: 0;
+.side-entry > .msg.user > .bubble {
+  padding: 8px 14px;
+}
+
+.side-entry > .msg.user > .bubble.folded {
+  max-height: 120px;
+}
+
+.side-entry > .msg.assistant {
+  min-width: 0;
 }
 
 .side-ask input {
   width: 100%;
-  margin-top: 12px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 10px;

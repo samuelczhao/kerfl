@@ -1040,6 +1040,18 @@ function noteSource(text: string): string {
   return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
 }
 
+/** Folds a long message in its bubble, and returns the button that opens and folds it again. */
+function foldToggle(bubble: HTMLElement): HTMLElement {
+  bubble.classList.add("folded");
+  const more = el("button", "link fold-toggle", "Show more");
+  more.type = "button";
+  more.addEventListener("click", () => {
+    const folded = bubble.classList.toggle("folded");
+    more.textContent = folded ? "Show more" : "Show less";
+  });
+  return more;
+}
+
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
@@ -1056,16 +1068,7 @@ function messageNode(message: Message): HTMLElement {
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
-    if (message.text.split("\n").length > LONG_MESSAGE_LINES || message.text.length > LONG_MESSAGE_CHARS) {
-      bubble.classList.add("folded");
-      const more = el("button", "link fold-toggle", "Show more");
-      more.type = "button";
-      more.addEventListener("click", () => {
-        const folded = bubble.classList.toggle("folded");
-        more.textContent = folded ? "Show more" : "Show less";
-      });
-      node.append(more);
-    }
+    if (message.text.split("\n").length > LONG_MESSAGE_LINES || message.text.length > LONG_MESSAGE_CHARS) node.append(foldToggle(bubble));
   } else node.textContent = message.text;
   if (message.attachments?.length && message.role !== "user") node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
@@ -3290,6 +3293,8 @@ async function forkCurrent(): Promise<void> {
 }
 
 const sideThreads = new Map<string, HTMLElement>();
+/** A side question higher than this folds, so that its answer stays in sight. It is a little more than the fold in styles.css leaves. */
+const LONG_SIDE_QUESTION_PX = 160;
 
 /** The Side questions tab of a session: each question with its answer, and a box to ask another. */
 function sideThread(sessionId: string): HTMLElement {
@@ -3312,23 +3317,37 @@ function sideThread(sessionId: string): HTMLElement {
   return thread;
 }
 
-/** Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. */
+/**
+ * Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. The
+ * question looks like the user's messages in the conversation and the answer like the agent's replies.
+ */
 async function askOnTheSide(question: string): Promise<void> {
   if (!current) return;
   const sessionId = current.id;
   const thread = sideThread(sessionId);
   const entry = el("div", "side-entry");
-  const answer = el("div", "answer", "Thinking…");
-  entry.append(el("p", "question", question), answer);
+  const asked = el("div", "msg user");
+  const bubble = el("div", "bubble", question);
+  const thinking = el("div", "msg system", "Thinking…");
+  asked.append(bubble);
+  entry.append(asked, thinking);
   thread.insertBefore(entry, thread.querySelector(".side-ask"));
   openPanelTab({ id: "side", title: "Side questions", body: thread });
+  if (bubble.clientHeight > LONG_SIDE_QUESTION_PX) asked.append(foldToggle(bubble));
   entry.scrollIntoView({ block: "nearest" });
+  const answer = el("div", "msg assistant");
   try {
     const reply = await api<{ answer: string }>(`/api/sessions/${sessionId}/side-question`, "POST", { text: question });
-    answer.replaceChildren(renderRichText(reply.answer));
+    answer.append(renderRichText(reply.answer));
   } catch (error) {
-    answer.textContent = errorText(error);
+    answer.className = "msg system error";
+    answer.append(icon("alert"), el("span", "grow", errorText(error)));
   }
+  // Who scrolled away to read something else meanwhile stays there.
+  const [at, view] = [thinking.getBoundingClientRect(), panel.getBoundingClientRect()];
+  const inView = at.bottom > view.top && at.top < view.bottom;
+  thinking.replaceWith(answer);
+  if (inView) entry.scrollIntoView({ block: "nearest" });
 }
 
 /** Handles the commands KerfL answers itself; returns false for anything that should go to the agent. */
