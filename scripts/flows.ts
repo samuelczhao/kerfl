@@ -2,12 +2,12 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away|signin]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
  */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
@@ -19,6 +19,8 @@ const folder = join(tmpdir(), `kerfl-flows-${process.pid}`);
 interface Kit {
   page: any;
   base: string;
+  /** The engine's data folder, with the stand-ins and their notes. */
+  home: string;
   store: Store;
   idOf(title: string): string;
   check(name: string, ok: unknown, detail?: unknown): void;
@@ -1062,7 +1064,75 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   check("who sent a message from another window meanwhile was not away", await gone(banner));
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away };
+/** A command-line sign-in that has run out: one notice for all sessions, the button, and what the sessions hear. */
+async function signin({ page, base, home, store, idOf, check, has, gone, run, open, say, reload }: Kit): Promise<void> {
+  const banner = "#sign-in-banner";
+  const aws = (state: "expired" | "works") => writeFileSync(join(home, "aws"), state);
+  const calls = (command: string) => readFileSync(join(home, "aws.log"), "utf8").split("\n").filter((line) => line === command).length;
+  const notes = (title: string) => store.listMessages(idOf(title)).filter(({ role }) => role === "note").map(({ text }) => text);
+  const heard = (title: string, words: string) => until(() => notes(title).some((text) => text.includes(words)));
+  const shown = () => run(() => [...document.querySelectorAll("#sign-in-banner > .notice")].map((node) => node.textContent));
+  const again = page.locator(banner).getByText("Sign in again");
+
+  await has("#transcript", "end-of-Medium");
+  check("nothing shows while no command failed", await gone(banner));
+  aws("expired");
+  await open("Small");
+  await say("needs aws");
+  check("a command that fails for want of the sign-in raises the notice", (await has(banner, "Your AWS sign-in has run out.")) && (await has(`${banner} code`, "aws login")), await shown());
+  check("and its agent is told not to ask", await heard("Small", "do not ask them to"), notes("Small"));
+  await gone(".working");
+  await open("Big");
+  await say("needs aws");
+  check("a second session that runs into it is told too, and adds no notice", (await heard("Big", "do not ask them to")) && (await shown()).length === 1, await shown());
+  await gone(".working");
+  await reload();
+  check("the notice is there after a reload, above whichever session is open", await has(banner, "KerfL noticed at "));
+
+  await page.keyboard.press("Meta+j");
+  check("the morning report lists it", (await has("#report-list h2", "A sign-in ran out")) && (await has("#report-list .notice", "Your AWS sign-in has run out.")));
+  await page.keyboard.press("Escape");
+
+  await open("Medium");
+  await page.click("#shell-toggle");
+  await has("#panel .xterm");
+  const shellSays = (words: string) => until(() => run((words: string) => document.querySelector("#panel .xterm-rows")?.textContent?.includes(words) ?? false, words));
+  await shellSays("$");
+  await page.keyboard.type("sleep 60\n");
+  await page.waitForTimeout(500);
+  await again.click();
+  check("nothing is typed while a command runs in that shell, and the user is told why", (await has(".msg.system", "Something still runs in this session's shell")) && calls("login") === 0);
+  await page.click("#panel .xterm");
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(500);
+
+  await open("Small");
+  await again.click();
+  check("the button types the command into the open session's shell and shows it", (await shellSays("aws login")) && (await shellSays("Sign in in your browser.")) && calls("login") === 1);
+  await page.waitForTimeout(3500);
+  check("the notice stays until the user has signed in", (await shown()).length === 1);
+  aws("works");
+  check("signed in, the notice goes within seconds", await gone(banner));
+  check("and the sessions that waited go on by themselves", (await has(".msg.assistant", "The upload is done.")) && (await heard("Big", "the AWS sign-in works again")), notes("Big"));
+  check("nobody else hears of it, and the command was typed once", notes("Medium").length === 0 && calls("login") === 1);
+
+  aws("expired");
+  await fetch(`${base}/api/sessions/${idOf("Medium")}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "needs aws", attachments: [] }) });
+  check("when it runs out again the notice is back", await has(banner, "Your AWS sign-in has run out."));
+  await page.locator(banner).locator(".icon-button").click();
+  const closed = await gone(banner);
+  await reload();
+  await has("#transcript .msg");
+  await page.waitForTimeout(500);
+  check("closed, it stays closed", closed && (await gone(banner)));
+  await page.keyboard.press("Meta+j");
+  check("and is still in the morning report, whose button leads to the shell", await has("#report-list .notice", "Your AWS sign-in has run out."));
+  await page.locator("#report-list .notice").getByText("Sign in again").click();
+  check("which closes the report", (await gone("#report-view")) && (await until(() => calls("login") === 2)));
+  aws("works");
+}
+
+const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
@@ -1092,6 +1162,7 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
     const kit: Kit = {
       page,
       base,
+      home,
       store,
       idOf,
       check,

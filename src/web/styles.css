@@ -1203,6 +1203,10 @@ code {
   min-width: 0;
 }
 
+.usage-text code {
+  white-space: nowrap;
+}
+
 .approval pre {
   max-height: 180px;
   margin: 0 0 10px;
@@ -2245,6 +2249,18 @@ dialog select {
 #away-banner {
   flex: none;
   margin: 10px 20px 0;
+}
+
+#sign-in-banner {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 20px 0;
+}
+
+#sign-in-banner[hidden] {
+  display: none;
 }
 
 /* Terminal */

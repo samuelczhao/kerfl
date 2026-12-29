@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { CardEnding, CardRecord } from "./cards.ts";
+import type { SignInNotice } from "./sign-ins.ts";
 import { readTodos, withSince } from "./todos.ts";
 import type {
   Access,
@@ -79,6 +80,9 @@ export class Store {
         asked_at INTEGER NOT NULL, ended_at INTEGER, ending TEXT
       );
       CREATE INDEX IF NOT EXISTS cards_by_end ON cards (ended_at);
+      CREATE TABLE IF NOT EXISTS sign_ins (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, profile TEXT, since INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS always_allowed (
         session_id TEXT NOT NULL, tool TEXT NOT NULL, allowed_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, tool)
@@ -608,6 +612,19 @@ export class Store {
     this.db.query("DELETE FROM notices WHERE id = ?").run(id);
   }
 
+  /** The sign-ins that have run out and that the user was told of, the oldest first. */
+  listSignIns(): SignInNotice[] {
+    return this.db.query("SELECT id, kind, profile, since FROM sign_ins ORDER BY since, rowid").all() as SignInNotice[];
+  }
+
+  addSignIn({ id, kind, profile, since }: SignInNotice): void {
+    this.db.query("INSERT OR IGNORE INTO sign_ins (id, kind, profile, since) VALUES (?, ?, ?, ?)").run(id, kind, profile, since);
+  }
+
+  deleteSignIn(id: string): void {
+    this.db.query("DELETE FROM sign_ins WHERE id = ?").run(id);
+  }
+
   /** The tools the user clicked Always allow for in a session, in the order of the clicks. */
   alwaysAllowedTools(sessionId: string): string[] {
     const rows = this.db.query("SELECT tool FROM always_allowed WHERE session_id = ? ORDER BY allowed_at, rowid").all(sessionId) as { tool: string }[];
@@ -702,8 +719,11 @@ export class Store {
   }
 }
 
-/** What waits to go to a session: messages from other sessions, and the user's queued messages and their files. */
-export type WaitingKind = "inbox" | "queued" | "queued_files";
+/**
+ * What waits to go to a session: messages from other sessions, and the user's queued messages and their files. And the
+ * sign-ins that ran out (see `SignIns`) which it is to hear about when they work again.
+ */
+export type WaitingKind = "inbox" | "queued" | "queued_files" | "signed_out";
 
 /** An account's limits and login as KerfL last knew them; `limitedUntil` is in ms. */
 export interface SavedAccountState {

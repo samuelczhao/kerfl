@@ -222,6 +222,25 @@ test("a program in a terminal sees a real terminal, takes typed input, and repla
   expect(terminals.attach("one", { data() {}, exit() {} })).toBeNull();
 });
 
+test("a shell is busy only while a command runs in it", async () => {
+  const terminals = new Terminals();
+  expect(await terminals.isBusy("shell")).toBe(false);
+  terminals.open("shell", { cmd: ["/bin/sh", "-i"], cwd: "/tmp", env: { PATH: "/usr/bin:/bin" } }, clampSize(80, 24), () => {});
+  const becomes = async (busy: boolean) => {
+    for (let tries = 0; tries < 200; tries++) {
+      if ((await terminals.isBusy("shell")) === busy) return true;
+      await Bun.sleep(20);
+    }
+    return false;
+  };
+  expect(await becomes(false)).toBe(true);
+  terminals.write("shell", "sleep 60\r");
+  expect(await becomes(true)).toBe(true);
+  terminals.write("shell", "\x03");
+  expect(await becomes(false)).toBe(true);
+  await terminals.close("shell");
+});
+
 test("closing a terminal ends a program that is still running", async () => {
   const terminals = new Terminals();
   const exited = new Promise<number>((resolve) => {

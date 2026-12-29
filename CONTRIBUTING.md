@@ -31,6 +31,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
 | Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
 | The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
+| The command-line sign-ins KerfL knows, the notice when one has run out, and what the sessions hear | `src/server/sign-ins.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
@@ -79,11 +80,11 @@ macOS goes by them too.
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About half a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report, a sign-in that ran out. The first run downloads both browsers. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 
-All of them run against stand-ins for `claude` and `codex` with made-up data, so they need no account and use no plan. A check
+All of them run against stand-ins for `claude`, `codex` and `aws` with made-up data, so they need no account and use no plan. A check
 that starts a whole engine also gives it stand-ins for `caffeinate`, `pmset`, `ioreg` and `sudo`, in a folder named by
 `KERFL_POWER_TOOLS`, so that none can change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests fail when
 the Mac falls asleep halfway.

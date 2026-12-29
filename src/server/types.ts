@@ -1,3 +1,5 @@
+import type { SignedOut } from "./sign-ins.ts";
+
 export const VENDORS = ["claude", "codex", "gemini", "open"] as const;
 export type Vendor = (typeof VENDORS)[number];
 
@@ -53,6 +55,8 @@ export type AgentEvent =
   | { type: "notice"; text: string }
   /** The browser tools on another login (see `ChromeRoute`) did not start, so this turn has none. */
   | { type: "no_browser_tools" }
+  /** A command failed because a sign-in on this Mac has run out (see `SIGN_INS`). */
+  | ({ type: "signed_out" } & SignedOut)
   /** How many background tasks the agent has running, and whether it has answered everything and only waits on them. */
   | { type: "background"; tasks: number; idle: boolean };
 

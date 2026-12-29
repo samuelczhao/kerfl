@@ -22,6 +22,7 @@ import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
+import { SignIns, signInViews } from "./sign-ins.ts";
 import { truncate } from "./spawn.ts";
 import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
@@ -60,22 +61,30 @@ function openShell(sessionId: string, size: TerminalSize): void {
 
 const program = appProgram();
 const notices = new Notices(store, program ? postThrough(program) : null, () => engine.notifyChanged());
+const typeInShell = (sessionId: string, command: string) => {
+  if (!shells.isOpen(sessionId)) openShell(sessionId, SHELL_SIZE);
+  shells.write(sessionId, `${command}\r`);
+  engine.showShell(sessionId);
+};
+const signIns = new SignIns(store, {
+  tell: (sessionId, text) => engine.tell(sessionId, text),
+  type: typeInShell,
+  isShellBusy: (sessionId) => shells.isBusy(sessionId),
+  changed: () => engine.notifyChanged(),
+});
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
   chrome: new ChromeLogins(config.accounts),
   notices,
+  signIns,
   notifyUrl: (sessionId) => `http://127.0.0.1:${port}/api/sessions/${sessionId}/notify`,
   shell: {
     read: (sessionId, lines) => {
       const output = shells.output(sessionId);
       return output ? terminalText(output, lines) : null;
     },
-    run: (sessionId, command) => {
-      if (!shells.isOpen(sessionId)) openShell(sessionId, SHELL_SIZE);
-      shells.write(sessionId, `${command}\r`);
-      engine.showShell(sessionId);
-    },
+    run: typeInShell,
     close: (sessionId) => shells.close(sessionId),
   },
   checkpoint: checkpointWorkingFolder,
@@ -223,6 +232,11 @@ setInterval(() => {
     console.error("Could not look after the sessions:", error);
   }
   try {
+    signIns.look();
+  } catch (error) {
+    console.error("Could not look after the sign-ins:", error);
+  }
+  try {
     if (Date.now() - tidiedAt >= TIDY_EVERY_MS) {
       tidiedAt = Date.now();
       tidySubSessions(store, engine);
@@ -357,6 +371,7 @@ const server = Bun.serve({
           home: homedir(),
           worktreeRoot,
           notificationsBlocked: notices.blocked,
+          signIns: signInViews(store),
           awake: awake.line,
         });
       }),
@@ -682,6 +697,16 @@ const server = Bun.serve({
       DELETE: handle(async (request) => {
         guardWrite(request);
         await shells.close(request.params.id);
+        return json({ ok: true });
+      }),
+    },
+
+    /** Types the command that renews a sign-in into this session's shell, for the user to go on from there. */
+    "/api/sessions/:id/sign-in": {
+      POST: handle(async (request) => {
+        const { signIn } = await body(request);
+        store.requireSession(request.params.id);
+        await signIns.signIn(request.params.id, String(signIn ?? ""));
         return json({ ok: true });
       }),
     },

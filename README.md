@@ -145,8 +145,9 @@ list more than one account of a vendor: some forbid getting around usage limits.
 - `~/.kerfl` holds every conversation as plain text, and any API key you put in `config.json`.
 - KerfL has no server elsewhere. The agents send your conversations to their vendors, as they always do. With a Claude
   login, a small Claude model also reads messages of Codex sessions, to write their titles, suggest your next message and
-  judge finish lines. The only request KerfL makes by itself is an empty one to the vendor's API, to see whether the
-  network is back.
+  judge finish lines. KerfL makes two kinds of request by itself: an empty one to the vendor's API, to see whether the
+  network is back, and one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
+  it has run out.
 
 ### Choices the author made, and how to be stricter
 
@@ -332,6 +333,7 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
   start or dismiss a proposed task, try a failed turn again. A click on a title opens the session.
 - **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its
   folder.
+- **A sign-in that ran out**, above the entries, has the same button as [its notice](#command-line-sign-ins).
 - **Waiting since before that**, at the end, names what already waited on you or was stuck before the start time, up to a
   week back. What a to-do list has for you to do is named there however old it is. A session you stopped before the start
   time is not listed there: you know about it, and otherwise every session you stopped and dropped would show for a week.
@@ -799,3 +801,36 @@ session; KerfL then leaves them out until it next asks the logins.
 
 KerfL cannot see whether an organization switched the extension off for one of your accounts. Codex sessions have no access to
 your Chrome.
+
+## Command-line sign-ins
+
+A sign-in such as the AWS CLI's runs out after some hours, and then every session that needs it would stop and ask you for the
+same thing. KerfL tells you once instead: a notice above every session says which sign-in has run out and when KerfL noticed.
+
+- **Sign in again** types `aws login` into the shell of the session you have open and shows it in the side panel. You finish in
+  the browser that opens. KerfL never signs in for you: it types no password or code and clicks nothing on that page. When
+  something else runs in that shell, KerfL types nothing and says so.
+- **The sessions** that ran into it hear that you know. They are told to carry on with what does not need the sign-in and to say
+  in their report what waits for it.
+- **When it works again** the notice goes, and those sessions hear that too. One that had stopped starts a turn and goes on by
+  itself, unless you stopped or archived it meanwhile.
+- **Closing the notice** hides it in this window. It stays in the [morning report](#morning-report) until the sign-in works.
+
+**How KerfL knows:** it looks for the AWS CLI's words, "Your session has expired. Please reauthenticate using 'aws login'", and
+those of the AWS SDKs for JavaScript and Go, in what a session's commands print. Then it runs `aws sts get-caller-identity`,
+which changes nothing, and only when that says the same does the notice come up. While it is up, KerfL runs that command again
+once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints.
+
+**Profiles:** a command that names one, with `--profile` or `AWS_PROFILE`, gets a notice for that profile, and the button
+signs in to it. For a profile that takes on a role, the notice is about the profile it gets its sign-in from.
+
+What it does not catch:
+
+- Other programs. Only the AWS CLI's `aws login` is known so far, not `aws sso login`, `gh` or `gcloud`. `SIGN_INS` in
+  `src/server/sign-ins.ts` is the list to add to.
+- A command that wants a sign-in younger than some age, while the one you have still works.
+- A profile that KerfL cannot read from the command, such as `--profile "$NAME"` or one that a script sets itself. It then
+  checks the default profile, and says nothing when that works.
+- Credentials that were never there, and keys that were revoked: only words that ask for a new `aws login` count.
+- What is done in the terminal view, or typed into the shell by you.
+- An agent that asks you all the same. KerfL tells it not to, and cannot keep it from it.
