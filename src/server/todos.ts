@@ -21,5 +21,5 @@ export function carriedOver<T extends TodoStep>(items: T[]): T[] {
 /** What a waiting item waits for, as it reads after "waiting": "for the printer's price", "until Tuesday". */
 export function waitWords({ waitsFor = "" }: TodoStep): string {
   const what = waitsFor.replace(/^wait(s|ing)?\s+/i, "");
-  return /^(for|until|till|on)\b/i.test(what) ? what : `for ${what}`;
+  return /^(for|until|till|on|after|once|when|while|by|before|at|in)\b/i.test(what) ? what : `for ${what}`;
 }

@@ -96,4 +96,8 @@ test("what an item waits for reads well after the word waiting, however the agen
   expect(words("waiting for the build")).toBe("for the build");
   expect(words("Waits on the design")).toBe("on the design");
   expect(words("format check")).toBe("for format check");
+  expect(words("after the release")).toBe("after the release");
+  expect(words("once the build is green")).toBe("once the build is green");
+  expect(words("by Friday")).toBe("by Friday");
+  expect(words("input from the printer")).toBe("for input from the printer");
 });
