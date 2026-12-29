@@ -779,6 +779,7 @@ function renderControls(): void {
   effortSelect.disabled = !current;
   accessSelect.disabled = !current;
   renderSelects();
+  renderAskingReasons();
   renderWorking();
   renderUsageBanner();
   renderQueue();
@@ -1862,22 +1863,41 @@ function renderApprovals(): void {
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
       const card = approvalCard(request);
-      if (request.questions || request.plan !== undefined) return card;
-      const mode = current && !request.allowLabel ? ASKING_MODES[current.access] : undefined;
-      if (mode) {
-        const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
-        card.append(why);
-        if (account(current!.accountId)?.hasAuto === false) return card;
-        const useAuto = el("button", "link-button", "Use Auto mode");
-        useAuto.type = "button";
-        useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
-        useAuto.addEventListener("click", () => void pickAccess("auto").then(renderApprovals));
-        why.append(useAuto);
-      }
+      card.dataset.approval = request.id;
       return card;
     }),
   );
   renderControls();
+}
+
+/**
+ * Says on each step that waits for a yes why the session asks at all, by the level it is on now. Only that line is drawn
+ * again when the level or the account changes, so that an answer being typed on a card beside it stays.
+ */
+function renderAskingReasons(): void {
+  for (const request of approvals) {
+    const card = approvalsEl.querySelector<HTMLElement>(`[data-approval="${request.id}"]`);
+    if (!card || request.questions || request.plan !== undefined || request.allowLabel) continue;
+    const shown = card.querySelector(".approval-why");
+    const reason = askingReason();
+    if (reason && shown?.isEqualNode(reason)) continue;
+    shown?.remove();
+    if (reason) card.append(reason);
+  }
+}
+
+/** The line that says which level has the open session ask, with a way to Auto where its account has that; null on any other level. */
+function askingReason(): HTMLElement | null {
+  const mode = current ? ASKING_MODES[current.access] : undefined;
+  if (!mode) return null;
+  const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
+  if (account(current!.accountId)?.hasAuto === false) return why;
+  const useAuto = el("button", "link-button", "Use Auto mode");
+  useAuto.type = "button";
+  useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
+  useAuto.addEventListener("click", () => void pickAccess("auto"));
+  why.append(useAuto);
+  return why;
 }
 
 async function answerApproval(request: ApprovalRequest, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
