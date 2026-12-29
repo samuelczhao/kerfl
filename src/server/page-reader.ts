@@ -67,7 +67,7 @@ export const PAGE_TOOL = {
 
 /** What an agent asked for: the read itself, and which part of the text to return. */
 export interface PageCall {
-  request: Omit<PageRequest, "closedPorts">;
+  request: Omit<PageRequest, "closedPorts" | "limitMs">;
   from: number;
   maxChars: number;
   /** Whether a step changes something on the page. */
@@ -214,7 +214,8 @@ export class PageReader {
     } else this.reading++;
     try {
       if (signal?.aborted) return refusal("The request was cancelled.");
-      const answer = await this.ask({ ...call.request, closedPorts: this.closedPorts }, signal);
+      const limitMs = call.request.steps.length > 0 ? this.limits.stepsMs : this.limits.readMs;
+      const answer = await this.ask({ ...call.request, closedPorts: this.closedPorts, limitMs }, signal);
       return "page" in answer ? pageReply(answer.page, call) : problemReply(answer);
     } finally {
       // The place goes straight to the next in line, so that nobody can slip in between.
@@ -226,7 +227,7 @@ export class PageReader {
 
   private async ask(request: PageRequest, signal?: AbortSignal): Promise<PageAnswer> {
     const problem = (text: string): PageAnswer => ({ problem: text, needsChrome: false });
-    const limitMs = request.steps.length > 0 ? this.limits.stepsMs : this.limits.readMs;
+    const { limitMs } = request;
     const { cmd, cwd, env } = this.command();
     const reader = Bun.spawn(cmd, { cwd, env, stdin: new Blob([JSON.stringify(request)]), stdout: "pipe", stderr: "ignore" });
     let ended: string | null = null;

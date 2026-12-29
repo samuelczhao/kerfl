@@ -163,6 +163,13 @@ test("a site that never answers is given up on", async () => {
   expect(await read("/silent", {}, hasty)).toBe("The page took longer than 0.6 seconds, so KerfL stopped reading it.");
 }, VIEW_MS);
 
+viewTest("a page left alone by an engine that is gone ends by itself", async () => {
+  const { cmd, cwd, env } = readerCommand();
+  const request = { ...parsePageCall({ url: `${at}/endless` }).request, closedPorts: [KERFL], limitMs: 1500 };
+  const left = Bun.spawn(cmd, { cwd, env, stdin: new Blob([JSON.stringify(request)]), stdout: "ignore", stderr: "ignore" });
+  expect(await left.exited).toBe(1);
+});
+
 test("only so many pages are read at once, the others wait, and beyond that they are turned away", async () => {
   const log = join(folder, "runs");
   writeFileSync(log, "");

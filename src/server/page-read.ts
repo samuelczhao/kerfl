@@ -25,6 +25,8 @@ export interface PageRequest {
   width: number;
   /** KerfL's own ports. */
   closedPorts: number[];
+  /** How long the read may take in all. The engine ends it then, and the process itself a little later. */
+  limitMs: number;
 }
 
 /** How a page was read: as the text the site offers, from its HTML alone, or with its scripts run. */
@@ -590,6 +592,8 @@ export async function readInView(address: string, status: number, request: PageR
   }
 }
 
+const LEFT_ALONE_MS = 1_000;
+
 /** Has the engine's program read one page and exit, and start no engine. */
 export const READ_FLAG = "--read-page";
 
@@ -600,7 +604,10 @@ export const READ_FLAG = "--read-page";
 export async function readOnePage(): Promise<never> {
   let answer: PageAnswer;
   try {
-    answer = { page: await readPage((await Bun.stdin.json()) as PageRequest) };
+    const request = (await Bun.stdin.json()) as PageRequest;
+    // The engine may be gone by then, and a page whose scripts never let go would run on without it.
+    setTimeout(() => process.exit(1), request.limitMs + LEFT_ALONE_MS);
+    answer = { page: await readPage(request) };
   } catch (error) {
     const known = error instanceof PageError;
     answer = { problem: known ? error.message : `The page could not be read: ${error instanceof Error ? error.message : String(error)}`, needsChrome: known && error.needsChrome };

@@ -26,7 +26,7 @@ const lookup: LookupFunction = (_host, options, done) => (options.all ? done(nul
 const noView: OpenView = () => {
   throw new Error("The view was opened.");
 };
-const ask = (url: string, more: Partial<PageRequest> = {}): PageRequest => ({ url, steps: [], runScripts: false, whole: false, width: 1280, closedPorts: [4455], ...more });
+const ask = (url: string, more: Partial<PageRequest> = {}): PageRequest => ({ url, steps: [], runScripts: false, whole: false, width: 1280, closedPorts: [4455], limitMs: 25_000, ...more });
 const read = (url: string, more: Partial<PageRequest> = {}, ways: Ways = {}) => readPage(ask(url, more), { lookup, openView: noView, ...ways });
 
 /** What a read was refused with. */
