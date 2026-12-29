@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { VENDORS, type Account } from "./types.ts";
 
+/** Where KerfL listens unless `config.json` says otherwise. */
+export const DEFAULT_PORT = 4455;
+
 export interface Config {
   port: number;
   accounts: Account[];
@@ -91,14 +94,14 @@ export function loadConfig(): Settings {
   const path = join(home, "config.json");
   if (!existsSync(path)) {
     mkdirSync(home, { recursive: true });
-    writeFileSync(path, `${JSON.stringify({ port: 4455, accounts: detectAccounts() }, null, 2)}\n`);
+    writeFileSync(path, `${JSON.stringify({ port: DEFAULT_PORT, accounts: detectAccounts() }, null, 2)}\n`);
   }
   chmodSync(path, 0o600);
   const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<Settings>;
   const accounts = (parsed.accounts ?? []).filter((account) => VENDORS.includes(account.vendor));
   if (accounts.length === 0) throw new Error(`No accounts in ${path}. Add at least one.`);
   return {
-    port: parsed.port ?? 4455,
+    port: parsed.port ?? DEFAULT_PORT,
     accounts,
     lidClosed: readLidClosed(parsed.lidClosed),
     subSessionsAtOnce: readSubSessionsAtOnce(parsed.subSessionsAtOnce),

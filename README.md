@@ -147,7 +147,8 @@ list more than one account of a vendor: some forbid getting around usage limits.
   login, a small Claude model also reads messages of Codex sessions, to write their titles, suggest your next message and
   judge finish lines. KerfL makes two kinds of request by itself: an empty one to the vendor's API, to see whether the
   network is back, and one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
-  it has run out.
+  it has run out. When an agent [reads a web page](#reading-web-pages), the request goes from your Mac to that site and names
+  neither you nor KerfL.
 
 ### Choices the author made, and how to be stricter
 
@@ -174,6 +175,8 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **An update of Claude Code or Codex can break it,** because KerfL depends on their options and on what they print. The
   most likely to go is [your Chrome](#your-chrome) in sessions on another login, which hangs on an option that is not
   documented.
+- **Reading pages that need their scripts** hangs on a part of Bun that Bun calls experimental. Without it, agents get only
+  what a page's HTML holds, and [are told so](#reading-web-pages).
 - **Only macOS is tried.** `bun start` may work on Linux, but nobody has checked.
 - **On battery, closing the lid stops the work.** Plugged in, a closed laptop goes on working and runs warmer; on battery it
   sleeps, through wake-ups and usage resets too, unless you [allow it](#with-the-lid-closed). A turn that sleep or a lost
@@ -758,6 +761,36 @@ accounts are tried in.
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
 
+## Reading web pages
+
+For a page that needs no sign-in, such as documentation or an article, every agent has `read_web_page`, on any login and on
+Codex too. One call returns the page's text as Markdown, main content first, and leaves your Chrome alone. Searching stays
+with the agent's own web search.
+
+- **How it reads,** in this order: the text the site itself offers for programs, if it has one; the page's HTML turned into
+  text; and, when that says little without its scripts, what the page shows in WebKit without a window. That last part is
+  Bun's `Bun.WebView`, which Bun calls experimental. If it is missing or fails, the other two still work, and the agent is told
+  what could not be done.
+- **Dev servers:** on a page served from this Mac, an agent can also click, type, press keys, wait and take screenshots, to check
+  its own work. It gets the errors and warnings the page wrote to its console, but not errors the page did not catch. Each call
+  opens the page afresh and does all its steps.
+- **What it opens:** public sites, and on this Mac `localhost`, names ending in `.localhost` and loopback addresses, on port 80, 443
+  or one from 1024 up. It never opens KerfL's own port, the usual ports for debugging Chrome and Node, other devices on your
+  network, names that lead to any of these, or files. A page that sends it on to one of them is not followed.
+- **What it leaves to your Chrome:** a page that refuses it, checks for robots or wants a sign-in. It then says so and does
+  not try harder.
+- **It signs in nowhere.** Each page gets a process and a store of its own, which are gone after it. It reads nothing from any
+  browser of yours, saves no downloads, hands over no files and types into no password or payment field.
+- **Limits:** 5 MB a page, 25 seconds a page or 45 with steps, and four pages at once. A page that goes over the time is ended
+  with its process.
+- **Asking:** where Claude Code asks before it fetches a page, in Ask first, Edit freely and Plan first, KerfL asks before this too, and
+  Read only refuses it. In Auto and Full access it asks nothing. A rule for `WebFetch` in your Claude settings does not cover it:
+  write one for `mcp__kerfl__read_web_page`.
+
+The scripts of a public page run as they would in Safari, but signed in nowhere. KerfL runs them only for https pages, which
+WebKit keeps from reading what a dev server on http says. Such a page can still send a request to a port on this Mac without seeing
+the answer, as it can from any browser.
+
 ## Desktop apps
 
 An agent can read and use the apps on your Mac through KerfL Screen. It asks you for each app first, at every access level, and
@@ -838,8 +871,7 @@ same thing. KerfL tells you once instead: a notice above every session says whic
 
 - **Sign in again** types `aws login` into the shell of the session you have open and shows it in the side panel. You finish in
   the browser that opens. KerfL never signs in for you: it types no password or code and clicks nothing on that page. When
-  something else runs in that shell, KerfL types nothing and says so. With no session open there is no shell to type into: the
-  notice says so, and its button copies the command for you to run in a terminal.
+  something else runs in that shell, KerfL types nothing and says so.
 - **The sessions** that ran into it hear that you know. They are told to carry on with what does not need the sign-in and to say
   in their report what waits for it.
 - **When it works again** the notice goes, and those sessions hear that too. One whose turn had ended starts a new one and goes
@@ -853,8 +885,7 @@ which changes nothing, and only when that says the same does the notice come up.
 once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints.
 
 **Profiles:** a command that names one, with `--profile` or `AWS_PROFILE`, gets a notice for that profile, and the button
-signs in to it. A profile that takes on a role through `source_profile` has no sign-in of its own, and `aws login` refuses it.
-For such a profile, the default one included, the notice and the button are about the profile it gets its sign-in from.
+signs in to it. For a profile that takes on a role, the notice is about the profile it gets its sign-in from.
 
 What it does not catch:
 

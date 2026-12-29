@@ -129,6 +129,17 @@ test("the route for scripts takes plain text from them, and nothing from a page"
   expect(await status({})).toBe(200);
 });
 
+test("an agent's page reader opens neither this KerfL nor the one the user works with", async () => {
+  const session = await newSession();
+  for (const port of [new URL(base).port, "4455"]) {
+    for (const url of [`http://localhost:${port}/`, `http://127.0.0.1:${port}/api/state`, `http://[::1]:${port}/api/sessions`]) {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_web_page", arguments: { url } } });
+      const reply = await fetch(`${base}/mcp/${session}`, { method: "POST", headers: JSON_TYPE, body });
+      expect(await reply.text()).toContain(`Port ${port} is KerfL itself`);
+    }
+  }
+});
+
 test("the terminal sockets refuse another site", async () => {
   const upgrade = { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" };
   const session = await newSession();

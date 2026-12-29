@@ -5,6 +5,7 @@ import { COMPUTER_TOOL_NAMES, COMPUTER_TOOLS } from "./computer.ts";
 import { MODEL_CHOICES } from "./defaults.ts";
 import { MAX_WAKE_MINUTES, MAX_WAKE_UPS, type Engine } from "./engine.ts";
 import { DEFAULT_ROUNDS, MAX_ROUNDS, parseFinishLine } from "./finish-line.ts";
+import { PAGE_TOOL, PAGE_TOOL_NAME, parsePageCall } from "./page-reader.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { parseReview } from "./review.ts";
@@ -302,13 +303,14 @@ const TOOLS = [
       required: ["tool_name"],
     },
   },
+  PAGE_TOOL,
   ...COMPUTER_TOOLS,
 ] as const;
 
 /** A tool call that waits on the user and so may take minutes to answer. */
 export function waitsOnUser(request: unknown): boolean {
   const call = request as RpcRequest | null;
-  return call?.method === "tools/call" && ["approve", "computer_request_access", "run_in_terminal"].includes(String(call.params?.name));
+  return call?.method === "tools/call" && ["approve", "computer_request_access", "run_in_terminal", PAGE_TOOL_NAME].includes(String(call.params?.name));
 }
 
 const PROGRESS_MS = 15_000;
@@ -511,6 +513,20 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     if (answer.behavior === "deny") return text(`Not run: ${answer.message}`, true);
     engine.shell.run(sessionId, command);
     return text("Typed into the user's shell. Read the output with read_terminal once it has had time to run.");
+  }
+  if (name === PAGE_TOOL_NAME) {
+    if (!engine.pages) throw new Error("Reading web pages is not available in this KerfL.");
+    const call = parsePageCall(args);
+    const access = store.requireSession(sessionId).access;
+    if (call.acts && (access === "read" || access === "plan")) {
+      throw new Error(`This session is in ${access === "read" ? "read only" : "plan"} mode, so it only looks at pages. Leave out click, type and press.`);
+    }
+    // KerfL's tools run without a question, so this one asks where Claude Code would ask before it fetches a page.
+    if (access !== "auto" && access !== "full") {
+      const answer = await engine.requestApproval(sessionId, `mcp__kerfl__${PAGE_TOOL_NAME}`, args, signal);
+      if (answer.behavior === "deny") return text(`Not read: ${answer.message}`, true);
+    }
+    return engine.pages.read(call, signal);
   }
   if (name === "wrap_up") {
     engine.addItem(sessionId, parseNextStep(args));
