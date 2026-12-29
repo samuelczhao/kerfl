@@ -201,7 +201,7 @@ export interface ApprovalRequest {
   tool: string;
   summary: string;
   detail: string;
-  /** False for tools too broad to approve once and for all, such as a shell. */
+  /** False for tools too broad to approve once and for all, such as a shell, and for a question of KerfL's own that offers no such choice. */
   canAlwaysAllow: boolean;
   /** Set for a question KerfL asks itself: the words on its allow and "always" buttons. */
   allowLabel?: string;
@@ -216,11 +216,12 @@ export type ApprovalAnswer = { behavior: "allow"; updatedInput?: Record<string, 
 /**
  * A question KerfL puts to the user itself rather than one Claude Code asks: it is asked whatever the session's
  * access, `detail` is what the card shows, and choosing `alwaysLabel` resolves with `always` for the caller to keep.
+ * Without an `alwaysLabel` the card offers no such choice.
  */
 export interface KerflAsk {
   detail: string;
   allowLabel: string;
-  alwaysLabel: string;
+  alwaysLabel?: string;
 }
 
 /** Where a session in plan mode goes once its plan is approved, as the Claude app leaves plan mode on approval. */
@@ -1847,9 +1848,9 @@ export class Engine {
       tool,
       summary: truncate(ask.detail.split("\n")[0] ?? "", 240),
       detail: truncate(ask.detail, APPROVAL_DETAIL_CHARS),
-      canAlwaysAllow: true,
+      canAlwaysAllow: ask.alwaysLabel !== undefined,
       allowLabel: ask.allowLabel,
-      alwaysLabel: ask.alwaysLabel,
+      ...(ask.alwaysLabel !== undefined ? { alwaysLabel: ask.alwaysLabel } : {}),
       createdAt: Date.now(),
     };
     this.kerflAsks.add(request.id);
@@ -1900,7 +1901,7 @@ export class Engine {
     if (!entry || entry.request.sessionId !== sessionId) throw new Error("That approval is no longer waiting.");
     if (this.kerflAsks.has(approvalId)) {
       if (decision === "deny") entry.settle({ behavior: "deny", message: "The user said no." }, "refused");
-      else if (decision === "allow_always") entry.settle({ behavior: "allow", always: true }, "always_allowed");
+      else if (decision === "allow_always" && entry.request.canAlwaysAllow) entry.settle({ behavior: "allow", always: true }, "always_allowed");
       else entry.settle({ behavior: "allow" }, "allowed");
       return;
     }

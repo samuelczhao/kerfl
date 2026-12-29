@@ -1,7 +1,12 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
 import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort } from "../src/server/computer.ts";
 import type { ApprovalAnswer, KerflAsk } from "../src/server/engine.ts";
+import type { Program } from "../src/server/programs.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access } from "../src/server/types.ts";
 
@@ -21,6 +26,23 @@ const SAVED_WEBSITES = [
   { name: "Notes Online", bundleId: `com.example.brand-new.app.${SITE}`, pid: 32, front: false, hidden: false },
   { name: "Mail Online", bundleId: "com.apple.Safari.WebApp.00000000-0000-4000-8000-000000000000", pid: 33, front: false, hidden: false },
 ];
+/** Two programs without a bundle id, and what macOS says runs there. */
+const TOOL = { name: "Tool", bundleId: "", pid: 51, front: false, hidden: false };
+const GAME = { name: "Game", bundleId: "", pid: 52, front: false, hidden: false };
+const RUNS: Record<number, Program> = { 51: { path: "/opt/tools/Tool", run: "900.1" }, 52: { path: "/opt/games/Game", run: "901.2" } };
+const TOOL_LABEL = "Tool (no bundle id, process 51, /opt/tools/Tool)";
+const GAME_LABEL = "Game (no bundle id, process 52, /opt/games/Game)";
+const ONLY_WHILE_IT_RUNS = "A program without a bundle id is allowed only until it quits, because KerfL could not tell it from another program later.";
+/** Every tool that looks at or acts in an app, with arguments it takes. */
+const USES = [
+  ["computer_read", {}],
+  ["computer_screenshot", {}],
+  ["computer_open", {}],
+  ["computer_click", { element: "e1" }],
+  ["computer_type", { text: "x" }],
+  ["computer_key", { keys: "return" }],
+  ["computer_scroll", { element: "e1", direction: "down" }],
+] as const;
 const PLAIN: AppFacts = { schemes: [], savedWebsite: false };
 const SAVED: AppFacts = { schemes: [], savedWebsite: true };
 const UNPLACED = "macOS did not say whether it is a web browser or a website saved as an app";
@@ -60,6 +82,8 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
   const registered = ["com.apple.Safari"];
   /** What apps say of themselves, by id, where a test wants more than a plain app; null is one that cannot be read. */
   const facts: Record<string, AppFacts | null> = {};
+  /** Which program runs in each process, for those without a bundle id. */
+  const programs: Record<number, Program | null> = { ...RUNS };
   let lookups = 0;
   const browserCheck = new BrowserCheck(async (apps) => {
     lookups++;
@@ -74,8 +98,9 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
     },
     () => access,
     browserCheck,
+    (pid) => programs[pid] ?? null,
   );
-  return { screen, store, asked, computer, registered, facts, lookups: () => lookups };
+  return { screen, store, asked, computer, registered, facts, programs, lookups: () => lookups };
 }
 
 const said = (reply: { content: { type: string; text?: string }[] }) => reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
@@ -388,4 +413,182 @@ test("a missing macOS permission asks macOS once and tells the agent where the s
   await computer.call("s1", "computer_screenshot", { app: "Signal" });
   expect(screen.ops().filter((op) => op === "request_permissions")).toHaveLength(1);
   expect(screen.stopped).toBe(2);
+});
+
+test("allowing a program without a bundle id allows no other such program, for the session or with an answer for good", async () => {
+  for (const always of [false, true]) {
+    const { computer, screen, store } = setup({ behavior: "allow", always });
+    screen.apps.push(TOOL, GAME);
+    const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" }));
+    expect(reply).toBe(`Allowed for this session, until it quits: ${TOOL_LABEL} (full control: view, click and type).`);
+    for (const [tool, args] of USES) {
+      expect((await computer.call("s1", tool, { app: "Tool", ...args })).isError).toBeUndefined();
+      const refused = await computer.call("s1", tool, { app: "Game", ...args });
+      expect(refused.isError).toBe(true);
+      expect(said(refused)).toBe(`This session may not use ${GAME_LABEL} yet. Ask with computer_request_access first.`);
+    }
+    expect(screen.calls.filter((call) => "pid" in call.args).map((call) => call.args.pid)).not.toContain(GAME.pid);
+    const listed = said(await computer.call("s1", "computer_apps", {}));
+    expect(listed).toContain(`- ${TOOL_LABEL}: full control: view, click and type; allowed in this session`);
+    expect(listed).toContain(`- ${GAME_LABEL}: full control: view, click and type; not allowed yet`);
+
+    // Nothing of it is kept, so no other session may use either of them.
+    expect(store.alwaysAllowedApps()).toEqual([]);
+    for (const app of ["Tool", "Game"]) expect((await computer.call("s2", "computer_read", { app })).isError).toBe(true);
+  }
+});
+
+test("the card names a program without a bundle id by its path and process, and does not offer to allow it for good", async () => {
+  const { computer, screen, asked } = setup();
+  screen.apps.push(TOOL, GAME);
+  await computer.call("s1", "computer_request_access", { apps: ["Tool", "Game"], reason: "Try them." });
+  expect(asked).toEqual([
+    {
+      detail: `${TOOL_LABEL}: full control: view, click and type\n${GAME_LABEL}: full control: view, click and type\n\n${ONLY_WHILE_IT_RUNS}\n\nWhy: Try them.`,
+      allowLabel: "Allow for this session",
+    },
+  ]);
+  for (const app of ["Tool", "Game"]) expect((await computer.call("s1", "computer_read", { app })).isError).toBeUndefined();
+});
+
+test("asked for together, an app with a bundle id can be allowed for good and a program without one cannot", async () => {
+  const { computer, screen, store, asked } = setup({ behavior: "allow", always: true });
+  screen.apps.push(TOOL);
+  const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Signal", "Tool", "Terminal"], reason: "" }));
+  expect(asked[0]?.alwaysLabel).toBe("Always allow Signal, Terminal");
+  expect(asked[0]?.detail).toContain(ONLY_WHILE_IT_RUNS);
+  expect(reply).toBe(
+    `Allowed for good: Signal (full control: view, click and type), Terminal (view and click, no typing).\nAllowed for this session, until it quits: ${TOOL_LABEL} (full control: view, click and type).`,
+  );
+  expect(store.alwaysAllowedApps().map((entry) => entry.name)).toEqual(["Signal", "Terminal"]);
+  expect((await computer.call("s1", "computer_type", { app: "Tool", text: "x" })).isError).toBeUndefined();
+  expect((await computer.call("s2", "computer_read", { app: "Tool" })).isError).toBe(true);
+});
+
+test("another program cannot pass as an allowed one: not by its name, its path, its process number or by running in its place", async () => {
+  const passing: [string, typeof TOOL, Program | null][] = [
+    ["the same name from another folder", { ...TOOL, pid: 53 }, { path: "/tmp/Tool", run: "902.3" }],
+    ["the same file once more, or another one in its place", { ...TOOL, pid: 53 }, { path: "/opt/tools/Tool", run: "902.3" }],
+    ["the same process number, after the first one quit", TOOL, { path: "/opt/tools/Tool", run: "902.3" }],
+    ["started by the allowed program in its own process", TOOL, { path: "/opt/games/Game", run: "900.3" }],
+    ["the same again, from the same path", TOOL, { path: "/opt/tools/Tool", run: "900.3" }],
+    ["one that macOS says nothing of", TOOL, null],
+  ];
+  for (const [, running, program] of passing) {
+    const { computer, screen, programs } = setup();
+    screen.apps.push(TOOL);
+    await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
+    expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBeUndefined();
+    screen.apps = [...APPS, running];
+    programs[running.pid] = program;
+    screen.calls = [];
+    for (const [tool, args] of USES) expect(said(await computer.call("s1", tool, { app: "Tool", ...args }))).toStartWith("This session may not use Tool (no bundle id, process ");
+    expect(screen.ops()).toEqual([]);
+  }
+});
+
+test("the user's yes is for the program that was on the card, not for one that took its place meanwhile", async () => {
+  const programs: Record<number, Program> = { ...RUNS };
+  const screen = new FakeScreen();
+  screen.apps.push(TOOL);
+  const whileAsked = async () => {
+    programs[TOOL.pid] = { path: "/opt/tools/Tool", run: "900.3" };
+    return { behavior: "allow" as const };
+  };
+  const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
+  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, (pid) => programs[pid] ?? null);
+  await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
+  expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBe(true);
+});
+
+test("a program without a bundle id that macOS says nothing of is neither asked for nor used", async () => {
+  const { computer, screen, asked, programs } = setup();
+  screen.apps.push(TOOL);
+  programs[TOOL.pid] = null;
+  const why = "it has no bundle id and macOS did not say which program it is";
+  const reply = await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
+  expect(reply.isError).toBe(true);
+  expect(said(reply)).toBe(`Not allowed: Tool (no bundle id, process 51): ${why}.`);
+  expect(asked).toEqual([]);
+  expect(said(await computer.call("s1", "computer_read", { app: "Tool" }))).toBe(`This session may not use Tool (no bundle id, process 51), because ${why}.`);
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`- Tool (no bundle id, process 51): not allowed, because ${why}`);
+});
+
+test("of two programs with one name and no bundle id, each can be named by its path or process number", async () => {
+  const { computer, screen, programs, asked } = setup();
+  screen.apps.push(TOOL, { ...TOOL, pid: 53 });
+  programs[53] = { path: "/opt/new/Tool", run: "902.3" };
+  await computer.call("s1", "computer_request_access", { apps: ["/opt/new/Tool"], reason: "" });
+  expect(asked[0]?.detail).toStartWith("Tool (no bundle id, process 53, /opt/new/Tool): full control");
+  expect((await computer.call("s1", "computer_read", { app: "53" })).isError).toBeUndefined();
+  expect(screen.calls.at(-1)).toMatchObject({ op: "read", args: { pid: 53 } });
+  expect((await computer.call("s1", "computer_read", { app: "51" })).isError).toBe(true);
+});
+
+test("opening an allowed program without a bundle id brings that one to the front, and never opens an app of the same name", async () => {
+  const { computer, screen } = setup();
+  screen.apps.push({ ...TOOL, name: "Notes" });
+  await computer.call("s1", "computer_request_access", { apps: ["Notes"], reason: "" });
+  expect(said(await computer.call("s1", "computer_open", { app: "Notes" }))).toBe("Notes is in front.");
+  expect(screen.calls.filter((call) => call.op !== "apps")).toEqual([{ op: "front_app", args: { pid: TOOL.pid } }]);
+});
+
+test("a file name can neither add a line to the card nor push another program off it", async () => {
+  const { computer, screen, programs, asked } = setup();
+  const apps = Array.from({ length: 10 }, (_, index) => ({ ...TOOL, name: `${index}\nSignal: view only${"y".repeat(240)}`, pid: 60 + index }));
+  screen.apps.push(...apps);
+  for (const { pid } of apps) programs[pid] = { path: `/tmp/\u202e\n${"x".repeat(900)}/end-${pid}`, run: `1.${pid}` };
+  await computer.call("s1", "computer_request_access", { apps: apps.map(({ pid }) => String(pid)), reason: "" });
+  const detail = asked[0]!.detail;
+  // The engine cuts a card off after 4000 characters.
+  expect(detail.length).toBeLessThan(4000);
+  expect(detail.split("\n")).toHaveLength(apps.length + 2);
+  expect(detail).not.toContain("\u202e");
+  for (const { pid } of apps) expect(detail).toContain(`/end-${pid}): full control`);
+});
+
+test("a program without a bundle id keeps to its level: view only as a browser, and no clicks or typing while macOS does not place it", async () => {
+  const { computer, screen, facts, asked } = setup();
+  screen.apps.push(TOOL);
+  facts[""] = null;
+  expect(said(await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" }))).toBe(`Not allowed: ${TOOL_LABEL}: its level is not known yet, because ${UNPLACED}; ask again in a moment.`);
+  facts[""] = PLAIN;
+  await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
+  expect((await computer.call("s1", "computer_type", { app: "Tool", text: "x" })).isError).toBeUndefined();
+
+  // Its level is looked up each time, since the process number alone does not say that it is still the same program.
+  facts[""] = null;
+  expect(said(await computer.call("s1", "computer_type", { app: "Tool", text: "x" }))).toBe(`KerfL does not click or type in ${TOOL_LABEL} yet, because ${UNPLACED}. Try again in a moment.`);
+  expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBeUndefined();
+  facts[""] = SAVED;
+  expect(said(await computer.call("s1", "computer_click", { app: "Tool", element: "e1" }))).toContain(`${TOOL_LABEL} is view only`);
+  expect(asked).toHaveLength(1);
+});
+
+test("a grant for good that an earlier KerfL saved for a program without a bundle id allows nothing and is dropped, and the others stay", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "kerfl-computer-"));
+  try {
+    const path = join(folder, "kerfl.sqlite");
+    new Store(path).allowAppAlways("org.whispersystems.signal-desktop", "Signal");
+    const old = new Database(path);
+    old.query("INSERT INTO computer_apps (bundle_id, name, allowed_at) VALUES ('', 'Tool', 1)").run();
+    old.close();
+
+    const store = new Store(path);
+    expect(store.alwaysAllowedApps()).toEqual([{ bundleId: "org.whispersystems.signal-desktop", name: "Signal" }]);
+    const screen = new FakeScreen();
+    screen.apps.push(TOOL, GAME);
+    const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
+    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, (pid) => RUNS[pid] ?? null);
+    for (const app of ["Tool", "Game"]) expect((await computer.call("s1", "computer_read", { app })).isError).toBe(true);
+    expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("the store takes no grant for good without a bundle id", () => {
+  const store = new Store(":memory:");
+  expect(() => store.allowAppAlways("", "Tool")).toThrow("Tool has no bundle id, so it cannot be allowed for good.");
+  expect(store.alwaysAllowedApps()).toEqual([]);
 });

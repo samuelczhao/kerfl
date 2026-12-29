@@ -3,11 +3,12 @@
  * and live in the temp folder, so KerfL Screen's macOS permissions are not touched. The helper is never told to ask for
  * permissions, so nothing pops up; without them it cannot read an app's text, so a stand-in answers that one request.
  *
- * The app has no window and opens behind the others, so only its Dock icon shows for a moment. The test of the front app
+ * The app has no window and opens behind the others, so only its Dock icon shows for a moment. The same program is also
+ * started from outside an app, as a program without a bundle id. The test of the front app
  * takes the front from the app in use, so it runs only when asked: `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`.
  */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Computer, ScreenHelper, type ScreenPort } from "../src/server/computer.ts";
@@ -23,11 +24,15 @@ const webApp = join(folder, "Unlisted Browser.app");
 const webId = `app.kerfl.test.browser-${process.pid}`;
 const savedApp = join(folder, "Saved Website.app");
 const savedId = `app.kerfl.test.browser-${process.pid}.app.abcdefghijklmnopabcdefghijklmnop`;
+/** Two programs without a bundle id: the same binary under two names, outside any app. */
+const bareTool = join(folder, "Bare Tool");
+const bareGame = join(folder, "Bare Game");
 const onMac = process.platform === "darwin" && Bun.which("swiftc") !== null;
 
 const LATER_SOURCE = `
 import AppKit
 let app = NSApplication.shared
+app.setActivationPolicy(.regular)
 DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
 app.run()
 `;
@@ -117,6 +122,7 @@ beforeAll(async () => {
     writeFileSync(join(app, "Contents", "Info.plist"), info);
     await run("codesign", "--force", "--sign", "-", app);
   }
+  for (const program of [bareTool, bareGame]) copyFileSync(join(laterApp, "Contents", "MacOS", "later"), program);
 }, 120_000);
 
 afterEach(() => {
@@ -145,6 +151,33 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
   const second = await until("the reopened app is listed", laterPid);
   expect(second).not.toBe(first);
   expect(await use("computer_read", { app: laterId })).toContain(`text of process ${second}`);
+}, 40_000);
+
+test.if(onMac)("of two running programs without a bundle id only the one that was allowed can be used, until it is started anew", async () => {
+  const started: Bun.Subprocess[] = [];
+  const start = async (program: string) => {
+    const proc = Bun.spawn([program], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    started.push(proc);
+    await until("the program is listed", async () => (await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === proc.pid));
+    return proc;
+  };
+  const label = (name: string, pid: number) => `${name} (no bundle id, process ${pid}, ${join(realpathSync(folder), name)})`;
+  try {
+    const [tool, game] = [await start(bareTool), await start(bareGame)];
+    expect(await use("computer_request_access", { apps: ["Bare Tool"], reason: "x" })).toContain(`until it quits: ${label("Bare Tool", tool.pid)} (full control`);
+    expect(await use("computer_read", { app: "Bare Tool" })).toContain(`text of process ${tool.pid}`);
+    expect(await use("computer_read", { app: "Bare Game" })).toBe(`This session may not use ${label("Bare Game", game.pid)} yet. Ask with computer_request_access first.`);
+    const listed = await use("computer_apps");
+    expect(listed).toContain(`${label("Bare Tool", tool.pid)}: full control: view, click and type; allowed in this session`);
+    expect(listed).toContain(`${label("Bare Game", game.pid)}: full control: view, click and type; not allowed yet`);
+
+    tool.kill("SIGKILL");
+    await until("the program that quit is gone", async () => !(await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === tool.pid));
+    const again = await start(bareTool);
+    expect(await use("computer_read", { app: "Bare Tool" })).toBe(`This session may not use ${label("Bare Tool", again.pid)} yet. Ask with computer_request_access first.`);
+  } finally {
+    for (const proc of started) proc.kill("SIGKILL");
+  }
 }, 40_000);
 
 test.if(onMac)("a running app that says it opens web links, or that it is a website saved as an app, is view only", async () => {
