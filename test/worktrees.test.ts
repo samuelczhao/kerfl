@@ -1054,6 +1054,26 @@ test("a clean worktree of another repository inside it goes along and comes back
   expect(ctx.calls.at(-1)!.prompt).toContain(`The worktree that was at ignored/inner, of ${join(other, ".git")}, could not be made again: its branch inner is checked out in ${other}.`);
 });
 
+test("the agent hears when its branch has something else by now in the place of a worktree that was inside", async () => {
+  const ctx = setup();
+  const child = await ctx.start();
+  commit(child.cwd, "work.txt");
+  const place = join(child.cwd, "ignored", "inner");
+  git(otherRepository(ctx.home), "worktree", "add", "-b", "inner", place);
+  await archive(ctx.engine, child.id);
+  git(ctx.repo, "switch", child.branch!);
+  mkdirSync(join(ctx.repo, "ignored", "inner"), { recursive: true });
+  writeFileSync(join(ctx.repo, "ignored", "inner", "tracked.txt"), "x");
+  git(ctx.repo, "add", "-f", "ignored/inner/tracked.txt");
+  git(ctx.repo, "commit", "-m", "take the place");
+  git(ctx.repo, "switch", "main");
+  await ctx.engine.send(child.id, "go on");
+  expect(ctx.calls.at(-1)).toMatchObject({ cwd: child.cwd, there: true });
+  expect(ctx.calls.at(-1)!.prompt).toContain("The worktree that was at ignored/inner, of ");
+  expect(ctx.calls.at(-1)!.prompt).toContain("already exists");
+  expect(readdirSync(place)).toEqual(["tracked.txt"]);
+});
+
 test("an agent hears that its folder is back after a restart too, and only once", async () => {
   const ctx = setup();
   const child = await ctx.start();
@@ -1087,4 +1107,145 @@ test("a session in a folder inside a removed worktree is offered the files of th
   await ctx.engine.send(inside.id, "go on");
   expect(ctx.calls.at(-1)).toMatchObject({ cwd: inside.cwd });
   expect(existsSync(inside.cwd)).toBe(true);
+});
+
+/** Where a worktree lies while KerfL deletes or makes it. */
+const asideOf = ({ worktreeRoot }: { worktreeRoot: string }, { cwd }: Session) => join(worktreeRoot, ".removed", cwd.split("/").at(-1)!);
+
+test("a folder that has to come back while a program made its old place again stays whole out of it, and says so", async () => {
+  const ctx = setup();
+  const child = await ctx.start();
+  const tip = commit(child.cwd, "work.txt");
+  writeFileSync(join(child.cwd, ".env"), "TOKEN=made-up");
+  const { worktrees: folders } = ctx.engine as any;
+  const changed = folders.changed;
+  // KerfL has just moved the folder aside, and looks at it once more.
+  folders.changed = () => {
+    folders.changed = changed;
+    writeFileSync(join(asideOf(ctx, child), "late.txt"), "x");
+    mkdirSync(join(child.cwd, "dist"), { recursive: true });
+    writeFileSync(join(child.cwd, "dist", "out.js"), "x");
+  };
+  ctx.store.setArchived([child.id], 1);
+  const inTheWay = `its files are in ${asideOf(ctx, child)} and cannot be moved back: something else is at ${child.cwd} now`;
+  expect(await folders.remove([child.cwd])).toEqual([{ path: child.cwd, reason: inTheWay }]);
+
+  // Asked for again, it is the same, before a restart and after it.
+  const engine = ctx.again();
+  engine.recoverAfterRestart();
+  await quiet(engine);
+  expect(await engine.sweepArchivedWorktrees()).toEqual([{ path: child.cwd, reason: inTheWay }]);
+  expect(await engine.archivedWorktrees()).toMatchObject({ removable: [], kept: [{ path: child.cwd, reason: `its files are in ${asideOf(ctx, child)}, because something else is at its place` }] });
+  expect(everythingIn(child.cwd)).toEqual(["dist", "dist/out.js"]);
+  expect(readFileSync(join(asideOf(ctx, child), "late.txt"), "utf8")).toBe("x");
+  const before = ctx.calls.length;
+  await engine.send(child.id, "go on");
+  expect(ctx.calls.slice(before).filter(({ cwd }) => cwd !== ctx.repo)).toEqual([]);
+  expect(said(ctx.store, child.id).at(-1)).toContain(`${inTheWay}. Once that is put right, a message starts the session.`);
+
+  rmSync(join(child.cwd, "dist"), { recursive: true });
+  await engine.send(child.id, "go on");
+  expect(ctx.calls.at(-1)).toMatchObject({ cwd: child.cwd, there: true });
+  expect([git(child.cwd, "rev-parse", "HEAD"), git(child.cwd, "status", "--porcelain")]).toEqual([tip, "?? late.txt"]);
+  expect(readFileSync(join(child.cwd, ".env"), "utf8")).toBe("TOKEN=made-up");
+  expect(worktrees(ctx.repo)).toEqual([ctx.repo, child.cwd].sort());
+  expect([ctx.store.listWorktrees(), readdirSync(join(ctx.worktreeRoot, ".removed"))]).toEqual([[], []]);
+});
+
+for (const recover of [false, true]) {
+  test(`something else at the place of a folder that was moved aside when KerfL stopped ${recover ? "does not keep its deletion from going on" : "is not taken for the folder"}`, async () => {
+    const ctx = setup();
+    const child = await ctx.start();
+    const tip = commit(child.cwd, "work.txt");
+    const { worktrees: folders } = ctx.engine as any;
+    folders.changed = () => {
+      throw new Error("KerfL stops here");
+    };
+    await archive(ctx.engine, child.id);
+    expect([ctx.store.getWorktree(child.cwd)?.state, existsSync(asideOf(ctx, child))]).toEqual(["leaving", true]);
+    mkdirSync(join(child.cwd, "dist"), { recursive: true });
+
+    const engine = ctx.again();
+    if (recover) {
+      engine.recoverAfterRestart();
+      await quiet(engine);
+      expect([ctx.store.getWorktree(child.cwd)?.state, existsSync(asideOf(ctx, child))]).toEqual(["removed", false]);
+    }
+    await engine.send(child.id, "go on");
+    expect(said(ctx.store, child.id).at(-1)).toContain(`something else is at ${child.cwd} now. Once that is put right, a message starts the session.`);
+    rmSync(join(child.cwd, "dist"), { recursive: true });
+    await engine.send(child.id, "go on");
+    expect(ctx.calls.at(-1)).toMatchObject({ cwd: child.cwd, there: true });
+    expect([git(child.cwd, "rev-parse", "HEAD"), git(child.cwd, "status", "--porcelain")]).toEqual([tip, ""]);
+    expect(worktrees(ctx.repo)).toEqual([ctx.repo, child.cwd].sort());
+  });
+}
+
+test("a session gets its folder at the same path when an empty one is there, and it goes again with the next archive", async () => {
+  const ctx = setup();
+  const child = await ctx.start();
+  const tip = commit(child.cwd, "work.txt");
+  await archive(ctx.engine, child.id);
+  mkdirSync(join(child.cwd, "dist"), { recursive: true });
+  await ctx.engine.send(child.id, "go on");
+  expect(said(ctx.store, child.id).at(-1)).toContain(`something else is at ${child.cwd} now`);
+
+  // The user does what that says in Finder, and leaves the folder itself.
+  rmSync(join(child.cwd, "dist"), { recursive: true });
+  writeFileSync(join(child.cwd, ".DS_Store"), "x");
+  await ctx.engine.send(child.id, "go on");
+  expect(ctx.calls.at(-1)).toMatchObject({ cwd: child.cwd, there: true });
+  expect([git(child.cwd, "rev-parse", "HEAD"), git(child.cwd, "status", "--porcelain")]).toEqual([tip, ""]);
+  expect(worktrees(ctx.repo)).toEqual([ctx.repo, child.cwd].sort());
+
+  await archive(ctx.engine, child.id);
+  expect([existsSync(child.cwd), worktrees(ctx.repo)]).toEqual([false, [ctx.repo]]);
+});
+
+test("a folder made at the place just as git moves the worktree there does not swallow it", async () => {
+  const ctx = setup();
+  const child = await ctx.start();
+  commit(child.cwd, "work.txt");
+  await archive(ctx.engine, child.id);
+  const spawn = Bun.spawn;
+  let moves = 0;
+  Bun.spawn = ((cmd: string[], options: never) => {
+    if (cmd.includes("move") && cmd.at(-1) === child.cwd) {
+      moves++;
+      mkdirSync(join(child.cwd, "dist"), { recursive: true });
+    }
+    return spawn(cmd, options);
+  }) as never;
+  try {
+    await ctx.engine.send(child.id, "go on");
+  } finally {
+    Bun.spawn = spawn;
+  }
+  expect(moves).toBe(1);
+  expect(said(ctx.store, child.id).at(-1)).toContain(`something else is at ${child.cwd} now`);
+  expect([everythingIn(child.cwd), worktrees(ctx.repo)]).toEqual([["dist"], [ctx.repo]]);
+  rmSync(child.cwd, { recursive: true });
+  await ctx.engine.send(child.id, "go on");
+  expect(ctx.calls.at(-1)).toMatchObject({ cwd: child.cwd, there: true });
+});
+
+test("deleting a session whose folder could not be moved back says where its files are", async () => {
+  const ctx = setup();
+  const [dirty, clean] = [await ctx.start("Dirty"), await ctx.start("Clean")];
+  const { worktrees: folders } = ctx.engine as any;
+  const changed = folders.changed;
+  folders.changed = () => {
+    throw new Error("KerfL stops here");
+  };
+  for (const child of [dirty, clean]) {
+    await archive(ctx.engine, child.id);
+    mkdirSync(join(child.cwd, "dist"), { recursive: true });
+  }
+  folders.changed = changed;
+  writeFileSync(join(asideOf(ctx, dirty), "late.txt"), "x");
+  expect(await ctx.engine.deleteSession(dirty.id)).toEqual({ deleted: [dirty.id], kept: [{ path: asideOf(ctx, dirty), reason: "it has uncommitted or untracked files" }] });
+  expect(await ctx.engine.deleteSession(clean.id)).toEqual({ deleted: [clean.id], kept: [] });
+  expect(everythingIn(asideOf(ctx, dirty))).toContain("late.txt");
+  expect(worktrees(ctx.repo)).toEqual([ctx.repo, asideOf(ctx, dirty)].sort());
+  expect([branches(ctx.repo), ctx.store.listWorktrees()]).toEqual([[dirty.branch!, "main"].sort(), []]);
 });

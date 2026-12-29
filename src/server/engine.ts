@@ -1906,10 +1906,10 @@ export class Engine {
         if (!this.worktrees!.removed(folder)) kept.push({ path: folder, reason: `"${user.title}" works in it` });
         continue;
       }
-      const { wasRemoved, keptBranch } = await this.worktrees!.forget(folder);
+      const { at, keptBranch } = await this.worktrees!.forget(folder);
       if (keptBranch) keptBranches.push(keptBranch);
-      const reason = wasRemoved ? null : ((await this.options.removeWorktree?.(folder, worktreeBranch(folder))) ?? null);
-      if (reason) kept.push({ path: folder, reason });
+      const reason = at && (await this.options.removeWorktree?.(at, worktreeBranch(folder)));
+      if (reason) kept.push({ path: at, reason });
     }
     return { deleted, kept, ...(keptBranches.length > 0 ? { keptBranches } : {}) };
   }

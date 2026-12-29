@@ -597,7 +597,8 @@ same path and on the same branch, or, when that was merged and deleted, on a new
 kept files are put back as they were. The agent is told which ones, and that it has to install packages again. If the branch
 has a file of its own in the place of one by now, yours goes into the folder `kept-by-kerfl` beside it. Sub-sessions that come
 back with their lead get their folders when they are next used. If a folder cannot be made, for example because its branch is
-checked out somewhere else, the session says why and does not start; write to it again once that is put right.
+checked out somewhere else, or because a program that was left running wrote something at its path, the session says why and does
+not start; write to it again once that is put right.
 
 **While the folder is gone,** the conversation, the branch's diff and its commits show as before. The session's shell and side
 questions say that the folder is not there; opening its terminal view brings the session and the folder back.

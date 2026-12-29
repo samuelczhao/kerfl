@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { stopEarlyIn } from "./early.ts";
@@ -198,6 +198,36 @@ export async function remakeWorktree(path: string, removed: RemovedWorktree): Pr
   throw new Error(elsewhere ? `its branch ${branch} is checked out in ${elsewhere}` : `git could not make it: ${added.err.split("\n").at(-1)}`);
 }
 
+/**
+ * Sees to it that nothing is at `path`. An empty folder there goes.
+ * @throws {Error} when something else is there.
+ */
+function freePlace(path: string): void {
+  try {
+    // Finder leaves one in a folder that someone emptied, and does not show it.
+    rmSync(join(path, ".DS_Store"), { force: true });
+    rmdirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`something else is at ${path} now`);
+  }
+}
+
+/**
+ * Moves a worktree to `to`. Git would move it into a folder that is there, such as one a program left running made again,
+ * and call that a success.
+ * @throws {Error} saying why it cannot be moved. It is still at `from` then.
+ */
+async function moveWorktree(repo: string, from: string, to: string): Promise<void> {
+  freePlace(to);
+  const moved = await git(repo, ["worktree", "move", from, to]);
+  if (!moved.ok) throw new Error(`git could not move it to ${to}: ${moved.err.split("\n").at(-1)}`);
+  if (existsSync(join(to, ".git"))) return;
+  // The folder was made between the two.
+  const inside = join(to, basename(from));
+  const back = await git(repo, ["worktree", "move", inside, from]);
+  throw new Error(`something else is at ${to} now${back.ok ? "" : `, and git moved it to ${inside}`}`);
+}
+
 /** What `du` says a folder takes up, in bytes, or null when it cannot tell. */
 async function folderSize(path: string): Promise<number | null> {
   const du = Bun.spawn(["/usr/bin/du", "-sk", path], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
@@ -268,7 +298,10 @@ export async function listArchivedWorktrees(root: string, sessions: Session[], i
   for (const [path, users] of archivedFolders(root, sessions)) {
     const folder = { path, sessions: users.map((session) => session.title) };
     const used = usedBy(root, users, inUse);
-    const looked = used ? { kept: used } : await lookAtWorktree(path);
+    const aside = join(root, ASIDE, basename(path));
+    const isAside = !existsSync(join(path, ".git")) && existsSync(join(aside, ".git"));
+    const kept = used ?? (isAside ? `its files are in ${aside}, because something else is at its place` : null);
+    const looked = kept ? { kept } : await lookAtWorktree(path);
     if ("kept" in looked) list.kept.push({ ...folder, reason: looked.kept });
     else list.removable.push({ ...folder, bytes: await folderSize(path) });
   }
@@ -316,9 +349,9 @@ export class Worktrees {
   /** What is known of the worktree `cwd` is in when KerfL removed it and it is not there again, else null. */
   removed(cwd: string): LeftWorktree | null {
     const folder = this.folderOf(cwd);
-    const row = folder && this.store.getWorktree(folder);
+    const row = folder === null ? null : this.store.getWorktree(folder);
     if (!row?.removed || this.isThere(row.path)) return null;
-    return { ...row.removed, inside: relative(folder!, realPath(cwd)) };
+    return { ...row.removed, inside: relative(row.path, realPath(cwd)) };
   }
 
   /**
@@ -349,7 +382,8 @@ export class Worktrees {
    * restart does not leave them behind. The promise tells what became of each.
    */
   remove(cwds: string[]): Promise<Removal[]> {
-    const folders = [...new Set(cwds.map((cwd) => this.folderOf(cwd)))].filter((folder) => folder !== null && (this.isThere(folder) || this.busy.has(folder))) as string[];
+    const isToGo = (folder: string) => this.isThere(folder) || this.busy.has(folder) || this.store.getWorktree(folder)?.state === "leaving";
+    const folders = [...new Set(cwds.map((cwd) => this.folderOf(cwd)))].filter((folder) => folder !== null && isToGo(folder)) as string[];
     // One that is on its way out, or whose files are not back in it yet, keeps what is known of it.
     for (const path of folders) if (this.isThere(path) && !this.store.getWorktree(path)) this.store.saveWorktree(path, "leaving", null);
     return Promise.all(folders.map((path) => this.enqueue(path)));
@@ -391,30 +425,28 @@ export class Worktrees {
     return this.alone(folder, async () => {
       const row = this.store.getWorktree(folder);
       if (!row?.removed || (row.state === "leaving" && this.isThere(folder)) || (await this.movedBack(folder))) return null;
-      // KerfL has not looked at those since they were moved, so they may have more than what is known of them.
-      if (row.state === "leaving" && existsSync(this.aside(folder))) throw new Error(`its files are in ${this.aside(folder)}, and git could not move them back`);
       return this.isThere(folder) ? this.fillIn(folder, row.removed) : this.make(folder, row.removed);
     });
   }
 
   /**
    * Drops what is kept to make a removed folder again, for when its last session was deleted: the files that were put aside,
-   * and the branch KerfL made for it if git counts that as merged. Returns the branch when it stays, else null. `wasRemoved`
-   * is false when the folder is still there.
+   * and the branch KerfL made for it if git counts that as merged. Returns the branch when it stays, else null. `at` is
+   * where the folder is when it was not removed, else null.
    */
-  forget(folder: string): Promise<{ wasRemoved: boolean; keptBranch: string | null }> {
+  forget(folder: string): Promise<{ at: string | null; keptBranch: string | null }> {
     return this.alone(folder, async () => {
-      await this.movedBack(folder);
+      const isStuck = await this.movedBack(folder).then(() => false, () => true);
       const row = this.store.getWorktree(folder);
       const left = this.removed(folder);
       if (row?.state === "removed") await deleteAside(folder, this.aside(folder), row.removed!);
       await this.dropFiles(folder);
       this.store.forgetWorktree(folder);
-      if (!left) return { wasRemoved: false, keptBranch: null };
+      if (!left || isStuck) return { at: left ? this.aside(folder) : folder, keptBranch: null };
       const branch = worktreeBranch(folder);
       await git(left.repo, ["branch", "-d", branch]);
       const stays = (await git(left.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).ok;
-      return { wasRemoved: true, keptBranch: stays ? branch : null };
+      return { at: null, keptBranch: stays ? branch : null };
     });
   }
 
@@ -441,12 +473,18 @@ export class Worktrees {
     return rm(copies, { recursive: true, force: true }).catch((error) => console.error(`Could not delete ${copies}:`, error));
   }
 
-  /** Moves a folder back to its place that was moved aside when KerfL was stopped, and of which nothing was deleted yet. */
+  /**
+   * Moves a folder back to its place that was moved aside and of which nothing was deleted yet. Returns whether there was one.
+   * @throws {Error} saying where its files are, when it cannot be moved. KerfL has not looked at them since they were moved
+   * aside, so there may be more than what is known of them.
+   */
   private async movedBack(path: string): Promise<boolean> {
     const row = this.store.getWorktree(path);
     const aside = this.aside(path);
-    if (row?.state !== "leaving" || !row.removed || this.isThere(path) || !existsSync(aside)) return false;
-    if (!(await git(row.removed.repo, ["worktree", "move", aside, path])).ok) return false;
+    if (row?.state !== "leaving" || !row.removed || !existsSync(aside)) return false;
+    await moveWorktree(row.removed.repo, aside, path).catch((error) => {
+      throw new Error(`its files are in ${aside} and cannot be moved back: ${errorText(error)}`);
+    });
     this.store.forgetWorktree(path);
     await this.dropFiles(path);
     this.changed(path);
@@ -482,7 +520,7 @@ export class Worktrees {
     // What a cut-off deletion, or a cut-off return, left there.
     if (existsSync(aside)) await deleteAside(path, aside, left);
     if (existsSync(aside)) throw new Error(`KerfL cannot delete ${aside}, which is in the way`);
-    if (existsSync(path) && readdirSync(path).length > 0) throw new Error(`something else is at ${path} now`);
+    freePlace(path);
     mkdirSync(join(this.root, ASIDE), { recursive: true });
     await remakeWorktree(aside, left);
     let apart: string[];
@@ -491,8 +529,7 @@ export class Worktrees {
       apart = await putBack(copies, aside, left.files, true).catch((error) => {
         throw new Error(`its ignored files, which are safe in ${copies}, could not be put back: ${errorText(error)}`);
       });
-      const moved = await git(left.repo, ["worktree", "move", aside, path]);
-      if (!moved.ok) throw new Error(`git could not move it to its place: ${moved.err.split("\n").at(-1)}`);
+      await moveWorktree(left.repo, aside, path);
     } catch (error) {
       await deleteAside(path, aside, left);
       throw error;
@@ -515,7 +552,7 @@ export class Worktrees {
     const missing: string[] = [];
     for (const { path: inside, ...worktree } of left.inner) {
       const place = join(path, inside);
-      const why = existsSync(place) ? null : await remakeWorktree(place, worktree).then(() => null, errorText);
+      const why = existsSync(join(place, ".git")) ? null : await remakeWorktree(place, worktree).then(() => null, errorText);
       if (why) missing.push(`The worktree that was at ${inside}, of ${worktree.repo}, could not be made again: ${why}.`);
     }
     const sessions = this.sessionsIn(path);
@@ -571,8 +608,8 @@ export class Worktrees {
     stopEarlyIn(path);
     mkdirSync(join(this.root, ASIDE), { recursive: true });
     // In one step, so that nobody ever finds half a folder at its place while the rest is being deleted.
-    const moved = await git(left.repo, ["worktree", "move", path, aside]);
-    if (!moved.ok) return stays(`git did not remove it: ${moved.err.split("\n").at(-1)}`);
+    const stuck = await moveWorktree(left.repo, path, aside).then(() => null, errorText);
+    if (stuck) return stays(stuck);
     return this.finish(path, left);
   }
 
@@ -588,7 +625,7 @@ export class Worktrees {
       const isSame = "found" in looked && looked.found.head === left.head && looked.found.inner.length === left.inner.length && sameFiles(left.files, looked.found.files);
       if (!isSame) {
         const reason = "kept" in looked ? looked.kept : "something was written in it while KerfL looked at it";
-        return (await this.movedBack(path)) ? reason : `its files are in ${aside}, and git could not move them back`;
+        return await this.movedBack(path).then(() => reason, errorText);
       }
     }
     // From here on nothing in there is needed any more, so a deletion that is cut off just goes on.
