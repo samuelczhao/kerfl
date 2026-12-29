@@ -833,7 +833,8 @@ same thing. KerfL tells you once instead: a notice above every session says whic
 
 - **Sign in again** types `aws login` into the shell of the session you have open and shows it in the side panel. You finish in
   the browser that opens. KerfL never signs in for you: it types no password or code and clicks nothing on that page. When
-  something else runs in that shell, KerfL types nothing and says so.
+  something else runs in that shell, KerfL types nothing and says so. With no session open there is no shell to type into: the
+  notice says so, and its button copies the command for you to run in a terminal.
 - **The sessions** that ran into it hear that you know. They are told to carry on with what does not need the sign-in and to say
   in their report what waits for it.
 - **When it works again** the notice goes, and those sessions hear that too. One whose turn had ended starts a new one and goes
@@ -847,7 +848,8 @@ which changes nothing, and only when that says the same does the notice come up.
 once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints.
 
 **Profiles:** a command that names one, with `--profile` or `AWS_PROFILE`, gets a notice for that profile, and the button
-signs in to it. For a profile that takes on a role, the notice is about the profile it gets its sign-in from.
+signs in to it. A profile that takes on a role through `source_profile` has no sign-in of its own, and `aws login` refuses it.
+For such a profile, the default one included, the notice and the button are about the profile it gets its sign-in from.
 
 What it does not catch:
 

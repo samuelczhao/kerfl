@@ -3006,35 +3006,53 @@ function renderSignIns(): void {
   signInBanner.hidden = open.length === 0;
 }
 
+/** What the button of a notice says for a moment after it copied its command, or could not. */
+let copied: { command: string; words: string } | null = null;
+
+/** A sign-in that ran out, with a button that types its command into the open session's shell. With none open it copies it. */
 function signInRow(signIn: SignInView): HTMLElement {
   const row = el("div", "notice usage");
   const text = el("span", "usage-text");
   text.append(
     el("strong", undefined, `Your ${signIn.name} sign-in has run out.`),
-    `KerfL noticed at ${clock(signIn.since)}. The button types `,
+    `KerfL noticed at ${clock(signIn.since)}. `,
+    current ? "The button types " : "Open a session for KerfL to type the command into, or run ",
     el("code", undefined, signIn.command),
-    " into your shell here, and you finish in the browser that opens.",
+    current ? " into your shell here, and you finish in the browser that opens." : " in a terminal yourself.",
   );
-  const again = el("button", "button primary", "Sign in again");
-  again.type = "button";
-  again.addEventListener("click", async () => {
-    again.disabled = true;
-    await signInAgain(signIn);
-    again.disabled = false;
+  const copyLabel = copied?.command === signIn.command ? copied.words : "Copy command";
+  const button = el("button", "button primary", current ? "Sign in again" : copyLabel);
+  button.type = "button";
+  button.addEventListener("click", async () => {
+    if (!current) return copyCommand(signIn.command);
+    button.disabled = true;
+    await signInAgain(current.id, signIn);
+    button.disabled = false;
   });
-  row.append(icon("alert"), text, again);
+  row.append(icon("alert"), text, button);
   return row;
 }
 
 /** Has the sign-in's command typed into the open session's shell, which then shows in the side panel. */
-async function signInAgain({ id }: SignInView): Promise<void> {
-  if (!current) return;
+async function signInAgain(sessionId: string, { id }: SignInView): Promise<void> {
   if (!reportView.hidden) toggleReport();
   try {
-    await api(`/api/sessions/${current.id}/sign-in`, "POST", { signIn: id });
+    await api(`/api/sessions/${sessionId}/sign-in`, "POST", { signIn: id });
   } catch (error) {
     note(errorText(error));
   }
+}
+
+async function copyCommand(command: string): Promise<void> {
+  const words = await navigator.clipboard.writeText(command).then(() => "Copied", () => "Could not copy");
+  const mine = { command, words };
+  const show = (now: typeof copied) => {
+    copied = now;
+    renderSignIns();
+    if (!reportView.hidden) renderReport();
+  };
+  show(mine);
+  setTimeout(() => copied === mine && show(null), 1500);
 }
 
 /** What changed in a top-level session that the user would want to hear about when KerfL is not in front. */
@@ -3326,6 +3344,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   renderQueue();
   renderSessions();
   renderControls();
+  renderSignIns();
   renderFooter();
   if (keepScroll) {
     scroller.scrollTop = scrollTop;

@@ -1148,6 +1148,18 @@ async function signin({ page, base, home, store, idOf, check, has, gone, run, op
   aws("expired");
   await fetch(`${base}/api/sessions/${idOf("Medium")}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "needs aws", attachments: [] }) });
   check("when it runs out again the notice is back", await has(banner, "Your AWS sign-in has run out."));
+
+  await gone(".working");
+  await fetch(`${base}/api/sessions/${idOf("Small")}`, { method: "DELETE", headers: { "content-type": "application/json" } });
+  check("with no session open the notice says to open one, and shows the command", (await has(banner, "Open a session")) && (await has(`${banner} code`, "aws login")), await shown());
+  // A stand-in, since the browser's own would put it on the Mac's clipboard, over what the user has there.
+  await run(() => void (navigator.clipboard.writeText = async (text) => void (document.body.dataset.copied = text)));
+  await page.locator(banner).getByText("Copy command").click();
+  const said = await has(`${banner} button`, "Copied");
+  check("its button then copies the command and says so, and types nothing", said && (await run(() => document.body.dataset.copied)) === "aws login" && calls("login") === 1, await shown());
+  await open("Big");
+  check("with a session open again it types", await has(`${banner} button`, "Sign in again"), await shown());
+
   await page.locator(banner).locator(".icon-button").click();
   const closed = await gone(banner);
   await reload();
