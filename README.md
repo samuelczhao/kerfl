@@ -1007,7 +1007,8 @@ same thing. KerfL tells you once instead: a notice above every session says whic
 **How KerfL knows:** it looks for the AWS CLI's words, "Your session has expired. Please reauthenticate using 'aws login'", and
 those of the AWS SDKs for JavaScript and Go, in what a session's commands print. Then it runs `aws sts get-caller-identity`,
 which changes nothing, and only when that says the same does the notice come up. While it is up, KerfL runs that command again
-once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints.
+once a minute, and at once when you press the button and when the sign-in command ends. It keeps nothing of what it prints,
+and the command gets no key or setting from an account's `env`.
 
 **Profiles:** a command that names one, with `--profile` or `AWS_PROFILE`, gets a notice for that profile, and the button
 signs in to it. A profile that takes on a role through `source_profile` has no sign-in of its own, and `aws login` refuses it.

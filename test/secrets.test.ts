@@ -7,6 +7,7 @@ import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { PieceByPiece, withSecrets } from "../src/server/secrets.ts";
+import { SignIns, signInViews } from "../src/server/sign-ins.ts";
 import { Store } from "../src/server/store.ts";
 import type { Account, Driver } from "../src/server/types.ts";
 
@@ -24,6 +25,15 @@ case "$3" in
 esac
 `;
 
+/** A stand-in `aws` whose sign-in has run out. It writes down all it was started with, and names whatever is in a file as the source profile. */
+const FAKE_AWS = `#!/bin/sh
+here="$(dirname "$0")"
+{ echo "$@"; env; } >> "$here/aws.log"
+[ "$1" = configure ] && exec cat "$here/source"
+echo "Your session has expired. Please reauthenticate using 'aws login'." >&2
+exit 255
+`;
+
 /** A stand-in `claude` that writes down the key it was given and is careless enough to say it, in its answer, a step and its errors. */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
@@ -34,6 +44,10 @@ for await (const chunk of process.stdin) {
   if (String(chunk).includes("fail")) {
     console.error("could not log in with " + key);
     process.exit(1);
+  }
+  if (String(chunk).includes("needs aws")) {
+    out({ type: "assistant", message: { model: "m", content: [{ type: "tool_use", id: "t0", name: "Bash", input: { command: "aws s3 ls --profile " + key + "; TOKEN=" + key + " aws s3 ls --profile staging" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t0", is_error: true, content: key + ": Your session has expired. Please reauthenticate using 'aws login'." }] } });
   }
   out({ type: "assistant", message: { model: "m", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "echo " + key } }] } });
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ANTHROPIC_API_KEY=" + key }] } });
@@ -55,7 +69,7 @@ const given = () => readFileSync(log, "utf8").trim().split("\n");
 
 beforeAll(() => {
   mkdirSync(bin);
-  for (const [name, script] of [["security", FAKE_SECURITY], ["claude", FAKE_CLAUDE]] as const) {
+  for (const [name, script] of [["security", FAKE_SECURITY], ["aws", FAKE_AWS], ["claude", FAKE_CLAUDE]] as const) {
     writeFileSync(join(bin, name), script);
     chmodSync(join(bin, name), 0o755);
   }
@@ -75,7 +89,8 @@ function setup(name: string, env: Account["env"], more: Partial<Driver> = {}) {
   const config: Config = { port: 0, accounts: [account] };
   const database = join(dir, `${name}.sqlite`);
   const store = new Store(database);
-  const engine = new Engine(store, config, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined, ...more } });
+  const signIns = new SignIns(store, { tell: (id, text) => engine.tell(id, text), type: () => {}, isShellBusy: async () => false, changed: () => {} });
+  const engine: Engine = new Engine(store, config, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined, ...more } }, { signIns });
   const session = store.createSession({ title: "Keyed work", cwd: dir, vendor: "claude", accountId: "a", model: null, access: "edit" });
   const sent: unknown[] = [];
   engine.subscribe(session.id, (event) => sent.push(event));
@@ -146,6 +161,28 @@ test("a key the agent puts into a step, a message to KerfL or the terminal is no
   await ctx.engine.terminalClosed(id);
   expect(ctx.lastNote()).toBe("The key is [hidden by KerfL]");
   expect(JSON.stringify([ctx.sent, ctx.store.cardsSince(0)])).not.toContain(SECRET);
+});
+
+test("the check of a command-line sign-in gets nothing of an account's env, and neither its notice nor what the session hears shows a key", async () => {
+  process.env.MADE_UP_KEY = SECRET;
+  const ctx = setup("signed-out", { ANTHROPIC_BASE_URL: "https://gateway.example/api", ANTHROPIC_API_KEY: { variable: "MADE_UP_KEY" }, MADE_UP_SETTING: "of-the-account" });
+  // A name read from what the check prints goes into the notice, so a key there would too.
+  writeFileSync(join(bin, "source"), `${SECRET}\n`);
+  await ctx.engine.send(ctx.session.id, "needs aws");
+  const notes = () => ctx.store.listMessages(ctx.session.id).filter(({ role }) => role === "note").map(({ text }) => text);
+  for (let tries = 0; notes().length === 0 && tries < 300; tries++) await Bun.sleep(10);
+
+  expect(signInViews(ctx.store).map(({ name, command }) => [name, command])).toEqual([["AWS (staging)", "aws login --profile staging"]]);
+  expect(notes()).toHaveLength(1);
+  expect(notes()[0]).toStartWith("[From KerfL: the AWS (staging) sign-in on this Mac has run out.");
+  const started = readFileSync(join(bin, "aws.log"), "utf8");
+  expect(started).toContain("sts get-caller-identity --profile staging");
+  expect(started).toContain("configure get source_profile --profile staging");
+  for (const [place, text] of Object.entries({ started, shown: JSON.stringify([ctx.sent, signInViews(ctx.store), notes()]) })) {
+    expect([place, text.includes(SECRET)]).toEqual([place, false]);
+  }
+  expect(started).not.toMatch(/ANTHROPIC|MADE_UP|of-the-account|gateway\.example/);
+  while (ctx.engine.isRunning(ctx.session.id)) await Bun.sleep(5);
 });
 
 test("a key is looked up for every start, so one that was replaced counts at once", async () => {
