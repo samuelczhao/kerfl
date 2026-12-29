@@ -14,7 +14,7 @@ const config: Config = {
   accounts: [
     { id: "claude-a", vendor: "claude", label: "Claude A" },
     { id: "claude-b", vendor: "claude", label: "Claude B", configDir: "/tmp/claude-b" },
-    { id: "codex-a", vendor: "codex", label: "Codex A" },
+    { id: "codex-a", vendor: "codex", label: "Codex A", configDir: "/nowhere/codex-a" },
   ],
 };
 

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { codexHome, gatewayOf, gatewayTrouble, realModels, type Gateway } from "../gateway.ts";
 import { ASK_FIRST } from "../roles.ts";
 import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, truncate } from "../spawn.ts";
@@ -8,6 +8,9 @@ import { EFFORTS, type Access, type Account, type AgentEvent, type CommandRun, t
 
 const LIMIT_TEXT = /usage limit|rate limit|quota|too many requests|\b429\b/i;
 const LOGGED_OUT_TEXT = /not logged in|codex login|unauthorized|\b401\b|invalid api key/i;
+/** How Codex passes on a no from where it sends its requests: with the words it got, or after several tries without them. */
+const PASSED_ON = /unexpected status (\d{3})[^:]*: ([\s\S]*?)(?:, url: [\s\S]*)?$/;
+const GAVE_UP_ON = /last status: (\d{3})/;
 
 /**
  * `codex exec` cannot ask the user mid-turn, so `ask` runs read-only. In `auto` Codex works in its write sandbox and has
@@ -31,10 +34,6 @@ const COMMON_EFFORTS: readonly string[] = ["low", "medium", "high"];
  * is told at every level, because Codex takes these instructions only when a conversation starts.
  */
 const ASK_FIRST_RULE = `Whatever else you may do without asking, these need the user's yes for that specific action:\n${ASK_FIRST.map((rule) => `- ${rule}`).join("\n")}`;
-
-function codexHome(account: Account): string {
-  return account.configDir ?? join(homedir(), ".codex");
-}
 
 /**
  * The effort to run a model at: the one asked for, or the highest below it that the model takes, since Codex fails the
@@ -215,10 +214,15 @@ export class CodexStream {
     if (ranOut) this.onEvent({ type: "signed_out", ...ranOut });
   }
 
-  outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {
+  /** `through` is the gateway the account goes through, with the real name of the model that is asked for there. */
+  outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }, through: { gateway: Gateway; model: string | null } | null = null): TurnOutcome {
     if (exit.aborted) return { status: "stopped" };
     if (!this.failure && exit.exitCode === 0) return { status: "ok" };
     const detail = this.failure ?? exit.stderrTail ?? `codex exited ${exit.exitCode}`;
+    if (through) {
+      const no = PASSED_ON.exec(detail) ?? GAVE_UP_ON.exec(detail);
+      return no ? gatewayTrouble({ status: Number(no[1]), said: no[2] ?? "", model: through.model }, through.gateway) : { status: "error", detail: truncate(detail, 600) };
+    }
     if (LIMIT_TEXT.test(detail)) return { status: "limit", resetsAt: null, detail: truncate(detail, 300) };
     if (LOGGED_OUT_TEXT.test(detail)) return { status: "logged_out", detail: truncate(detail, 300) };
     return { status: "error", detail: truncate(detail, 600) };
@@ -238,6 +242,7 @@ function toolSummary(item: Record<string, any>): string {
     return truncate(item.changes.map((change: any) => `${change.kind ?? "edit"} ${change.path ?? ""}`).join(", "), 240);
   }
   if (item.type === "web_search") return truncate(String(item.query ?? ""), 240);
+  if (item.type === "error") return truncate(String(item.message ?? ""), 240);
   return "";
 }
 
@@ -292,7 +297,8 @@ export const codexDriver: Driver = {
     });
     const nativeSessionId = stream.nativeSessionId ?? request.nativeSessionId;
     const count = nativeSessionId ? await lastCount(request.account, nativeSessionId, startedAt).catch(() => null) : null;
-    const outcome = stream.outcome(exit);
+    const gateway = gatewayOf(request.account);
+    const outcome = stream.outcome(exit, gateway && { gateway, model: request.model ?? realModels(request.account)[""] ?? null });
     return {
       outcome: count ? reportCount(count, outcome, request.onEvent) : outcome,
       nativeSessionId,
