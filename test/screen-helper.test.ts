@@ -18,11 +18,15 @@ const mac = join(import.meta.dir, "../mac");
 const folder = mkdtempSync(join(tmpdir(), "kerfl-screen-helper-"));
 const helperApp = join(folder, "KerfL Screen Test.app");
 const helperProgram = join(helperApp, "Contents", "MacOS", "kerfl-screen");
-const laterApp = join(folder, "Opened Later.app");
+/** The apps' names have the test run's number in front, since an app is also looked up by name and two checkouts may test at once. */
+const laterName = `${process.pid} Opened Later`;
+const laterApp = join(folder, `${laterName}.app`);
 const laterId = `app.kerfl.test.later-${process.pid}`;
-const webApp = join(folder, "Unlisted Browser.app");
+const webName = `${process.pid} Unlisted Browser`;
+const webApp = join(folder, `${webName}.app`);
 const webId = `app.kerfl.test.browser-${process.pid}`;
-const savedApp = join(folder, "Saved Website.app");
+const savedName = `${process.pid} Saved Website`;
+const savedApp = join(folder, `${savedName}.app`);
 const savedId = `app.kerfl.test.browser-${process.pid}.app.abcdefghijklmnopabcdefghijklmnop`;
 /** Two programs without a bundle id: the same binary under two names, outside any app. */
 const toolName = `Bare Tool ${process.pid}`;
@@ -42,19 +46,19 @@ app.run()
 const LATER_INFO = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>Opened Later</string>
+  <key>CFBundleName</key><string>${laterName}</string>
   <key>CFBundleIdentifier</key><string>${laterId}</string>
   <key>CFBundleExecutable</key><string>later</string>
   <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>`;
 
 /** The same app under another name, which says it opens web links. macOS does not offer it for them, as it is in the temp folder. */
-const WEB_INFO = LATER_INFO.replace("Opened Later", "Unlisted Browser")
+const WEB_INFO = LATER_INFO.replace(laterName, webName)
   .replace(laterId, webId)
   .replace("</dict></plist>", "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array></dict></plist>");
 
 /** And once more as a Chromium browser that KerfL does not know writes it for a website the user saved as an app. */
-const SAVED_INFO = LATER_INFO.replace("Opened Later", "Saved Website")
+const SAVED_INFO = LATER_INFO.replace(laterName, savedName)
   .replace(laterId, savedId)
   .replace("</dict></plist>", `<key>CrAppModeShortcutID</key><string>abcdefghijklmnopabcdefghijklmnop</string><key>CrBundleIdentifier</key><string>${webId}</string></dict></plist>`);
 
@@ -103,12 +107,21 @@ async function until<T>(what: string, look: () => Promise<T | null | undefined |
   }
 }
 
-async function pidOf(bundleId: string): Promise<number | undefined> {
+async function laterPid(): Promise<number | undefined> {
   const { apps } = await screen.call("apps");
-  return apps.find((app: { bundleId: string }) => app.bundleId === bundleId)?.pid;
+  return apps.find((app: { bundleId: string }) => app.bundleId === laterId)?.pid;
 }
 
-const laterPid = () => pidOf(laterId);
+/**
+ * The line `computer_apps` has for a running app, once macOS has said what kind of app it is. macOS tells KerfL Screen of an
+ * app that has just opened a moment before it tells the program KerfL asks for its kind, and its level is not known until then.
+ */
+function lineOf(mark: string): Promise<string> {
+  return until("macOS says what kind of app it is", async () => {
+    const line = (await use("computer_apps")).split("\n").find((candidate) => candidate.includes(mark));
+    return line?.includes("level not known yet") ? null : line;
+  });
+}
 
 beforeAll(async () => {
   if (!onMac) return;
@@ -141,13 +154,13 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
 
   await run("open", "-g", laterApp);
   const first = await until("the opened app is listed", laterPid);
-  expect(await use("computer_apps")).toContain(`Opened Later (${laterId}): full control`);
-  await use("computer_request_access", { apps: ["Opened Later"], reason: "x" });
-  expect(await use("computer_read", { app: "Opened Later" })).toContain(`text of process ${first}`);
+  expect(await lineOf(laterId)).toContain(`${laterName} (${laterId}): full control`);
+  await use("computer_request_access", { apps: [laterName], reason: "x" });
+  expect(await use("computer_read", { app: laterName })).toContain(`text of process ${first}`);
 
   process.kill(first);
   await until("the app that quit is gone", async () => !(await laterPid()));
-  expect(await use("computer_read", { app: "Opened Later" })).toContain("is not running");
+  expect(await use("computer_read", { app: laterName })).toContain("is not running");
 
   await run("open", "-g", laterApp);
   const second = await until("the reopened app is listed", laterPid);
@@ -160,7 +173,7 @@ test.if(onMac)("of two running programs without a bundle id only the one that wa
   const start = async (program: string) => {
     const proc = Bun.spawn([program], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     started.push(proc);
-    await until("the program is listed", async () => (await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === proc.pid));
+    await lineOf(`process ${proc.pid},`);
     return proc;
   };
   const label = (name: string, pid: number) => `${name} (no bundle id, process ${pid}, ${join(realpathSync(folder), name)})`;
@@ -183,10 +196,9 @@ test.if(onMac)("of two running programs without a bundle id only the one that wa
 }, 40_000);
 
 test.if(onMac)("a running app that says it opens web links, or that it is a website saved as an app, is view only", async () => {
-  for (const [name, app, id] of [["Unlisted Browser", webApp, webId], ["Saved Website", savedApp, savedId]] as const) {
+  for (const [name, app, id] of [[webName, webApp, webId], [savedName, savedApp, savedId]] as const) {
     await run("open", "-g", app);
-    await until("the app is listed", () => pidOf(id));
-    expect(await use("computer_apps")).toContain(`${name} (${id}): view only`);
+    expect(await lineOf(id)).toContain(`${name} (${id}): view only`);
     await use("computer_request_access", { apps: [name], reason: "x" });
     expect(await use("computer_type", { app: name, text: "x" })).toContain(`${name} is view only`);
     expect(await use("computer_read", { app: name })).toContain("text of process");
