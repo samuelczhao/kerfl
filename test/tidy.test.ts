@@ -137,6 +137,11 @@ const KEPT_BY: Record<string, (ctx: Context) => Promise<unknown>> = {
   "it says it is blocked": async (ctx) => (await ctx.start("Kept", { prompt: "get blocked" }), ctx.settle()),
   "it asked something when it wrapped up": (ctx) => withItem(ctx, { kind: "next_step", recap: "Built.", ask: "Ship it?", actions: ["Ship it"] }),
   "it proposed a task": (ctx) => withItem(ctx, { kind: "proposal", title: "Later", prompt: "more", worktree: false, status: "open", childId: null }),
+  "its list has something for the user to do": async (ctx) => {
+    const id = await ctx.start("Kept");
+    await ctx.settle();
+    await ctx.tool(id, "update_todos", { items: [{ text: "Pick a colour", status: "needs_user" }] });
+  },
   "it set itself a wake-up": async (ctx) => {
     const id = await ctx.start("Kept");
     await ctx.settle();

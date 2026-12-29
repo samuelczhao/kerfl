@@ -19,6 +19,7 @@ import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFin
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
+import { carriedOver } from "./todos.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
 import type {
   Access,
@@ -40,6 +41,7 @@ import type {
   SlashCommand,
   TerminalCommand,
   TodoItem,
+  TodoStep,
   ToolCall,
   TurnOutcome,
   TurnSetup,
@@ -634,10 +636,9 @@ export class Engine {
   }
 
   /** Replaces the to-do list shown under a session's latest message. */
-  setTodos(sessionId: string, items: TodoItem[]): void {
+  setTodos(sessionId: string, steps: TodoStep[]): void {
     this.store.requireSession(sessionId);
-    this.store.setTodos(sessionId, items);
-    this.emit(sessionId, { kind: "todos", items });
+    this.emit(sessionId, { kind: "todos", items: this.store.setTodos(sessionId, steps) });
     this.changed();
   }
 
@@ -772,7 +773,8 @@ export class Engine {
     }
     const session = this.store.requireSession(sessionId);
     const todos = this.store.getTodos(sessionId);
-    if (todos.length > 0 && todos.every((item) => item.status === "done")) this.setTodos(sessionId, []);
+    const kept = carriedOver(todos);
+    if (kept.length < todos.length) this.setTodos(sessionId, kept);
     if (session.title === "New session") {
       const firstLine = truncate(text.split("\n")[0] || "Attached files", 60);
       this.store.updateSession(sessionId, { title: firstLine });

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { CardEnding, CardRecord } from "./cards.ts";
+import { readTodos, withSince } from "./todos.ts";
 import type {
   Access,
   Attachment,
@@ -12,6 +13,7 @@ import type {
   SessionItem,
   SessionItemBody,
   TodoItem,
+  TodoStep,
   ToolCall,
   UsageReading,
   Vendor,
@@ -237,13 +239,23 @@ export class Store {
     this.db.query("UPDATE sessions SET review = ? WHERE id = ?").run(JSON.stringify(review), id);
   }
 
-  setTodos(id: string, items: TodoItem[]): void {
+  /** Replaces a session's to-do list, and returns it with the time each item's status last changed. */
+  setTodos(id: string, steps: TodoStep[], now = Date.now()): TodoItem[] {
+    const items = withSince(this.getTodos(id), steps, now);
     this.db.query("UPDATE sessions SET todos = ? WHERE id = ?").run(JSON.stringify(items), id);
+    return items;
   }
 
   getTodos(id: string): TodoItem[] {
-    const row = this.db.query("SELECT todos FROM sessions WHERE id = ?").get(id) as { todos: string | null } | null;
-    return row?.todos ? (JSON.parse(row.todos) as TodoItem[]) : [];
+    const row = this.db.query("SELECT todos, updated_at FROM sessions WHERE id = ?").get(id) as { todos: string | null; updated_at: number } | null;
+    return row ? readTodos(row.todos, row.updated_at) : [];
+  }
+
+  /** What waits for the user on the to-do lists of all sessions, by session. */
+  todosForUser(): Map<string, TodoItem[]> {
+    const rows = this.db.query("SELECT id, todos, updated_at FROM sessions WHERE todos LIKE '%\"needs_user\"%'").all() as { id: string; todos: string; updated_at: number }[];
+    const forUser = rows.map((row) => [row.id, readTodos(row.todos, row.updated_at).filter((item) => item.status === "needs_user")] as const);
+    return new Map(forUser.filter(([, items]) => items.length > 0));
   }
 
   /** When each session last got a reply from its agent, in epoch milliseconds. */

@@ -334,6 +334,7 @@ const server = Bun.serve({
         const replies = store.lastReplyTimes();
         const imported = store.importedUntilTimes();
         const wakeUps = store.listWakeUps();
+        const forUser = store.todosForUser();
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
@@ -350,6 +351,7 @@ const server = Bun.serve({
               usageWait: engine.usageWait(session.id),
               wakeUps: wakeUps.filter((wakeUp) => wakeUp.sessionId === session.id),
               notice: notices.latest(session.id),
+              forUser: (forUser.get(session.id) ?? []).map((item) => item.text),
             };
           }),
           home: homedir(),

@@ -7,12 +7,14 @@ import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../ser
 import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../server/morning-report.ts";
 import type { Refusal } from "../server/notices.ts";
 import type { Notice } from "../server/store.ts";
+import { waitWords } from "../server/todos.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
 import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
 import { settledEnd } from "./settled.ts";
+import { forUserWords, standsFor, todoCounts } from "./todo-words.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
 interface SessionRow extends Session {
@@ -30,6 +32,8 @@ interface SessionRow extends Session {
   wakeUps: { id: number; at: number; note: string }[];
   /** The last notification its agent or a script of its sent the user. */
   notice: SentNotice | null;
+  /** What its to-do list has for the user to do. */
+  forUser: string[];
 }
 
 interface AppState {
@@ -352,6 +356,10 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
       failed: "Last turn failed",
     };
     dot.title = titles[session.activity];
+    item.append(dot);
+  } else if (session.forUser.length > 0 && !session.archivedAt) {
+    const dot = el("span", "dot amber");
+    dot.title = `Needs you: ${forUserWords(session.forUser)}`;
     item.append(dot);
   }
   item.addEventListener("click", () => void openSession(session.id));
@@ -1032,6 +1040,18 @@ function noteSource(text: string): string {
   return text.startsWith("[Your own wake-up") ? "Its own wake-up" : "From another session";
 }
 
+/** Folds a long message in its bubble, and returns the button that opens and folds it again. */
+function foldToggle(bubble: HTMLElement): HTMLElement {
+  bubble.classList.add("folded");
+  const more = el("button", "link fold-toggle", "Show more");
+  more.type = "button";
+  more.addEventListener("click", () => {
+    const folded = bubble.classList.toggle("folded");
+    more.textContent = folded ? "Show more" : "Show less";
+  });
+  return more;
+}
+
 function messageNode(message: Message): HTMLElement {
   const node = el("div", `msg ${message.role}`);
   if (message.role === "assistant") node.append(renderRichText(message.text));
@@ -1048,16 +1068,7 @@ function messageNode(message: Message): HTMLElement {
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
-    if (message.text.split("\n").length > LONG_MESSAGE_LINES || message.text.length > LONG_MESSAGE_CHARS) {
-      bubble.classList.add("folded");
-      const more = el("button", "link fold-toggle", "Show more");
-      more.type = "button";
-      more.addEventListener("click", () => {
-        const folded = bubble.classList.toggle("folded");
-        more.textContent = folded ? "Show more" : "Show less";
-      });
-      node.append(more);
-    }
+    if (message.text.split("\n").length > LONG_MESSAGE_LINES || message.text.length > LONG_MESSAGE_CHARS) node.append(foldToggle(bubble));
   } else node.textContent = message.text;
   if (message.attachments?.length && message.role !== "user") node.prepend(attachmentStrip(message.attachments));
   node.dataset.seq = String(message.seq);
@@ -1707,6 +1718,7 @@ function approvalCard(request: ApprovalRequest): HTMLElement {
 }
 
 function renderApprovals(): void {
+  renderTodos();
   approvalsEl.hidden = approvals.length === 0;
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
@@ -1908,10 +1920,10 @@ function mainSessionOf(session: SessionRow, byId: Map<string, SessionRow>): Sess
 }
 
 /**
- * What waits on the user, listed under main sessions: an approval, a model choice, a failed turn, or a reply they
- * have not read. A sub-session's reply goes to its main session, which answers in turn, so only what the user
- * must act on in a sub-session is listed, under its main session's name. A family that waits for usage carries on
- * by itself, so it comes last, in one row.
+ * What waits on the user, listed under main sessions: an approval, a model choice, a failed turn, what a to-do list has
+ * for them to do, or a reply they have not read. A sub-session's reply goes to its main session, which answers in turn,
+ * so only what the user must act on in a sub-session is listed, under its main session's name. A family that waits for
+ * usage carries on by itself, so it comes last, in one row.
  */
 function attentionItems(): AttentionItem[] {
   const items: AttentionItem[] = [];
@@ -1932,15 +1944,18 @@ function attentionItems(): AttentionItem[] {
       add(sub ? `${sub} is out of usage. Pick another model there.` : "Out of usage. Pick another model to continue.", "amber", 1, session.updatedAt);
     } else if (session.failedAt && session.failedAt > lastSeen) {
       add(sub ? `${sub} failed its last turn.` : "Its last turn failed.", "red", 2, session.failedAt);
-    } else if (!sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen) {
-      add("New reply.", "blue", 3, session.repliedAt);
+    } else {
+      const replied = !sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen;
+      const forUser = forUserWords(session.forUser);
+      if (forUser) add(`${replied ? "New reply. " : ""}${sub ? `${sub} needs` : "Needs"} you: ${forUser}`, "amber", 3, session.updatedAt);
+      else if (replied) add("New reply.", "blue", 4, session.repliedAt!);
     }
   }
   for (const [main, waiting] of waitingFamilies) {
     const next = waiting.includes(main) ? main : waiting.reduce((soonest, session) => (session.usageWait!.until < soonest.usageWait!.until ? session : soonest));
     const text = usageWaitText(next)!;
     const whose = next === main ? "" : waiting.length === 1 ? `Its sub-session “${next.title}”: ` : `${waiting.length} of its sub-sessions: `;
-    items.push({ session: main, open: next.id, reason: whose + text, tone: "waiting_for_usage", rank: 4, at: next.updatedAt });
+    items.push({ session: main, open: next.id, reason: whose + text, tone: "waiting_for_usage", rank: 5, at: next.updatedAt });
   }
   return items.sort((a, b) => a.rank - b.rank || b.at - a.at);
 }
@@ -2070,18 +2085,92 @@ function sentFilesNode(files: SentFile[], caption: string | null): HTMLElement {
   return node;
 }
 
-/** The agent's to-do list, under the latest message; folded once every step is done. */
+/** Whether someone works on the open session's task right now: its own agent, or that of a sub-session. One that waits for the user or for usage does not. */
+function isAtWork(): boolean {
+  const row = currentRow();
+  if (running && approvals.length === 0 && !row?.usageWait) return true;
+  return row !== undefined && familyOf(row).some((member) => member !== row && member.activity === "working");
+}
+
+/** The folds of to-do lists that the user opened or closed, by session and fold. The others are as the list has them. */
+const todoFolds = new Map<string, boolean>();
+
+/** A part of the open session's to-do list that folds, and stays as the user left it when the list is drawn again. */
+function todoFold(name: string, className: string, open: boolean, summary: HTMLElement): HTMLDetailsElement {
+  const key = `${current?.id} ${name}`;
+  const fold = el("details", className);
+  fold.open = todoFolds.get(key) ?? open;
+  summary.addEventListener("click", () => todoFolds.set(key, !fold.open));
+  fold.append(summary);
+  return fold;
+}
+
+/** Items of a to-do list. One in progress looks so only while someone is `working`, and each open one says when it has stood for days. */
+function todoList(items: TodoItem[], working: boolean): HTMLElement {
+  const list = el("ol", "todos");
+  for (const item of items) {
+    const { status } = item;
+    const left = status === "in_progress" && !working;
+    const row = el("li", left ? "left" : status);
+    if (status === "waiting") row.append(icon("clock"));
+    row.append(el("span", "text", item.text));
+    if (status === "waiting") row.append(el("span", "why", waitWords(item)));
+    if (left) row.append(el("span", "why", "started, not running"));
+    const age = status === "done" ? null : standsFor(item, Date.now());
+    if (age) {
+      const node = el("span", "age", age);
+      node.title = `Unchanged since ${when(item.since)}`;
+      row.append(node);
+    }
+    list.append(row);
+  }
+  return list;
+}
+
+/**
+ * The agent's to-do list, under the latest message, by what each item means for the user: what needs them, the steps of
+ * the work, and what waits for someone else. What is for later or done folds into a line each, and the whole list folds
+ * once nothing on it is open.
+ */
 function todoCard(): HTMLElement | null {
   if (todos.length === 0) return null;
-  const done = todos.filter((item) => item.status === "done").length;
-  const card = el("details", "todo-card");
-  card.open = done < todos.length;
+  const working = isAtWork();
+  const having = (...statuses: TodoItem["status"][]) => statuses.flatMap((status) => todos.filter((item) => item.status === status));
+  const [forUser, steps, waiting, later, done] = [having("needs_user"), having("in_progress", "pending"), having("waiting"), having("later"), having("done")];
+
   const summary = el("summary");
-  summary.append(el("span", "grow", done === todos.length ? "All steps done" : "Tasks"), el("span", "count", `${done} of ${todos.length}`));
-  const list = el("ol", "todos");
-  for (const item of todos) list.append(el("li", item.status, item.text));
-  card.append(summary, list);
+  const counts = el("span", "count");
+  todoCounts(todos, working).forEach((count, index) => counts.append(index > 0 ? " · " : "", el("span", count.forUser ? "for-user" : undefined, count.words)));
+  summary.append(el("span", "grow", "Tasks"), counts);
+  const card = todoFold("list", "todo-card tasks", forUser.length + steps.length + waiting.length > 0, summary);
+
+  const group = (name: string, heading: string, items: TodoItem[]) => {
+    if (items.length === 0) return;
+    const node = el("div", `todo-group ${name}`);
+    node.append(el("p", "label", heading), todoList(items, working));
+    card.append(node);
+  };
+  group("for-user", "Needs you", forUser);
+  if (steps.length > 0) card.append(todoList(steps, working));
+  group("waiting", "Waiting", waiting);
+  for (const [name, words, items] of [["later", "for later", later], ["done", "done", done]] as const) {
+    if (items.length === 0) continue;
+    const line = el("summary");
+    line.append(icon("chevron"), el("span", undefined, `${items.length} ${words}`));
+    const fold = todoFold(name, "todo-fold", false, line);
+    fold.append(todoList(items, working));
+    card.append(fold);
+  }
   return card;
+}
+
+/** Draws the to-do list again when it reads differently by now: someone started or stopped working on it, or a day went by. */
+function renderTodos(): void {
+  const shown = turnFooter.querySelector(".todo-card.tasks");
+  const card = shown && todoCard();
+  if (!card || shown.isEqualNode(card)) return;
+  shown.replaceWith(card);
+  followIfPinned();
 }
 
 const FINISH_STATES: Record<FinishLine["state"], (line: FinishLine) => string> = {
@@ -3186,6 +3275,7 @@ async function refresh(): Promise<void> {
   if (mine && current && titleInput.hidden) current = { ...current, title: mine.title };
   renderSessions();
   renderControls();
+  renderTodos();
   renderNotifyBanner();
   renderAwake();
   readReportSoon();
@@ -3203,6 +3293,8 @@ async function forkCurrent(): Promise<void> {
 }
 
 const sideThreads = new Map<string, HTMLElement>();
+/** A side question higher than this folds, so that its answer stays in sight. It is a little more than the fold in styles.css leaves. */
+const LONG_SIDE_QUESTION_PX = 160;
 
 /** The Side questions tab of a session: each question with its answer, and a box to ask another. */
 function sideThread(sessionId: string): HTMLElement {
@@ -3225,23 +3317,37 @@ function sideThread(sessionId: string): HTMLElement {
   return thread;
 }
 
-/** Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. */
+/**
+ * Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. The
+ * question looks like the user's messages in the conversation and the answer like the agent's replies.
+ */
 async function askOnTheSide(question: string): Promise<void> {
   if (!current) return;
   const sessionId = current.id;
   const thread = sideThread(sessionId);
   const entry = el("div", "side-entry");
-  const answer = el("div", "answer", "Thinking…");
-  entry.append(el("p", "question", question), answer);
+  const asked = el("div", "msg user");
+  const bubble = el("div", "bubble", question);
+  const thinking = el("div", "msg system", "Thinking…");
+  asked.append(bubble);
+  entry.append(asked, thinking);
   thread.insertBefore(entry, thread.querySelector(".side-ask"));
   openPanelTab({ id: "side", title: "Side questions", body: thread });
+  if (bubble.clientHeight > LONG_SIDE_QUESTION_PX) asked.append(foldToggle(bubble));
   entry.scrollIntoView({ block: "nearest" });
+  const answer = el("div", "msg assistant");
   try {
     const reply = await api<{ answer: string }>(`/api/sessions/${sessionId}/side-question`, "POST", { text: question });
-    answer.replaceChildren(renderRichText(reply.answer));
+    answer.append(renderRichText(reply.answer));
   } catch (error) {
-    answer.textContent = errorText(error);
+    answer.className = "msg system error";
+    answer.append(icon("alert"), el("span", "grow", errorText(error)));
   }
+  // Who scrolled away to read something else meanwhile stays there.
+  const [at, view] = [thinking.getBoundingClientRect(), panel.getBoundingClientRect()];
+  const inView = at.bottom > view.top && at.top < view.bottom;
+  thinking.replaceWith(answer);
+  if (inView) entry.scrollIntoView({ block: "nearest" });
 }
 
 /** Handles the commands KerfL answers itself; returns false for anything that should go to the agent. */
@@ -4523,6 +4629,11 @@ function reportChecks(row: ReportSession): HTMLElement[] {
   });
 }
 
+/** What the to-do list of a session has for the user to do, as the list itself shows it. */
+function reportForUser({ forUser }: ReportSession): HTMLElement | null {
+  return forUser.length > 0 ? todoList(forUser, false) : null;
+}
+
 const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
 
 /** What a session's agent said: its recap, and the end of its last reply where the recap does not cover that. */
@@ -4535,7 +4646,7 @@ function reportSub(row: ReportSession, lead: ReportSession, cards: Map<string, H
   const node = el("div", "report-sub");
   const said = row.group === "finished" ? reportSaid(row) : [];
   const home = lead.accounts.at(-1) ?? app.sessions.find(({ id }) => id === lead.id)?.accountId ?? null;
-  node.append(...present([reportRow(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
+  node.append(...present([reportRow(row), reportForUser(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
   return node;
 }
 
@@ -4546,6 +4657,7 @@ function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, 
   node.append(
     ...present([
       reportRow(lead),
+      reportForUser(lead),
       ...reportSaid(lead),
       ...reportChecks(lead),
       ...reportActions(lead, cards),
@@ -4581,7 +4693,7 @@ function reportLink(sessionId: string, title: string, reason: string): HTMLEleme
 /** What has waited since before the report's start, as rows that open the session. */
 function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
   if (earlier.length === 0) return [];
-  return [el("h2", undefined, "Waiting since before that"), ...earlier.map((item) => reportLink(item.id, item.title, `${item.state} Since ${when(item.at)}.`))];
+  return [el("h2", undefined, "Waiting since before that"), ...earlier.map(({ id, title, state, at, forUser }) => reportLink(id, title, `${state} ${forUser.length > 0 ? `${forUserWords(forUser.map((item) => item.text))}. ` : ""}Since ${when(at)}.`))];
 }
 
 /** The cards that held a session up, each as a row that opens it. The engine's `/api/cards` lists every card. */
