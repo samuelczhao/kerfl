@@ -1288,10 +1288,18 @@ export class Engine {
     return { session: this.store.requireSession(sessionId), moved };
   }
 
-  /** The user's own new session. Returns null when there is no account for it. */
+  /**
+   * The user's own new session. Without `accountId` it starts on a login, the pool's first, and never on a gateway, which
+   * is paid by use. Returns null when there is no account for it.
+   * @throws {Error} when only the user can say where it starts, since every account for it is on a gateway.
+   */
   newSession({ cwd, vendor, accountId, model, effort, access = "auto" }: NewSession): Session | null {
     const fitting = this.config.accounts.filter((account) => (accountId ? account.id === accountId : true) && (vendor ? account.vendor === vendor : true));
-    const account = fitting.find((candidate) => accountId || inPool(candidate)) ?? fitting[0];
+    const logins = fitting.filter((candidate) => !gatewayOf(candidate));
+    const account = accountId ? fitting[0] : (logins.find(inPool) ?? logins[0]);
+    if (!account && fitting.length > 0) {
+      throw new Error(`Every ${vendor ? `${vendor} ` : ""}account here goes through a gateway, which is paid by use, so no session starts there by itself. Pick the account to start one.`);
+    }
     if (!account) return null;
     const starting = startingModel(account.vendor, false, account);
     const session = this.store.createSession({
@@ -1605,19 +1613,24 @@ export class Engine {
     };
   }
 
+  /** The accounts of a vendor that a session may start on when nobody names one, the best first: the pool's logins, then its gateways. */
+  private startingAccounts(vendor: Vendor): AccountStatus[] {
+    const pool = this.accounts().filter((account) => account.vendor === vendor && account.inPool);
+    return [...pool.filter(({ gateway }) => !gateway), ...pool.filter(({ gateway }) => gateway)];
+  }
+
   /**
    * The account a sub-session asked for on `wanted` starts on: its parent's when that is the parent's vendor, else
-   * the first of that vendor in the pool that is logged in and has usage left.
+   * the first of that vendor's `startingAccounts` that is logged in and has usage left.
    * @throws {Error} when KerfL does not know the vendor here, or none of its accounts can work now.
    */
   private async childAccount(parent: Session, wanted: string | undefined): Promise<{ vendor: Vendor; accountId: string }> {
     if (wanted === undefined || wanted === parent.vendor) return { vendor: parent.vendor, accountId: parent.accountId };
     const vendor = this.knownVendor(wanted);
     await this.refreshIdentities(60_000);
-    const accounts = this.accounts().filter((account) => account.vendor === vendor);
-    const usable = accounts.find((account) => account.availability === "ok" && account.inPool);
+    const usable = this.startingAccounts(vendor).find(({ availability }) => availability === "ok");
     if (usable) return { vendor, accountId: usable.id };
-    const why = accounts.map((account) => {
+    const why = this.accounts().filter((account) => account.vendor === vendor).map((account) => {
       if (!account.inPool) return `${account.label} is one that only the user puts a session on`;
       if (account.availability === "logged_out") return `${account.label} is not logged in`;
       return `${account.label} is out of usage${account.limitedUntil ? ` until ${new Date(account.limitedUntil).toLocaleString()}` : ""}`;
@@ -2483,8 +2496,9 @@ export class Engine {
   private async startReviewer(session: Session): Promise<Session> {
     const vendor = session.review?.vendor ?? session.vendor;
     if (vendor !== session.vendor) await this.refreshIdentities(60_000);
-    const accounts = this.accounts().filter((account) => account.vendor === vendor && (account.inPool || account.id === session.accountId));
-    const account = accounts.find(({ id }) => id === session.accountId) ?? accounts.find(({ availability }) => availability === "ok") ?? accounts[0];
+    const accounts = this.startingAccounts(vendor);
+    const own = this.accounts().find(({ id }) => id === session.accountId && vendor === session.vendor);
+    const account = own ?? accounts.find(({ availability }) => availability === "ok") ?? accounts[0];
     if (!account) throw new Error(`there is no ${vendor} account here that KerfL may choose by itself`);
     const runsCommands = this.drivers[vendor]?.reviewsWithCommands && account.hasAuto && (session.access === "auto" || session.access === "full");
     const reviewer = this.store.createSession({

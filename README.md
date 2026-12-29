@@ -223,10 +223,11 @@ the checks, the conventions, and how to send a change.
 
 ## In a session
 
-- **New**: ⌘ N or **New** starts a session in your home folder on the first account that has usage left, so the
-  agent can work anywhere on the Mac. ⌘ ⇧ N (or Shift-click **New**) picks the folder and account instead; a
-  project folder loads that project's `CLAUDE.md` and shows its branch and changes in the side panel. The
-  sidebar lists sessions by latest activity, with sub-sessions under the session that started them.
+- **New**: ⌘ N or **New** starts a session in your home folder on the first login that has usage left, so the
+  agent can work anywhere on the Mac. It never starts one on [a gateway](#what-is-different-there) by itself. ⌘
+  ⇧ N (or Shift-click **New**) picks the folder and account instead; a project folder loads that project's
+  `CLAUDE.md` and shows its branch and changes in the side panel. The sidebar lists sessions by latest activity,
+  with sub-sessions under the session that started them.
 - **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
   end of the list shows them again, dimmed; open one and click the box to bring it back, with the sub-sessions that
   were archived together with it. A message brings a session back too, by itself. A session that is working or has a
@@ -833,6 +834,8 @@ KerfL does not know of it and treats the account as a login.
 - **Only you put sessions there.** No session moves to the account by itself, and none leaves it by itself: when the gateway
   refuses, the session stops and says why. Sub-sessions of a session there start there too. `"failover"` on any account changes
   this: `true` puts a gateway in the pool with your logins, and `false` keeps a login out of it.
+- **New starts on a login**, wherever the gateway stands in the file and whatever `"failover"` says. When every account is on a
+  gateway, **New** opens the dialog and asks you to pick one.
 - **You see what really runs.** The model menu, the top bar and what a lead is told name the models of the gateway, not
   "Opus". The top bar also names the gateway. A login that sets one of the model variables shows that model by its name too, and
   keeps the others.

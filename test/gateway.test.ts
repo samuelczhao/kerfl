@@ -207,10 +207,7 @@ test("with every login out, the user is offered the gateway's account, and moves
 });
 
 test("KerfL picks no account from outside the pool: not for a new session, a sub-session on another vendor, a reviewer or a move to a vendor", async () => {
-  const home = mkdtempSync(join(dir, "codex-"));
-  writeFileSync(join(home, "config.toml"), CODEX_CONFIG);
-  const codexGateway: Account = { id: "codex-router", vendor: "codex", label: "Codex Router", configDir: home };
-  const ctx = setup([gateway(), codexGateway, LOGINS[0]!]);
+  const ctx = setup([gateway(), codexGateway(), LOGINS[0]!]);
   expect(ctx.engine.newSession({ cwd: dir })?.accountId).toBe("claude-a");
   expect(ctx.engine.newSession({ cwd: dir, vendor: "claude" })?.accountId).toBe("claude-a");
   expect(ctx.engine.newSession({ cwd: dir, accountId: "router" })?.accountId).toBe("router");
@@ -224,6 +221,80 @@ test("KerfL picks no account from outside the pool: not for a new session, a sub
   await until(() => !ctx.engine.isRunning(reviewed.id));
   expect(ctx.store.requireSession(reviewed.id).review).toMatchObject({ state: "failed", failure: "there is no codex account here that KerfL may choose by itself" });
   expect(ctx.ranOn()).not.toContain("codex-router");
+});
+
+/** A Codex account on a gateway, set in a folder of its own. */
+function codexGateway(more: Partial<Account> = {}): Account {
+  const home = mkdtempSync(join(dir, "codex-"));
+  writeFileSync(join(home, "config.toml"), CODEX_CONFIG);
+  return { id: "codex-router", vendor: "codex", label: "Codex Router", configDir: home, ...more };
+}
+
+test("a session that names no account starts on a login, wherever a gateway stands in the list and whatever the pool holds", () => {
+  const kept = LOGINS.map((account) => ({ ...account, failover: false }));
+  for (const failover of [undefined, true]) {
+    const gateways = [gateway({ failover }), codexGateway({ failover })];
+    for (const logins of [LOGINS, kept]) {
+      const { engine } = setup([...gateways, ...logins]);
+      expect([undefined, "claude" as const, "codex" as const].map((vendor) => engine.newSession({ cwd: dir, vendor })?.accountId)).toEqual(["claude-a", "claude-a", "codex-a"]);
+    }
+    expect(setup([...gateways, kept[0]!, LOGINS[1]!]).engine.newSession({ cwd: dir })?.accountId).toBe("claude-b");
+  }
+});
+
+test("with a vendor's accounts all on a gateway, a new session is refused until the user picks one", () => {
+  for (const failover of [undefined, true]) {
+    const { engine, store } = setup([gateway({ failover }), LOGINS[2]!]);
+    expect(() => engine.newSession({ cwd: dir, vendor: "claude" })).toThrow("Every claude account here goes through a gateway, which is paid by use, so no session starts there by itself. Pick the account to start one.");
+    expect(store.listSessions()).toEqual([]);
+    expect(engine.newSession({ cwd: dir })?.accountId).toBe("codex-a");
+    expect(engine.newSession({ cwd: dir, vendor: "claude", accountId: "router" })?.accountId).toBe("router");
+  }
+  const only = setup([gateway()]).engine;
+  expect(() => only.newSession({ cwd: dir })).toThrow("Every account here goes through a gateway");
+  expect(only.newSession({ cwd: dir, vendor: "codex" })).toBeNull();
+});
+
+test("a sub-session or a reviewer on another vendor goes to a login first, and to a gateway only when it is in the pool and no login can work", async () => {
+  const accounts = [codexGateway({ failover: true }), LOGINS[0]!, LOGINS[2]!];
+  const ctx = setup(accounts);
+  const lead = ctx.newSession("claude-a");
+  const start = async (from: ReturnType<typeof setup>, parentId: string) => {
+    const child = await from.engine.startChild(parentId, { title: "T", prompt: "go", vendor: "codex" });
+    const reviewed = await from.engine.startChild(parentId, { title: "T", prompt: "go", review: { vendor: "codex" } });
+    await until(() => Boolean(from.store.requireSession(reviewed.id).review?.reviewerId));
+    return [child.accountId, from.store.requireSession(from.store.requireSession(reviewed.id).review!.reviewerId!).accountId];
+  };
+  expect(await start(ctx, lead.id)).toEqual(["codex-a", "codex-a"]);
+
+  const spent = setup(accounts, (request) => (request.account.id === "codex-a" ? out() : ok()));
+  await spent.engine.send(spent.newSession("codex-a").id, "go");
+  expect(await start(spent, spent.newSession("claude-a").id)).toEqual(["codex-router", "codex-router"]);
+});
+
+test("what starts from a session, or is asked beside it, stays on the account the user gave it", async () => {
+  const kept = LOGINS.map((account) => ({ ...account, failover: false }));
+  for (const [accountId, access] of [["claude-a", "auto"], ["router", "ask"]] as const) {
+    const ctx = setup([gateway(), codexGateway(), ...kept]);
+    const lead = ctx.newSession(accountId, { access });
+    await ctx.engine.send(lead.id, "go");
+    await ctx.engine.sideQuestion(lead.id, "why?");
+    await ctx.engine.startChild(lead.id, { title: "T", prompt: "go", review: {} });
+    ctx.engine.handOff(lead.id, "Rest", "go on");
+    // The turn, the side question, the sub-session, its reviewer and the copy the task went to.
+    await until(() => ctx.calls.length >= 5 && ctx.store.listSessions().every(({ id }) => !ctx.engine.isRunning(id)));
+    expect(new Set(ctx.ranOn())).toEqual(new Set([accountId]));
+    expect(new Set(ctx.store.listSessions().map((session) => session.accountId))).toEqual(new Set([accountId]));
+    expect(new Set(ctx.jobs.map((job) => job.split(" on ")[1]))).toEqual(new Set([accountId]));
+  }
+
+  // Codex has no small jobs of its own, and here the pool holds nobody to do them.
+  const ctx = setup([gateway(), ...kept]);
+  const session = ctx.newSession("codex-a");
+  await ctx.engine.send(session.id, "go");
+  expect(ctx.jobs).toEqual([]);
+  const finishLine = { condition: "done", command: null, maxRounds: 1, rounds: 0, state: "open", missing: null, run: "none" } as const;
+  await expect(ctx.engine.startChild(session.id, { title: "T", prompt: "go", finishLine })).rejects.toThrow("No account here can judge done_when.");
 });
 
 test("small jobs stay with their session's account when it is out of the pool, and never go to another's that is", async () => {
@@ -275,7 +346,7 @@ test("the names of models follow the account's env, for the menu, the start, the
 
   const ctx = setup([gateway()]);
   expect(ctx.engine.accounts()[0]!.smallModel).toBe("made-up/small");
-  const lead = ctx.engine.newSession({ cwd: dir })!;
+  const lead = ctx.engine.newSession({ cwd: dir, accountId: "router" })!;
   expect(ctx.engine.realModel(lead)).toBe("made-up/large");
   const start = async (model?: string) => {
     const request = { jsonrpc: "2.0" as const, id: 1, method: "tools/call", params: { name: "start_session", arguments: { title: "T", prompt: "go", model } } };

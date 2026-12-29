@@ -552,11 +552,12 @@ function fillSelect(select: HTMLSelectElement, options: [string, string][], sele
   );
 }
 
-function accountOptions(select: HTMLSelectElement, selected: string | null): void {
+/** Fills a menu of accounts. With none selected, `unpicked` stands first, so that no account looks picked. */
+function accountOptions(select: HTMLSelectElement, selected: string | null, unpicked?: string): void {
   const options = app.accounts
     .filter((status) => app.vendors.includes(status.vendor))
     .map((status): [string, string] => [status.id, status.availability === "ok" ? status.label : `${status.label} (${usageText(status)})`]);
-  fillSelect(select, options, selected ?? "");
+  fillSelect(select, [...(unpicked && !selected ? [["", unpicked] as [string, string]] : []), ...options], selected ?? "");
 }
 
 /** What a model picked by one of the menu's names is called: what the account really runs under it, or else the name itself. */
@@ -581,16 +582,21 @@ function modelOptions(status: AccountStatus | undefined, vendor: Vendor, picked:
   return [["", usual ? `Default (${usual})` : "Default model"], ...[...offered].map(([label, name]): [string, string] => [name, label])];
 }
 
-/** The account a new session starts on unless the user picks one: the first that is ready among those KerfL may choose by itself. */
+/**
+ * The account a new session starts on unless the user picks one: the first login that is ready, those in the pool before
+ * the others. None when every account is on a gateway, which is paid by use: only the user starts a session there.
+ */
 function usualAccount(): AccountStatus | undefined {
-  const pool = app.accounts.filter((status) => status.inPool && app.vendors.includes(status.vendor));
-  return pool.find((status) => status.availability === "ok") ?? pool[0] ?? app.accounts[0];
+  const logins = app.accounts.filter((status) => !status.gateway && app.vendors.includes(status.vendor));
+  const pool = logins.filter((status) => status.inPool);
+  const from = pool.length > 0 ? pool : logins;
+  return from.find((status) => status.availability === "ok") ?? from[0];
 }
 
 function renderSelects(): void {
   const status = account(current?.accountId);
   accountOptions(accountSelect, current?.accountId ?? null);
-  accountOptions(newAccount, newAccount.value || usualAccount()?.id || null);
+  accountOptions(newAccount, (account(newAccount.value) ?? usualAccount())?.id ?? null, "Pick an account");
   renderNewAccountNote();
   fillSelect(modelSelect, [...(current ? modelOptions(status, current.vendor, current.model ?? "") : []), [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";

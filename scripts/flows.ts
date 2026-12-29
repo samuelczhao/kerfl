@@ -1174,7 +1174,7 @@ async function signin({ page, base, home, store, idOf, check, has, gone, run, op
 }
 
 /** An account that runs other models through a gateway: chosen by hand only, named for what it runs, and without Auto. */
-async function gateway({ page, check, has, gone, run, say }: Kit): Promise<void> {
+async function gateway({ page, home, store, check, has, gone, run, say, restart, reload }: Kit): Promise<void> {
   const options = (select: string) => run((select: string) => [...document.querySelectorAll<HTMLOptionElement>(`${select} option`)].filter((option) => !option.disabled).map((option) => option.textContent), select);
   const picked = (select: string) => run((select: string) => document.querySelector<HTMLSelectElement>(select)!.selectedOptions[0]?.textContent, select);
   const becomes = async (select: string, wanted: string) => (await until(async () => (await picked(select)) === wanted)) || (await picked(select));
@@ -1227,6 +1227,35 @@ async function gateway({ page, check, has, gone, run, say }: Kit): Promise<void>
   check("the dialog for a new session says where prompts go once the gateway is picked", starts === "a@example.com" && quiet && (await has("#new-account-note", "Prompts and files go through gateway.example")) && (await has("#new-account-note", "no Auto there")), starts);
   await page.locator("#new-form button[type=submit]").click();
   check("and the session starts there on one of its models, asking first", (await has("#session-model", "made-up/large")) && (await becomes("#access-select", "Ask first")) === true);
+
+  const file = join(home, "config.json");
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  const router = config.accounts.find(({ id }: { id: string }) => id === "g");
+  const others = config.accounts.filter((account: object) => account !== router).map((account: object) => ({ ...account, failover: false }));
+  const restartWith = async (accounts: object[]) => {
+    writeFileSync(file, JSON.stringify({ ...config, accounts }));
+    await restart();
+    await reload();
+  };
+  const newest = () => store.listSessions().reduce((last, session) => (session.createdAt > last.createdAt ? session : last));
+  await restartWith([router, ...others]);
+  const known = store.listSessions().length;
+  await page.click("#new-session");
+  const made = await until(() => store.listSessions().length === known + 1);
+  check("with every login out of the pool and the gateway first in the list, New still starts on a login", made && newest().accountId === "a" && (await becomes("#account-select", "a@example.com")) === true && (await gone("#session-model")), newest().accountId);
+  await page.click("#new-session", { modifiers: ["Shift"] });
+  check("and so does the dialog", (await becomes("#new-account", "a@example.com")) === true && (await gone("#new-account-note")), await picked("#new-account"));
+  await page.click("#new-cancel");
+
+  await restartWith([router]);
+  await page.click("#new-session");
+  const refused = (await has("#new-error", "Pick the account to start one.")) && (await picked("#new-account")) === "Pick an account" && (await gone("#new-account-note"));
+  await page.locator("#new-form button[type=submit]").click();
+  await page.waitForTimeout(300);
+  check("with only the gateway left, New asks for the account and starts nothing", refused && (await has("#new-error", "Pick the account to start one.")) && store.listSessions().length === known + 1, await picked("#new-account"));
+  await pick("#new-account", "Gateway");
+  await page.locator("#new-form button[type=submit]").click();
+  check("and starts there once it is picked", (await until(() => store.listSessions().length === known + 2)) && newest().accountId === "g" && (await has("#session-model", "made-up/large")));
 }
 
 const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
