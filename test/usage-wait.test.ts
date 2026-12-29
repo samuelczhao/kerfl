@@ -7,6 +7,7 @@ import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine, type AdoptingDriver, type EngineOptions } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
 import type { Attachment, Driver, TurnOutcome, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines } from "./stop-engines.ts";
 
 const config: Config = {
   port: 0,
@@ -19,7 +20,9 @@ const config: Config = {
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-usage-"));
 const realPath = process.env.PATH;
-afterAll(() => {
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
   process.env.PATH = realPath;
   rmSync(folder, { recursive: true, force: true });
 });
@@ -62,6 +65,7 @@ function setup(script: Script, usageWait = QUICK, path = ":memory:") {
     },
   };
   const engine = new Engine(store, config, { claude, codex }, { usageWait });
+  engines.push(engine);
   const newSession = (title = "Night run", parentId: string | null = null) =>
     store.createSession({ title, cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access: "edit", parentId });
   const texts = (id: string) =>

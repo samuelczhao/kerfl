@@ -8,11 +8,16 @@ import { Engine, type EngineOptions } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access, Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines } from "./stop-engines.ts";
 
 const config: Config = { port: 0, accounts: [{ id: "claude-a", vendor: "claude", label: "Claude A" }] };
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-cards-"));
-afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
+  rmSync(folder, { recursive: true, force: true });
+});
 let databases = 0;
 const newDatabase = () => join(folder, `kerfl-${++databases}.sqlite`);
 
@@ -38,6 +43,7 @@ async function atWork(path = ":memory:", access: Access = "ask", options: Engine
     },
   };
   const engine = new Engine(store, config, { claude }, options);
+  engines.push(engine);
   const session = store.createSession({ title: "Release", cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: null, access });
   void engine.send(session.id, "ship it");
   await until(() => request !== null);

@@ -10,6 +10,7 @@ import { handleMcp } from "../src/server/mcp.ts";
 import { LEAD_GUIDANCE, SUB_GUIDANCE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines, untilStopped } from "./stop-engines.ts";
 
 const config: Config = {
   port: 0,
@@ -21,7 +22,9 @@ const config: Config = {
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-watch-"));
 const realPath = process.env.PATH;
-afterAll(() => {
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
   process.env.PATH = realPath;
   rmSync(folder, { recursive: true, force: true });
 });
@@ -31,7 +34,6 @@ const newDatabase = () => join(folder, `kerfl-${++databases}.sqlite`);
 const MINUTE = 60_000;
 const reply = (text: string): TurnResult => ({ outcome: { status: "ok" }, nativeSessionId: "native", text });
 const failure = (detail: string): TurnResult => ({ outcome: { status: "error", detail }, nativeSessionId: "native", text: "" });
-const never = () => new Promise<TurnResult>(() => {});
 
 /** An engine with a lead and one sub-session, whose agents answer by `script`. */
 function setup(script: (request: TurnRequest) => TurnResult | Promise<TurnResult>, path = ":memory:") {
@@ -39,6 +41,7 @@ function setup(script: (request: TurnRequest) => TurnResult | Promise<TurnResult
   const calls: TurnRequest[] = [];
   const claude: Driver = { vendor: "claude", runTurn: async (request) => (calls.push(request), script(request)) };
   const engine = new Engine(store, config, { claude });
+  engines.push(engine);
   const newSession = (title: string, parentId: string | null = null) =>
     store.createSession({ title, cwd: "/tmp", vendor: "claude", accountId: "claude-a", model: "opus", effort: "high", access: "ask", parentId });
   /** What reached a session from other sessions and from KerfL, oldest first. */
@@ -72,7 +75,7 @@ async function working(during: (request: TurnRequest) => void = () => {}) {
     if (asked.prompt.includes("[From KerfL")) return reply("Noted.");
     request = asked;
     during(asked);
-    return never();
+    return untilStopped(asked);
   });
   const lead = ctx.newSession("Lead");
   const sub = ctx.newSession("Audit", lead.id);
@@ -106,7 +109,7 @@ test("a sub-session a restart left for the user is told to its lead once, and th
   const path = newDatabase();
   const before = setup((request) => {
     if (request.prompt === "ship it") void before.engine.requestApproval(sub.id, "Bash", { command: "make deploy" }, request.signal);
-    return never();
+    return untilStopped(request);
   }, path);
   const lead = before.newSession("Lead");
   const sub = before.newSession("Deploy", lead.id);
@@ -150,7 +153,7 @@ test("a lead at work hears only of the cards that still wait once it can take me
   let finish = () => {};
   const ctx = setup((asked) => {
     if (asked.prompt.includes("[From KerfL")) return reply("Noted.");
-    return asked.prompt === "plan it" ? new Promise((resolve) => (finish = () => resolve(reply("Planned.")))) : never();
+    return asked.prompt === "plan it" ? new Promise((resolve) => (finish = () => resolve(reply("Planned.")))) : untilStopped(asked);
   });
   const lead = ctx.newSession("Lead");
   const sub = ctx.newSession("Audit", lead.id);
@@ -212,7 +215,7 @@ test("time the Mac slept, and time spent waiting on the user, do not count as qu
 });
 
 test("a main session has no lead to tell", async () => {
-  const ctx = setup(never);
+  const ctx = setup(untilStopped);
   const session = ctx.newSession("Main");
   void ctx.engine.send(session.id, "work");
   await until(() => ctx.calls.length === 1);
@@ -372,7 +375,7 @@ test("the lines Claude Code prints by the clock, while a command runs or the API
 
 test("a lead gone quiet is known to be so, and shows again once its agent does something", async () => {
   let request: TurnRequest | null = null;
-  const ctx = setup((asked) => ((request = asked), never()));
+  const ctx = setup((asked) => ((request = asked), untilStopped(asked)));
   const lead = ctx.newSession("Lead");
   void ctx.engine.send(lead.id, "run the night");
   await until(() => request !== null);

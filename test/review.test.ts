@@ -11,6 +11,7 @@ import { handleMcp } from "../src/server/mcp.ts";
 import { ANSWERS_REVIEW, parseReview, readVerdict, reviewStatus } from "../src/server/review.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, FinishVerdict, Review, Session, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines, untilStopped } from "./stop-engines.ts";
 
 const config: Config = {
   port: 0,
@@ -23,7 +24,9 @@ const config: Config = {
 
 const dir = mkdtempSync(join(tmpdir(), "kerfl-review-"));
 const realPath = process.env.PATH;
-afterAll(() => {
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
   process.env.PATH = realPath;
   rmSync(dir, { recursive: true, force: true });
 });
@@ -32,7 +35,6 @@ const newDatabase = () => join(dir, `kerfl-${++made}.sqlite`);
 
 type Turn = (request: TurnRequest, turn: number) => TurnResult | Promise<TurnResult>;
 const reply = (text: string): TurnResult => ({ outcome: { status: "ok" }, nativeSessionId: "native", text });
-const never = () => new Promise<TurnResult>(() => {});
 const MET: FinishVerdict = { met: true, missing: "" };
 
 const finding = (problem: string, severity = "important", file: string | null = "src/mean.ts", line = 2) => ({ severity, ...(file ? { file, line } : {}), problem });
@@ -56,6 +58,7 @@ function setup(build: Turn, review: Turn, options: EngineOptions = {}, store = n
   };
   const claude: Driver = { vendor: "claude", runTurn, reviewsWithCommands: true, judgeFinish: async () => verdicts.shift() ?? null };
   const engine = new Engine(store, config, { claude, codex: { vendor: "codex", runTurn } }, options);
+  engines.push(engine);
   const lead = store.listSessions().find((session) => !session.parentId) ?? store.createSession({ title: "Lead", cwd: dir, vendor: "claude", accountId: "claude-a", model: null, access: "auto" });
   return { store, engine, lead, built, reviewed, leadHeard };
 }
@@ -279,7 +282,7 @@ test("the review waits while the work is not over: blocked, waiting for a wake-u
 
 test("a restart in the middle of a review has the same reviewer go on, and a verdict it had already given counts", async () => {
   const path = newDatabase();
-  const first = setup(() => reply("Wrote mean()."), never, {}, new Store(path));
+  const first = setup(() => reply("Wrote mean()."), untilStopped, {}, new Store(path));
   const child = await start(first);
   await until(() => first.reviewed.length === 1);
   const [reviewer] = reviewersOf(first.store, child);
@@ -298,7 +301,7 @@ test("a restart in the middle of a review has the same reviewer go on, and a ver
 
 test("a verdict the reviewer gave just before the restart is read, and nothing is asked twice", async () => {
   const path = newDatabase();
-  const first = setup(() => reply("Wrote mean()."), never, {}, new Store(path));
+  const first = setup(() => reply("Wrote mean()."), untilStopped, {}, new Store(path));
   const child = await start(first);
   await until(() => first.reviewed.length === 1);
   const [reviewer] = reviewersOf(first.store, child);
@@ -314,13 +317,13 @@ test("a verdict the reviewer gave just before the restart is read, and nothing i
 
 test("a second restart during a review gives the review up, and the report goes out and says so", async () => {
   const path = newDatabase();
-  const first = setup(() => reply("Wrote mean()."), never, {}, new Store(path));
+  const first = setup(() => reply("Wrote mean()."), untilStopped, {}, new Store(path));
   const child = await start(first);
   await until(() => first.reviewed.length === 1);
-  const second = setup(never, never, {}, new Store(path));
+  const second = setup(untilStopped, untilStopped, {}, new Store(path));
   second.engine.recoverAfterRestart();
   await until(() => second.reviewed.length === 1);
-  const third = setup(never, never, {}, new Store(path));
+  const third = setup(untilStopped, untilStopped, {}, new Store(path));
   third.engine.recoverAfterRestart();
   await settle(third);
   expect(third.leadHeard).toHaveLength(1);
@@ -331,7 +334,7 @@ test("a second restart during a review gives the review up, and the report goes 
 
 test("a restart while the builder answers findings keeps the round", async () => {
   const path = newDatabase();
-  const first = setup((_, turn) => (turn === 1 ? reply("Wrote mean().") : never()), () => verdict(finding("mean([]) is NaN.")), {}, new Store(path));
+  const first = setup((request, turn) => (turn === 1 ? reply("Wrote mean().") : untilStopped(request)), () => verdict(finding("mean([]) is NaN.")), {}, new Store(path));
   await start(first);
   await until(() => first.built.length === 2);
   const again = setup(() => reply("Fixed."), () => verdict(finding("mean([]) is still NaN.")), {}, new Store(path));
@@ -344,7 +347,7 @@ test("a restart while the builder answers findings keeps the round", async () =>
 });
 
 test("reviewers count for no limit and stay out of what an agent sees of its family, at the deepest level too", async () => {
-  const ctx = setup(() => reply("Done."), never, { subSessionsAtOnce: 3 });
+  const ctx = setup(() => reply("Done."), untilStopped, { subSessionsAtOnce: 3 });
   for (let index = 0; index < 3; index++) await start(ctx, { title: `Part ${index}` });
   await until(() => ctx.reviewed.length === 3);
   // A sub-session whose work is being reviewed is at work, and its reviewer adds nothing to that.
@@ -370,7 +373,7 @@ test("reviewers count for no limit and stay out of what an agent sees of its fam
 });
 
 test("reviewers at work leave room for the sub-sessions of the one whose work they check", async () => {
-  const ctx = setup((request) => (request.prompt.includes("keep going") ? never() : reply("Done.")), never, { subSessionsAtOnce: 2 });
+  const ctx = setup((request) => (request.prompt.includes("keep going") ? untilStopped(request) : reply("Done.")), untilStopped, { subSessionsAtOnce: 2 });
   const child = await start(ctx);
   await until(() => ctx.reviewed.length === 1);
   for (let index = 0; index < 2; index++) await start(ctx, { title: `Part ${index}`, prompt: "keep going", review: false }, child);
