@@ -13,6 +13,7 @@ import { stopEarly } from "./early.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
+import type { PageReader } from "./page-reader.ts";
 import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
@@ -357,6 +358,8 @@ export interface EngineOptions {
   workFolder?: (cwd: string) => Promise<WorkFolder | null>;
   /** Computer use on this Mac, served to every session's agent. */
   computer?: Computer;
+  /** Reads web pages that need no sign-in, served to every session's agent. */
+  pages?: PageReader;
   /** Finds the Claude login that the user's Chrome is signed in to. Without it every session has only its own way there. */
   chrome?: ChromeFinder;
   /** Tells the user, and the sessions that ran into it, of a command-line sign-in that has run out. */
@@ -567,6 +570,10 @@ export class Engine {
 
   get computer(): Computer | null {
     return this.options.computer ?? null;
+  }
+
+  get pages(): PageReader | null {
+    return this.options.pages ?? null;
   }
 
   get notices(): Notices | null {

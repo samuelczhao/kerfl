@@ -9,12 +9,16 @@ const ACTING_RULES =
   "Never type passwords, codes or payment details.";
 
 /**
- * How every session's agent should use a browser and desktop apps. KerfL gives a session on any Claude login the tools of
+ * How every session's agent should read web pages, and use a browser and desktop apps. KerfL reads public pages and dev
+ * servers itself (see `PageReader`), gives a session on any Claude login the tools of
  * Claude in Chrome (see `CHROME_INSTRUCTIONS`), and serves its own computer-use tools for native apps.
  */
 const BROWSER_GUIDANCE =
-  `For a website, use Claude in Chrome (the claude-in-chrome tools, which are called ${CHROME_SERVER} in some sessions): it acts in the user's own Chrome, where they are signed in. ` +
-  "Do not open a separate browser with Playwright for a site that needs the user's sign-ins, since it has none of them; Playwright is for pages on this computer, such as a local dev server. " +
+  "To read a web page whose address you have and that needs no sign-in, such as documentation, an article or a public repository, use read_web_page (kerfl server): one call returns its text, faster and shorter than through a browser. Search with your own web search, not with it. " +
+  "When it says that a page needs the user's Chrome, go there with Claude in Chrome if the work needs the page, and do not try other ways around the refusal. " +
+  "To check your own work on a dev server on this computer, use it too: with steps it clicks, types and takes screenshots.\n\n" +
+  `For a website that needs the user's sign-in, or where you do more than read, use Claude in Chrome (the claude-in-chrome tools, which are called ${CHROME_SERVER} in some sessions): it acts in the user's own Chrome, where they are signed in. ` +
+  "Do not open a separate browser with Playwright for a site that needs the user's sign-ins, since it has none of them; Playwright is for what read_web_page cannot do on a page on this computer, such as a test in another browser. " +
   "If Claude in Chrome says the extension is not connected, stop there and tell the user that their Chrome is out of reach, and what it takes: Chrome open, with the Claude extension in it signed in to one of the Claude logins KerfL uses, whichever this session runs on. " +
   "KerfL looks for their Chrome again when your next turn starts.\n\n" +
   "For desktop apps on the user's Mac, such as Signal, Notes or Finder, use KerfL's computer_ tools (kerfl server). " +
@@ -122,7 +126,7 @@ export function sessionGuidance(session: Pick<Session, "parentId">, notifyUrl: s
  * full and once: Claude Code cuts a server's instructions at 4,096 characters, and Codex repeats them before each tool.
  */
 export const TOOL_SERVER_INSTRUCTIONS =
-  "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, notifications, showing the user files, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";
+  "KerfL's own tools: sub-sessions, the user's to-do list, wake-ups, notifications, showing the user files, reading web pages, their terminal, and desktop apps on their Mac. Your standing instructions say when to use them.";
 
 /**
  * What the browser tools say about themselves in a session that has them on another login, after what Claude Code's tool

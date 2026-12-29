@@ -6,7 +6,7 @@ import { KeepAwake } from "./awake.ts";
 import { relay } from "./chrome-relay.ts";
 import { ChromeLogins, RELAY_FLAG } from "./chrome.ts";
 import { importClaudeAppSessions, listClaudeAppSessions } from "./claude-app.ts";
-import { loadConfig, kerflHome } from "./config.ts";
+import { DEFAULT_PORT, loadConfig, kerflHome } from "./config.ts";
 import { startingModel } from "./defaults.ts";
 import { Computer, ScreenHelper } from "./computer.ts";
 import { claudeDriver } from "./drivers/claude.ts";
@@ -20,6 +20,8 @@ import { MacSleep } from "./mac-sleep.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
+import { READ_FLAG, readOnePage } from "./page-read.ts";
+import { PageReader } from "./page-reader.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { SignIns, signInViews } from "./sign-ins.ts";
@@ -29,8 +31,10 @@ import { clampSize, terminalText, Terminals, type TerminalSize } from "./termina
 import { TIDY_EVERY_MS, tidySubSessions } from "./tidy.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
 
-// In the app the engine is one compiled file, so it is also what passes a session's browser calls on. That never returns.
+// In the app the engine is one compiled file, so it is also what passes a session's browser calls on and
+// what reads one web page. Neither returns.
 if (process.argv[2] === RELAY_FLAG) await relay(process.argv[3] ?? null);
+if (process.argv[2] === READ_FLAG) await readOnePage();
 
 const config = loadConfig();
 const store = new Store(join(kerflHome(), "kerfl.sqlite"));
@@ -75,6 +79,7 @@ const signIns = new SignIns(store, {
 const engine = new Engine(store, config, drivers, {
   isMacBusy,
   computer,
+  pages: new PageReader([port, config.port, DEFAULT_PORT]),
   chrome: new ChromeLogins(config.accounts),
   notices,
   signIns,
