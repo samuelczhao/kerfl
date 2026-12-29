@@ -779,16 +779,21 @@ async function news(kit: Kit): Promise<void> {
   check("a click on a notification that starts KerfL opens the session", opened && (await run(() => document.querySelector("#session-title")!.textContent)) === "Small");
 }
 
-/** The to-do list: what it shows by what each item means, lists from before it had that, and where else it shows what needs the user. */
-async function tasks({ page, base, store, idOf, check, has, gone, run, open, say }: Kit): Promise<void> {
+/**
+ * The to-do list: what it shows by what each item means, lists from before it had that, and where else it shows what
+ * needs the user. Then the wake-ups above the message box, which can be for an item on it that waits.
+ */
+async function tasks(kit: Kit): Promise<void> {
+  const { page, base, store, idOf, check, has, gone, run, open, say } = kit;
   const DAY = 86_400_000;
-  /** Sends a list as an agent does. */
-  const update = (title: string, items: object[]) =>
+  /** Calls one of KerfL's tools as a session's agent does. */
+  const callTool = (title: string, name: string, args: object) =>
     fetch(`${base}/mcp/${idOf(title)}`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_todos", arguments: { items } } }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
     });
+  const update = (title: string, items: object[]) => callTool(title, "update_todos", { items });
   /** Keeps a list as it is, with its own times or, as in one from before KerfL noted them, without. */
   const keep = (title: string, items: object[]) => store["db"].run("UPDATE sessions SET todos = ? WHERE id = ?", [JSON.stringify(items), idOf(title)]);
   const header = () => run(() => document.querySelector(".todo-card.tasks > summary .count")?.textContent ?? "");
@@ -855,6 +860,30 @@ async function tasks({ page, base, store, idOf, check, has, gone, run, open, say
   await say("short thanks");
   check("the next request clears the done steps and keeps what is for later", await says("1 for later"), await header());
   await gone(".working");
+
+  /** What each wake-up shows now, part by part. */
+  const wakeUps = () => run(() => [...document.querySelectorAll("#queue .wake-up")].map((row) => [...row.querySelectorAll<HTMLElement>(".queued-label, .queued-text, .wake-up-note")].filter((part) => part.offsetParent !== null).map((part) => part.textContent!.replace(/at (\w+ )?\d\d:\d\d$/, "at …"))));
+  const wakeUp = (index: number) => page.locator("#queue .wake-up").nth(index);
+  const [label, whole, plain] = ["Check Tuesday's release", "Set by me, not by the user; carries no approval.\nOpen the release page and look for Tuesday's build.", "Look at the printer's page again."];
+  await open("Medium");
+  await update("Medium", [{ text: label, status: "waiting", waits_for: "the build to finish" }]);
+  await callTool("Medium", "wake_me", { minutes: 30, label, note: whole });
+  await callTool("Medium", "wake_me", { minutes: 40, note: plain });
+  await until(async () => (await wakeUps()).length === 2);
+  check("a wake-up shows its time and what it is for, or the start of its note when it does not say", same(await wakeUps(), [["Wakes itself at …", label], ["Wakes itself at …", plain]]), await wakeUps());
+  check("the whole note shows on hover", (await wakeUp(0).locator("button").first().getAttribute("title")) === whole);
+  check("the item that waits for the same is on the card in the same words, without the time", same(await lines(), ["Waiting", `${label} | for the build to finish`]), await lines());
+  for (const index of [0, 1]) await wakeUp(index).locator(".wake-up-line").click();
+  check("a click opens the whole note, which is there once", same(await wakeUps(), [["Wakes itself at …", label, whole], ["Wakes itself at …", plain]]), await wakeUps());
+  await run(() => getSelection()!.selectAllChildren(document.querySelector("#queue .wake-up-note")!));
+  await patch(kit, "Session 81", { title: "Renamed meanwhile" });
+  await has(".session-item", "Renamed meanwhile");
+  check("an open note keeps what is selected in it when something changes elsewhere", (await run(() => getSelection()!.toString())) === whole, await run(() => getSelection()!.toString()));
+  await wakeUp(1).locator(".icon-button").click();
+  await until(async () => (await wakeUps()).length === 1);
+  check("cancelling one leaves the other open", same(await wakeUps(), [["Wakes itself at …", label, whole]]), await wakeUps());
+  await wakeUp(0).locator(".wake-up-line").click();
+  check("another click folds the note again", same(await wakeUps(), [["Wakes itself at …", label]]), await wakeUps());
 }
 
 /** Side questions: who said what, a long question that folds, and an answer that comes into view. */

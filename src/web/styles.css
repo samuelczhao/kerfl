@@ -2619,6 +2619,46 @@ dialog select {
   white-space: nowrap;
 }
 
+.wake-up {
+  flex-wrap: wrap;
+  padding-left: 8px;
+}
+
+.wake-up-line {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.wake-up-line svg {
+  width: 14px;
+  height: 14px;
+  margin-right: -2px;
+  color: var(--muted);
+}
+
+.wake-up-line[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.wake-up-note {
+  flex-basis: 100%;
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 6px 4px 20px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .queued-now {
   flex: none;
   padding: 3px 9px;

@@ -145,6 +145,12 @@ const TOOLS = [
       type: "object",
       properties: {
         minutes: { type: "number", description: `How many minutes from now, from 1 to ${MAX_WAKE_MINUTES} (a day).` },
+        label: {
+          type: "string",
+          description:
+            "What the wake-up is for, in two to six words for the user, such as \"Check Tuesday's release\". Always give one: the user reads it beside the time, and without it " +
+            "sees the first words of your note, which seldom say what it is for. Leave the time out. If an item on the to-do list waits for the same thing, use that item's words.",
+        },
         note: { type: "string", description: "What to do then, written for yourself: what you wait on, how to check it, and what comes next." },
       },
       required: ["minutes", "note"],
@@ -224,7 +230,12 @@ const TOOLS = [
             properties: {
               text: { type: "string", description: "The step, in a few words." },
               status: { type: "string", enum: [...TODO_STATUSES] },
-              waits_for: { type: "string", description: "For a waiting step only: what or whom it waits for, or until when, such as \"for the printer's price\" or \"until Tuesday 10:00\"." },
+              waits_for: {
+                type: "string",
+                description:
+                  "For a waiting step only: what or whom it waits for, or until when, such as \"for the printer's price\" or \"until Tuesday 10:00\". " +
+                  "If you set a wake-up to look at it, say what it waits for and not when you wake, which the user sees already, and give the step and the wake-up's label the same words.",
+              },
             },
             required: ["text", "status"],
           },
@@ -418,7 +429,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   }
   if (name === "list_sessions") return text(JSON.stringify(engine.family(sessionId).map(({ activity: _activity, ...member }) => member), null, 2));
   if (name === "wake_me") {
-    const wakeUp = engine.wakeMe(sessionId, Number(args.minutes), typeof args.note === "string" ? args.note : "");
+    const wakeUp = engine.wakeMe(sessionId, Number(args.minutes), typeof args.note === "string" ? args.note : "", typeof args.label === "string" ? args.label : "");
     return text(`Set. Your note arrives at ${clock(wakeUp.at)}. End your turn when there is nothing else to do until then.`);
   }
   if (name === "notify") {

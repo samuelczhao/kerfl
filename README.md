@@ -537,8 +537,9 @@ as quiet. The times are `QUIET_NOTICE_MS` and `QUIET_IN_STEP_NOTICE_MS` in `src/
 **Wake-ups.** With `wake_me`, any session can have KerfL send it a note up to a day later, for example to check a CI run.
 It arrives as a message marked as the session's own wake-up and starts a turn if the session is idle. Claude Code's own
 wake-ups need a process that keeps running, which KerfL does not have between turns. A session can have five set at
-once. They show above the message box, where you can cancel each one; `/stop` clears them all, and so does Stop during
-a turn. They survive a restart of the engine.
+once. They show above the message box, each with its time and a few words from the agent on what it is for, or the start of
+the note when the agent gave none. Hover over one or click it for the whole note. You can cancel each one there; `/stop`
+clears them all, and so does Stop during a turn. They survive a restart of the engine.
 
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
