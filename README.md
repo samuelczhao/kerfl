@@ -812,8 +812,9 @@ same thing. KerfL tells you once instead: a notice above every session says whic
   something else runs in that shell, KerfL types nothing and says so.
 - **The sessions** that ran into it hear that you know. They are told to carry on with what does not need the sign-in and to say
   in their report what waits for it.
-- **When it works again** the notice goes, and those sessions hear that too. One that had stopped starts a turn and goes on by
-  itself, unless you stopped or archived it meanwhile.
+- **When it works again** the notice goes, and those sessions hear that too. One whose turn had ended starts a new one and goes
+  on by itself, unless you stopped or archived it meanwhile. One you stopped hears no more of the sign-in until it runs into it
+  again.
 - **Closing the notice** hides it in this window. It stays in the [morning report](#morning-report) until the sign-in works.
 
 **How KerfL knows:** it looks for the AWS CLI's words, "Your session has expired. Please reauthenticate using 'aws login'", and

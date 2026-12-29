@@ -17,7 +17,7 @@ import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
-import type { SignIns } from "./sign-ins.ts";
+import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { carriedOver } from "./todos.ts";
@@ -915,13 +915,14 @@ export class Engine {
 
   /**
    * Stops the running turn, or the wait for usage it is in, and clears what would start the next one: the wake-ups the
-   * session has set, and the news that a sign-in it was told of works again.
+   * session has set, and the news of a sign-in, both what waits for this turn to end and what is still to come.
    */
   stop(sessionId: string): void {
     this.interrupt(sessionId);
     const wakeUps = this.wakeUps(sessionId);
     for (const wakeUp of wakeUps) this.store.deleteWakeUp(wakeUp.id);
     this.options.signIns?.forget(sessionId);
+    this.dropFromInbox(sessionId, isSignInNote);
     if (wakeUps.length > 0) this.changed();
   }
 

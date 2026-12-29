@@ -114,6 +114,13 @@ function worksAgainNote({ name }: SignInView): string {
   return `[From KerfL: the ${name} sign-in works again. Carry on with what waited for it.]`;
 }
 
+const SIGN_IN_NOTE = /^\[From KerfL: the [^\]\n]+ sign-in (on this Mac has run out|works again)\. /;
+
+/** Whether what waits to go to a session is a line of KerfL's about a sign-in. What another session sends starts otherwise. */
+export function isSignInNote(text: string): boolean {
+  return SIGN_IN_NOTE.test(text);
+}
+
 /** What a command came to: whether it succeeded, and what it printed. Null when it could not run or took too long. */
 export type Ran = { ok: boolean; out: string; err: string } | null;
 

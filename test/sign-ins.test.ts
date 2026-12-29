@@ -6,7 +6,7 @@ import { ClaudeStream } from "../src/server/drivers/claude.ts";
 import { CodexStream } from "../src/server/drivers/codex.ts";
 import { Engine } from "../src/server/engine.ts";
 import { morningReport } from "../src/server/morning-report.ts";
-import { CHECK_EVERY_MS, signedOut, SignIns, signInViews, WATCH_SHELL_MS, type Ran } from "../src/server/sign-ins.ts";
+import { CHECK_EVERY_MS, isSignInNote, signedOut, SignIns, signInViews, WATCH_SHELL_MS, type Ran } from "../src/server/sign-ins.ts";
 import { Store } from "../src/server/store.ts";
 import type { AgentEvent, TurnRequest } from "../src/server/types.ts";
 
@@ -323,7 +323,12 @@ function engineWith(steers = true) {
     signIns.look();
     await Bun.sleep(5);
   };
-  return { ...base, engine, session, prompts, steered, notes, renew, end: () => release.resolve() };
+  /** Ends the turns that wait; one that starts later waits again. */
+  const end = () => {
+    release.resolve();
+    release = Promise.withResolvers<void>();
+  };
+  return { ...base, engine, session, prompts, steered, notes, renew, end };
 }
 
 test("the agent is told in the middle of its turn, and a turn starts for it once the sign-in works again", async () => {
@@ -367,6 +372,67 @@ test("a session the user stopped, archived or deleted is not started again by th
   await engine.deleteSession(deleted);
   await renew();
   expect(prompts).toHaveLength(3);
+});
+
+test("stopping an agent that takes nothing in the middle of a turn drops the news that waited for its end", async () => {
+  const { engine, session, prompts, notes, end } = engineWith(false);
+  const id = session();
+  const turn = engine.send(id, "deploy");
+  await Bun.sleep(5);
+  expect(engine.hasMessagesWaiting(id)).toBe(true);
+  engine.stop(id);
+  await turn;
+  await Bun.sleep(5);
+  expect([prompts, notes(id), engine.hasMessagesWaiting(id)]).toEqual([["deploy"], [], false]);
+  end();
+});
+
+test("and so it does when the sign-in came to work again during that turn", async () => {
+  const { engine, session, store, prompts, notes, renew, end } = engineWith(false);
+  const id = session();
+  const told = engine.send(id, "deploy");
+  await Bun.sleep(5);
+  end();
+  await told;
+  await Bun.sleep(5);
+  expect(notes(id)).toEqual([expect.stringContaining("the AWS sign-in on this Mac has run out")]);
+  const stopped = engine.send(id, "deploy again");
+  await Bun.sleep(5);
+  await renew();
+  expect(store.waitingLists("inbox").get(id)).toEqual([expect.stringContaining("the AWS sign-in works again")]);
+  engine.stop(id);
+  await stopped;
+  await Bun.sleep(5);
+  expect([prompts.length, notes(id).length, engine.hasMessagesWaiting(id)]).toEqual([3, 1, false]);
+});
+
+test("what another session sent meanwhile still goes to a stopped session, without the news", async () => {
+  const { engine, session, notes } = engineWith(false);
+  const lead = session();
+  const id = session({ parentId: lead });
+  const turn = engine.send(id, "deploy");
+  await Bun.sleep(5);
+  engine.sendBetween(lead, id, "Do the docs first.");
+  engine.stop(id);
+  await turn;
+  await Bun.sleep(5);
+  expect(notes(id)).toEqual(['[Message from the parent session "Work"]\nDo the docs first.']);
+});
+
+test("both lines are known as news of a sign-in, also for a profile, and a message that quotes one is not", async () => {
+  const { failed, look, aws, clock, told } = setup();
+  aws.answers.staging = EXPIRED;
+  await failed("one");
+  await failed("one", "staging");
+  aws.answers[""] = aws.answers.staging = WORKS;
+  clock.now += CHECK_EVERY_MS;
+  await look();
+  const lines = told.map((line) => line.slice("one: ".length));
+  expect(lines).toHaveLength(4);
+  for (const line of lines) {
+    expect(isSignInNote(line)).toBe(true);
+    expect(isSignInNote(`[Message from the parent session "Work"]\n${line}`)).toBe(false);
+  }
 });
 
 test("a turn stopped before the check has answered is told nothing", async () => {
