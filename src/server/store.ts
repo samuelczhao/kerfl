@@ -247,16 +247,29 @@ export class Store {
     this.db.query("UPDATE sessions SET review = ? WHERE id = ?").run(JSON.stringify(review), id);
   }
 
-  /** Replaces a session's to-do list, and returns it with the time each item's status last changed. */
+  /** Replaces a session's to-do list, and returns it with the time each item's status last changed and where it was asked. */
   setTodos(id: string, steps: TodoStep[], now = Date.now()): TodoItem[] {
-    const items = withSince(this.getTodos(id), steps, now);
+    return this.keepTodos(id, withSince(this.getTodos(id), steps, now, this.lastSeq(id)));
+  }
+
+  private keepTodos(id: string, items: TodoItem[]): TodoItem[] {
     this.db.query("UPDATE sessions SET todos = ? WHERE id = ?").run(JSON.stringify(items), id);
     return items;
   }
 
+  /** A session's to-do list. An item from before KerfL noted where it was asked was asked after the last message of that time. */
   getTodos(id: string): TodoItem[] {
     const row = this.db.query("SELECT todos, updated_at FROM sessions WHERE id = ?").get(id) as { todos: string | null; updated_at: number } | null;
-    return row ? readTodos(row.todos, row.updated_at) : [];
+    if (!row) return [];
+    return readTodos(row.todos, row.updated_at).map((item) => (item.status === "needs_user" && item.askedAfter === undefined ? { ...item, askedAfter: this.lastSeqAt(id, item.since) } : item));
+  }
+
+  /** What on a session's list needs the user and its lead was not told of. From then on it counts as told. */
+  takeForLead(id: string): TodoItem[] {
+    const items = this.getTodos(id);
+    const untold = items.filter((item) => item.status === "needs_user" && !item.leadTold);
+    if (untold.length > 0) this.keepTodos(id, items.map((item) => (untold.includes(item) ? { ...item, leadTold: true } : item)));
+    return untold;
   }
 
   /** What waits for the user on the to-do lists of all sessions, by session. */
@@ -356,6 +369,11 @@ export class Store {
 
   lastSeq(sessionId: string): number {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
+  }
+
+  /** The number of the last message a session had at `at`, in ms; 0 when there was none. */
+  private lastSeqAt(sessionId: string, at: number): number {
+    return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ? AND created_at <= ?").get(sessionId, at) as { seq: number }).seq;
   }
 
   /** Records something the agent added to the conversation, placed after the session's latest message. */

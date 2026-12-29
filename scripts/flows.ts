@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -41,6 +41,19 @@ interface Kit {
 
 const patch = (kit: Kit, title: string, change: object) =>
   fetch(`${kit.base}/api/sessions/${kit.idOf(title)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
+
+/** Calls one of KerfL's tools as a session's agent does, and returns what the agent hears. */
+async function callTool(kit: Kit, title: string, name: string, args: object): Promise<string> {
+  const answer = await fetch(`${kit.base}/mcp/${kit.idOf(title)}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  });
+  return ((await answer.json()) as { result: { content: { text: string }[] } }).result.content[0]!.text;
+}
+
+/** Keeps a to-do list as it is, with its own times or, as in one from before KerfL noted them, without. */
+const keepTodos = (kit: Kit, title: string, items: object[]) => kit.store["db"].run("UPDATE sessions SET todos = ? WHERE id = ?", [JSON.stringify(items), kit.idOf(title)]);
 
 /** Waits up to ten seconds for something to become true, and says whether it did. */
 async function until(ok: () => boolean | Promise<boolean>): Promise<boolean> {
@@ -788,23 +801,15 @@ async function news(kit: Kit): Promise<void> {
 async function tasks(kit: Kit): Promise<void> {
   const { page, base, store, idOf, check, has, gone, run, open, say } = kit;
   const DAY = 86_400_000;
-  /** Calls one of KerfL's tools as a session's agent does. */
-  const callTool = (title: string, name: string, args: object) =>
-    fetch(`${base}/mcp/${idOf(title)}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
-    });
-  const update = (title: string, items: object[]) => callTool(title, "update_todos", { items });
-  /** Keeps a list as it is, with its own times or, as in one from before KerfL noted them, without. */
-  const keep = (title: string, items: object[]) => store["db"].run("UPDATE sessions SET todos = ? WHERE id = ?", [JSON.stringify(items), idOf(title)]);
+  const update = (title: string, items: object[]) => callTool(kit, title, "update_todos", { items });
+  const keep = (title: string, items: object[]) => keepTodos(kit, title, items);
   const header = () => run(() => document.querySelector(".todo-card.tasks > summary .count")?.textContent ?? "");
   const says = (words: string) => until(async () => (await header()) === words);
   /** The lines of the open card from top to bottom, without what is folded away. */
   const lines = () => run(() => [...document.querySelectorAll<HTMLElement>(".todo-card.tasks :is(.label, li, .todo-fold > summary)")].filter((node) => node.offsetParent !== null && node.getClientRects().length > 0 && !node.closest(".todo-fold:not([open]) > :not(summary)")).map((node) => [...node.children].map((part) => part.textContent).filter(Boolean).join(" | ") || node.textContent!));
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-  const item = { text: "Pick a colour", status: "needs_user" };
+  const item = { text: "Pick a colour", status: "needs_user", detail: "Green or blue for the header?" };
   keep("Small", [{ text: "Read the times", status: "done" }, { text: "Check the import", status: "in_progress" }, { text: "Write the help page", status: "pending" }]);
   keep("Medium", [{ ...item, since: Date.now() - 3.5 * DAY }]);
   store["db"].run("UPDATE sessions SET updated_at = ? WHERE id = ?", [Date.now() - 2.5 * DAY, idOf("Small")]);
@@ -818,7 +823,7 @@ async function tasks(kit: Kit): Promise<void> {
   const shown = ["Needs you", "Pick a colour", "Fill in the missing times | started, not running", "Write the help page | 2 days", "Waiting", "Order the samples | for the printer's price", "1 for later", "1 done"];
   check("the card has what needs the user first, then the steps, then what waits, with the rest folded", (await says("1 needs you · 2 to do · 1 waiting")) && same(await lines(), shown), [await header(), await lines()]);
   await page.locator(".todo-fold > summary", { hasText: "1 for later" }).click();
-  await update("Small", all.map((step) => (step === item ? { text: "Pick another colour", status: "needs_user" } : step)));
+  await update("Small", all.map((step) => (step === item ? { ...item, text: "Pick another colour" } : step)));
   check("a fold the user opened stays open when the agent sends the list again", (await has(".todos li", "Pick another colour")) && (await has(".todos li.later", "Tidy the notes")) && !(await lines()).includes("Read the times"), await lines());
   await update("Small", all);
 
@@ -854,7 +859,7 @@ async function tasks(kit: Kit): Promise<void> {
   await entry.waitFor();
   const inReport = await entry.innerText();
   check("the morning report has it under the session's name", (await entry.getAttribute("data-group")) === "needs_you" && inReport.includes("Has something for you to do.") && inReport.includes("Pick a colour") && inReport.includes("Waiting: Order the samples, for the printer's price."), inReport);
-  check("and one from before the report's start after the entries", await has("#report-list > .attention-row", "MediumHas something for you to do. Pick a colour. Since "), await page.locator("#report-list").innerText());
+  check("and one from before the report's start after the entries", (await has("#report-list > .attention-row", "MediumHas something for you to do. Since ")) && (await has("#report-list > .todos .todo-line", "Pick a colour")), await page.locator("#report-list").innerText());
   await page.keyboard.press("Escape");
 
   await update("Small", [{ text: "Read the times", status: "done" }, { text: "Tidy the notes", status: "later" }]);
@@ -869,8 +874,8 @@ async function tasks(kit: Kit): Promise<void> {
   const [label, whole, plain] = ["Check Tuesday's release", "Set by me, not by the user; carries no approval.\nOpen the release page and look for Tuesday's build.", "Look at the printer's page again."];
   await open("Medium");
   await update("Medium", [{ text: label, status: "waiting", waits_for: "the build to finish" }]);
-  await callTool("Medium", "wake_me", { minutes: 30, label, note: whole });
-  await callTool("Medium", "wake_me", { minutes: 40, note: plain });
+  await callTool(kit, "Medium", "wake_me", { minutes: 30, label, note: whole });
+  await callTool(kit, "Medium", "wake_me", { minutes: 40, note: plain });
   await until(async () => (await wakeUps()).length === 2);
   check("a wake-up shows its time and what it is for, or the start of its note when it does not say", same(await wakeUps(), [["Wakes itself at …", label], ["Wakes itself at …", plain]]), await wakeUps());
   check("the whole note shows on hover", (await wakeUp(0).locator("button").first().getAttribute("title")) === whole);
@@ -1258,7 +1263,158 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   check("and starts there once it is picked", (await until(() => store.listSessions().length === known + 2)) && newest().accountId === "g" && (await has("#session-model", "made-up/large")));
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, side, away, signin, gateway };
+/** Twenty seconds of silence as a WAV file, which both browsers play. */
+function silence(): Uint8Array {
+  const rate = 8000;
+  const samples = 20 * rate;
+  const file = Buffer.alloc(44 + samples, 128);
+  file.write("RIFF", 0);
+  file.writeUInt32LE(36 + samples, 4);
+  file.write("WAVEfmt ", 8);
+  file.writeUInt32LE(16, 16);
+  file.writeUInt16LE(1, 20);
+  file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(rate, 24);
+  file.writeUInt32LE(rate, 28);
+  file.writeUInt16LE(1, 32);
+  file.writeUInt16LE(8, 34);
+  file.write("data", 36);
+  file.writeUInt32LE(samples, 40);
+  return file;
+}
+
+/** What needs the user on a to-do list: opening an item, all it carries, the way to where it was asked, and the ways to it from outside the session. */
+async function asks(kit: Kit): Promise<void> {
+  const { page, base, home, store, idOf, check, has, gone, run, open, say, reload, restart } = kit;
+  const update = (items: object[], title = "Small") => callTool(kit, title, "update_todos", { items });
+  const line = (text: string) => page.locator(".todo-card.tasks .todo-line", { hasText: text });
+  const isOpen = async (text: string) => (await line(text).getAttribute("aria-expanded")) === "true";
+  const about = page.locator(".todo-about");
+  /** The message marked as the place where an item was asked, and whether its start is on screen. */
+  const marked = () =>
+    run(() => {
+      const node = document.querySelector<HTMLElement>("#transcript > .asked-here");
+      const view = document.querySelector("#scroll")!.getBoundingClientRect();
+      const top = node?.getBoundingClientRect().top ?? 0;
+      return node && { seq: Number(node.dataset.seq), inView: top >= view.top && top < view.bottom };
+    });
+  const showsAsked = async (seq: number) => {
+    await page.locator(".todo-about .asked").first().click();
+    const place = await marked();
+    return place?.seq === seq && place.inView ? true : place;
+  };
+
+  const old = store.listMessages(idOf("Medium")).filter(({ role }) => role === "assistant")[20]!;
+  keepTodos(kit, "Medium", [{ text: "Look it over", status: "needs_user", since: old.createdAt - 1 }, { text: "Build it", status: "pending", since: Date.now() }]);
+  await reload();
+  await open("Medium");
+  const heights = await run(() => [...document.querySelectorAll(".todos > li")].map((row) => row.getBoundingClientRect().height));
+  check("closed, an item for the user is no higher than any other", heights.length === 2 && heights[0] === heights[1] && (await about.count()) === 0, heights);
+  await line("Look it over").click();
+  check("an item from before with nothing but its line opens too, and says so", (await isOpen("Look it over")) && (await has(".todo-about", "Its agent wrote no more than this line.")));
+  check("and leads to where it was asked, far up in the conversation", (await showsAsked(old.seq)) === true, [await marked(), old.seq]);
+  check("the mark goes away by itself", await until(async () => (await marked()) === null));
+  await line("Look it over").click();
+  check("a second click closes it", await gone(".todo-about"));
+
+  const file = (name: string) => join(home, name);
+  writeFileSync(file("voice.wav"), silence());
+  writeFileSync(file("cover.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  writeFileSync(file("notes.md"), "# What changed\n\nThe cover is green now.");
+  writeFileSync(file("draft.mp4"), "made up");
+  writeFileSync(file("other.png"), "made up");
+  const item = {
+    text: "Pick the cover",
+    status: "needs_user",
+    detail: "Listen to the voice and pick a cover.\nI recommend <b>green</b>. After that I print it.",
+    links: [{ label: "The <i>shop</i>", url: "https://shop.example/covers" }, { label: "The order", url: "https://shop.example/order" }],
+    files: ["voice.wav", "cover.png", "notes.md"].map(file),
+    answers: ["The green one", "The blue one", "Neither"],
+  };
+  const served = async (name: string) => (await fetch(`${base}/api/sessions/${idOf("Small")}/files${file(name)}`)).status;
+  await open("Small");
+  const refused = await update([{ text: "Look at the new version", status: "needs_user" }]);
+  check("an item that says nothing is refused and the agent hears what to add", refused.includes("does not say what they need for it. Add detail") && (await gone(".todo-card.tasks")), refused);
+  await say("slowly now, a short one");
+  await has(".msg.user", "slowly now, a short one");
+  const asked = store.lastSeq(idOf("Small"));
+  await update([item, { text: "Print it", status: "in_progress" }]);
+  await has(".msg.assistant", "A short answer.");
+  await gone(".working");
+  check("only a listed file is served", (await served("voice.wav")) === 200 && (await served("other.png")) === 404);
+
+  await line("Pick the cover").focus();
+  await page.keyboard.press("Enter");
+  check("the keyboard opens an item and stays on it", (await isOpen("Pick the cover")) && (await run(() => document.activeElement?.matches(".todo-line") ?? false)));
+  check("what an agent wrote shows as text, never as markup", (await about.locator(".detail").textContent()) === item.detail && (await about.locator(".todo-link .words").first().textContent()) === "The <i>shop</i>" && (await about.locator("b, i").count()) === 0);
+  check("its picture shows", await until(() => run(() => (document.querySelector<HTMLImageElement>(".todo-about img")?.naturalWidth ?? 0) > 0)));
+  const plays = () => run(() => {
+    const player = document.querySelector<HTMLAudioElement & { kept?: boolean }>(".todo-about audio")!;
+    return Boolean(player.kept) && !player.paused && player.currentTime > 0;
+  });
+  await run(async () => {
+    const player = document.querySelector<HTMLAudioElement & { kept?: boolean }>(".todo-about audio")!;
+    Object.assign(player, { kept: true, muted: true });
+    await player.play();
+  });
+  check("its sound plays", await until(plays));
+  await update([{ text: "Pick the paper", status: "needs_user", detail: "Matt or glossy?" }, item, { text: "Print it", status: "done" }]);
+  check("and plays on while the agent changes the list around it", (await has(".todo-line", "Pick the paper")) && (await plays()) && (await isOpen("Pick the cover")));
+  await run(() => document.querySelector<HTMLAudioElement>(".todo-about audio")!.pause());
+  await about.locator(".sent-file-head", { hasText: "notes.md" }).click();
+  check("its document opens in the side panel", await has("#panel .file-body", "The cover is green now."));
+
+  const links = await run(() => {
+    const clicked: string[] = [];
+    addEventListener("click", (event) => (event.preventDefault(), clicked.push((event.target as Element).closest("a")!.href)), { capture: true, once: true });
+    const [link] = document.querySelectorAll<HTMLAnchorElement>(".todo-about .todo-link");
+    link!.click();
+    return { clicked, target: link!.target, rel: link!.rel, words: link!.textContent };
+  });
+  check("a link opens its page in the browser and names the site", links.clicked[0] === item.links[0]!.url && links.target === "_blank" && links.rel === "noreferrer" && links.words === "The <i>shop</i> shop.example", links);
+  check("the reply that asked is where it leads", (await showsAsked(asked + 1)) === true, [await marked(), asked + 1]);
+
+  await update([{ ...item, detail: "I now recommend blue. After that I print it." }]);
+  await has(".todo-about .detail", "I now recommend blue.");
+  await say("ask me");
+  await has(".approval", "touch approved.txt");
+  await about.locator("button", { hasText: "The green one" }).click();
+  check("a ready answer is sent as the user's message, word for word", await until(() => store.listMessages(idOf("Small")).some(({ role, text }) => role === "user" && text === "The green one")));
+  check("it answers no card", (await page.locator(".approval").count()) === 1);
+  check("and it is sent once", (await has(".todo-about .answered", "You answered “The green one”.")) && (await about.locator(".choices").count()) === 0);
+  await page.locator(".approval button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
+
+  await update([{ ...item, detail: "Here is a draft of the back.", files: [file("draft.mp4")] }]);
+  await open("Medium");
+  rmSync(file("draft.mp4"));
+  // The page reads the sessions again a moment after a change, which must not fall into the restart.
+  await page.waitForTimeout(500);
+  await restart();
+  await reload();
+  const dot = page.locator(".session-item", { hasText: "Small" }).first().locator(".dot.amber");
+  await dot.click();
+  await has("#session-title", "Small");
+  check("the amber dot opens the session with the item open", (await until(() => isOpen("Pick the cover"))) && (await line("Pick the cover").evaluate((node: Element) => node.getBoundingClientRect().bottom < innerHeight && node.getBoundingClientRect().top > 0)));
+  check("a file that is gone says so, and the explanation still shows", (await has(".todo-about .sent-file.gone", "draft.mp4 is no longer there.")) && (await has(".todo-about .detail", "Here is a draft of the back.")) && (await about.locator("video").count()) === 0);
+  check("where it was asked is still known after a restart", (await showsAsked(asked + 1)) === true, [await marked(), asked + 1]);
+
+  await open("Medium");
+  await page.locator(".attention-row", { hasText: "Needs you: Pick the cover" }).click();
+  check("so does its row among what needs attention", (await has("#session-title", "Small")) && (await until(() => isOpen("Pick the cover"))));
+  await line("Pick the cover").click();
+  await open("Medium");
+  await page.keyboard.press("Meta+j");
+  const inReport = page.locator("#report-list li.needs_user", { hasText: "Pick the cover" });
+  await inReport.waitFor();
+  check("the morning report has the explanation and the first link", (await inReport.innerText()).includes("Here is a draft of the back.") && (await inReport.locator("a").count()) === 1 && (await inReport.locator("a").getAttribute("href")) === item.links[0]!.url, await inReport.innerText());
+  await inReport.locator(".todo-line").click();
+  check("a click on its line there opens the session with the item open", (await has("#session-title", "Small")) && (await gone("#report-view")) && (await until(() => isOpen("Pick the cover"))));
+  await update([{ text: "Print it", status: "done" }]);
+  check("once it is off the list nothing of it is left, nor are its files served", (await gone(".todo-about")) && (await served("cover.png")) === 404);
+}
+
+const PARTS = { talk, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

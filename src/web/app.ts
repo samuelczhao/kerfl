@@ -8,13 +8,14 @@ import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../
 import type { Refusal } from "../server/notices.ts";
 import type { SignInView } from "../server/sign-ins.ts";
 import type { Notice } from "../server/store.ts";
-import { waitWords } from "../server/todos.ts";
-import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
+import { waitWords, webAddress } from "../server/todos.ts";
+import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
 import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
 import { settledEnd } from "./settled.ts";
+import { updateParts } from "./parts.ts";
 import { forUserWords, standsFor, todoCounts } from "./todo-words.ts";
 import { mountTerminal, type TerminalView } from "./terminal.ts";
 
@@ -235,6 +236,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return node;
 }
 
+const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
+
 /**
  * Shows `rows` in `parent`, leaving a row that is there already as it is: it needs no new layout, and a click on it is
  * not lost. A row's attributes must tell apart all that its listeners act on.
@@ -367,6 +370,10 @@ function sessionItem(session: SessionRow, depth: number, children: SessionRow[])
   } else if (session.forUser.length > 0 && !session.archivedAt) {
     const dot = el("span", "dot amber");
     dot.title = `Needs you: ${forUserWords(session.forUser)}`;
+    dot.addEventListener("click", (event) => {
+      event.stopPropagation();
+      void openTodo(session.id, session.forUser[0]!);
+    });
     item.append(dot);
   }
   item.addEventListener("click", () => void openSession(session.id));
@@ -1981,6 +1988,8 @@ interface AttentionItem {
   session: SessionRow;
   /** The session to open: the main session, or the sub-session where the user has to act. */
   open: string;
+  /** The item on that session's to-do list to open with it, by its words. */
+  todo?: string;
   reason: string;
   tone: "amber" | "red" | "blue" | "waiting_for_usage";
   rank: number;
@@ -2009,7 +2018,7 @@ function attentionItems(): AttentionItem[] {
     const main = mainSessionOf(session, byId);
     const sub = main.id === session.id ? null : `Its sub-session “${session.title}”`;
     const lastSeen = Math.max(seen[session.id] ?? 0, session.importedUntil ?? 0);
-    const add = (reason: string, tone: AttentionItem["tone"], rank: number, at: number) => items.push({ session: main, open: session.id, reason, tone, rank, at });
+    const add = (reason: string, tone: AttentionItem["tone"], rank: number, at: number, todo?: string) => items.push({ session: main, open: session.id, todo, reason, tone, rank, at });
     if (session.activity === "waiting_for_approval") {
       const tool = session.approval ? toolTitle(session.approval) : "a tool";
       add(sub ? `${sub} wants to run ${tool}.` : `Wants to run ${tool}`, "amber", 0, session.updatedAt);
@@ -2022,7 +2031,7 @@ function attentionItems(): AttentionItem[] {
     } else {
       const replied = !sub && session.activity === "idle" && session.id !== current?.id && session.repliedAt && session.repliedAt > lastSeen;
       const forUser = forUserWords(session.forUser);
-      if (forUser) add(`${replied ? "New reply. " : ""}${sub ? `${sub} needs` : "Needs"} you: ${forUser}`, "amber", 3, session.updatedAt);
+      if (forUser) add(`${replied ? "New reply. " : ""}${sub ? `${sub} needs` : "Needs"} you: ${forUser}`, "amber", 3, session.updatedAt, session.forUser[0]);
       else if (replied) add("New reply.", "blue", 4, session.repliedAt!);
     }
   }
@@ -2047,7 +2056,7 @@ function attentionSection(): HTMLElement {
       const words = el("span", "grow");
       words.append(el("span", "title", item.session.title), el("span", "reason", item.reason));
       row.append(el("span", `dot ${item.tone}`), words);
-      row.addEventListener("click", () => void openSession(item.open));
+      row.addEventListener("click", () => void (item.todo === undefined ? openSession(item.open) : openTodo(item.open, item.todo)));
       return row;
     }),
   );
@@ -2119,44 +2128,45 @@ function sizeText(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** Files the agent showed the user: images, pages, PDFs and media inline, anything else as a card that opens in the side panel. */
+/** A file the agent showed the user in the session `sessionId`: images, pages, PDFs and media inline, anything else as a card that opens in the side panel. */
+function sentFileNode(sessionId: string, file: SentFile): HTMLElement {
+  const url = fileUrl(sessionId, file.path);
+  const head = el("button", "sent-file-head");
+  head.type = "button";
+  head.title = `Open ${file.path} in the side panel`;
+  head.append(icon("file"), el("span", "grow name", file.name), el("span", "size", sizeText(file.size)));
+  head.addEventListener("click", () => openFile(file.path));
+  const type = file.contentType;
+  const card = el("div", "sent-file");
+  card.append(head);
+  if (type.startsWith("image/")) {
+    const image = el("img");
+    image.src = url;
+    image.alt = file.name;
+    image.loading = "lazy";
+    image.addEventListener("click", () => openFile(file.path));
+    card.append(image);
+  } else if (type.startsWith("video/") || type.startsWith("audio/")) {
+    const player = el(type.startsWith("video/") ? "video" : "audio") as HTMLMediaElement;
+    player.controls = true;
+    player.preload = "metadata";
+    player.src = url;
+    card.append(player);
+  } else if (type.startsWith("text/html") || type === "application/pdf") {
+    const frame = el("iframe");
+    if (type.startsWith("text/html")) frame.setAttribute("sandbox", "allow-scripts");
+    frame.src = url;
+    frame.title = file.name;
+    frame.loading = "lazy";
+    card.append(frame);
+  } else card.classList.add("only-head");
+  return card;
+}
+
 function sentFilesNode(files: SentFile[], caption: string | null): HTMLElement {
   const node = el("div", "sent-files");
   if (caption) node.append(el("p", "caption", caption));
-  for (const file of files) {
-    if (!current) break;
-    const url = fileUrl(current.id, file.path);
-    const head = el("button", "sent-file-head");
-    head.type = "button";
-    head.title = `Open ${file.path} in the side panel`;
-    head.append(icon("file"), el("span", "grow name", file.name), el("span", "size", sizeText(file.size)));
-    head.addEventListener("click", () => openFile(file.path));
-    const type = file.contentType;
-    const card = el("div", "sent-file");
-    card.append(head);
-    if (type.startsWith("image/")) {
-      const image = el("img");
-      image.src = url;
-      image.alt = file.name;
-      image.loading = "lazy";
-      image.addEventListener("click", () => openFile(file.path));
-      card.append(image);
-    } else if (type.startsWith("video/") || type.startsWith("audio/")) {
-      const player = el(type.startsWith("video/") ? "video" : "audio") as HTMLMediaElement;
-      player.controls = true;
-      player.preload = "metadata";
-      player.src = url;
-      card.append(player);
-    } else if (type.startsWith("text/html") || type === "application/pdf") {
-      const frame = el("iframe");
-      if (type.startsWith("text/html")) frame.setAttribute("sandbox", "allow-scripts");
-      frame.src = url;
-      frame.title = file.name;
-      frame.loading = "lazy";
-      card.append(frame);
-    } else card.classList.add("only-head");
-    node.append(card);
-  }
+  if (current) node.append(...files.map((file) => sentFileNode(current!.id, file)));
   return node;
 }
 
@@ -2175,15 +2185,199 @@ function todoFold(name: string, className: string, open: boolean, summary: HTMLE
   const key = `${current?.id} ${name}`;
   const fold = el("details", className);
   fold.open = todoFolds.get(key) ?? open;
-  summary.addEventListener("click", () => todoFolds.set(key, !fold.open));
+  // The summary may have moved into the fold that was shown before.
+  summary.addEventListener("click", () => todoFolds.set(key, !(summary.parentElement as HTMLDetailsElement).open));
   fold.append(summary);
   return fold;
 }
 
-/** Items of a to-do list. One in progress looks so only while someone is `working`, and each open one says when it has stood for days. */
+/** The items that need the user which they opened, by session and words. */
+const openTodos = new Set<string>();
+const todoKey = (sessionId: string, text: string) => `${sessionId} ${text}`;
+/** What the user answered with a button of an item, by all that the answer was to: an item the agent asks anew has its buttons again. */
+const todoAnswers = new Map<string, string>();
+const askedKey = (sessionId: string, { text, detail, answers, askedAfter }: TodoItem) => JSON.stringify([sessionId, askedAfter, text, detail, answers]);
+/** Files of opened items that were no longer there when the item was opened, by address. */
+const goneFiles = new Set<string>();
+/** The words of the item opened last, and when: it stays in view while its pictures and videos load. */
+let revealed: { text: string; at: number } | null = null;
+const REVEAL_MS = 5000;
+
+/** The line of an item that needs the user. It is a button: in the session it opens the item, and elsewhere it leads there. */
+function todoLine(item: TodoItem, run: () => void): HTMLButtonElement {
+  const line = el("button", "todo-line");
+  line.type = "button";
+  line.append(el("span", "text", item.text), ...ageOf(item), icon("chevron"));
+  line.addEventListener("click", run);
+  return line;
+}
+
+/** A link an agent gave, as its words and the site it really leads to; null when it does not lead to a web page. */
+function todoLink({ label, url }: TodoLink): HTMLElement | null {
+  const address = webAddress(url);
+  if (!address) return null;
+  const link = el("a", "todo-link");
+  link.href = address.href;
+  link.target = "_blank";
+  link.rel = "noreferrer";
+  link.title = address.href;
+  link.append(el("span", "words", label), " ", el("span", "site", address.host));
+  return link;
+}
+
+/** An item of the open session that needs the user: its line, and once opened all the agent gave with it. */
+function forUserRow(sessionId: string, item: TodoItem): HTMLElement {
+  const row = el("li", "needs_user");
+  row.dataset.part = `item ${item.text}`;
+  const open = openTodos.has(todoKey(sessionId, item.text));
+  const line = todoLine(item, () => toggleTodo(sessionId, item.text));
+  line.dataset.part = "line";
+  line.setAttribute("aria-expanded", String(open));
+  row.append(line);
+  if (open) row.append(todoAbout(sessionId, item));
+  return row;
+}
+
+/** What an opened item shows: the explanation, the files, the links, the ready answers, and the way to where it was asked. */
+function todoAbout(sessionId: string, item: TodoItem): HTMLElement {
+  const { detail, files = [], links = [], answers = [], askedAfter = 0 } = item;
+  const about = el("div", "todo-about");
+  about.dataset.part = `about ${askedAfter}`;
+  if (detail) about.append(el("p", "detail", detail));
+  else if (files.length + links.length + answers.length === 0) about.append(el("p", "detail none", "Its agent wrote no more than this line."));
+  if (files.length > 0) {
+    const shown = el("div", "sent-files");
+    shown.append(...files.map((file) => (goneFiles.has(fileUrl(sessionId, file.path)) ? goneFileNode(file) : sentFileNode(sessionId, file))));
+    about.append(shown);
+  }
+  const addresses = present(links.map(todoLink));
+  if (addresses.length > 0) {
+    const list = el("div", "todo-links");
+    list.append(...addresses);
+    about.append(list);
+  }
+  const answered = todoAnswers.get(askedKey(sessionId, item));
+  if (answered !== undefined) about.append(el("p", "answered", `You answered “${answered}”.`));
+  else if (answers.length > 0) about.append(answerButtons(answers, (label) => void answerTodo(sessionId, item.text, label)));
+  const asked = el("button", "link-button asked", "Show where this was asked");
+  asked.type = "button";
+  asked.addEventListener("click", () => showAsked(askedAfter));
+  about.append(asked);
+  return about;
+}
+
+function goneFileNode({ name, path }: SentFile): HTMLElement {
+  const node = el("div", "sent-file gone");
+  node.title = path;
+  node.append(icon("alert"), el("span", undefined, `${name} is no longer there. It was moved or deleted after the agent put it here, so ask the agent for it again.`));
+  return node;
+}
+
+function toggleTodo(sessionId: string, text: string): void {
+  const key = todoKey(sessionId, text);
+  if (openTodos.delete(key)) return renderTodos();
+  openTodos.add(key);
+  renderTodos();
+  revealTodo(text);
+  void checkTodoFiles();
+}
+
+/** Opens a session with one item of its to-do list opened, for the places outside it that name the item. */
+async function openTodo(sessionId: string, text: string): Promise<void> {
+  openTodos.add(todoKey(sessionId, text));
+  todoFolds.set(`${sessionId} list`, true);
+  await openSession(sessionId);
+  if (current?.id === sessionId) revealTodo(text);
+}
+
+/** Brings an opened item into view, from its line on when it is higher than the view. */
+function revealTodo(text: string, at = Date.now()): void {
+  revealed = { text, at };
+  const row = [...turnFooter.querySelectorAll<HTMLElement>(".todos > .needs_user")].find(({ dataset }) => dataset.part === `item ${text}`);
+  if (!row) return;
+  followNow();
+  row.scrollIntoView({ block: "nearest" });
+  pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 40;
+  jumpButton.hidden = pinned;
+}
+
+for (const loaded of ["load", "loadedmetadata"]) {
+  turnFooter.addEventListener(
+    loaded,
+    () => {
+      if (revealed && Date.now() - revealed.at < REVEAL_MS && scrollInputAt < revealed.at) revealTodo(revealed.text, revealed.at);
+    },
+    true,
+  );
+}
+
+/** Looks whether the files of the opened items are still there: many are in temp folders, which macOS empties. */
+async function checkTodoFiles(): Promise<void> {
+  const sessionId = current?.id;
+  if (!sessionId) return;
+  const files = todos.filter((item) => item.status === "needs_user" && openTodos.has(todoKey(sessionId, item.text))).flatMap((item) => item.files ?? []);
+  await Promise.all(
+    files.map(async ({ path }) => {
+      const url = fileUrl(sessionId, path);
+      const { status } = await fetch(url, { method: "HEAD" }).catch(() => ({ status: 0 }));
+      if (status === 404) goneFiles.add(url);
+      else if (status !== 0) goneFiles.delete(url);
+    }),
+  );
+  if (files.length > 0 && current?.id === sessionId) renderTodos();
+}
+
+/** Sends one of an item's ready answers, which then stands in their place, so that it is not sent twice. */
+async function answerTodo(sessionId: string, text: string, label: string): Promise<void> {
+  // The item as it reads now: its buttons stay where they are when the agent rewrites only its explanation.
+  const item = todos.find((entry) => entry.status === "needs_user" && entry.text === text);
+  if (!item) return;
+  const key = askedKey(sessionId, item);
+  todoAnswers.set(key, label);
+  renderTodos();
+  if (await sendAnswer(sessionId, label)) return;
+  todoAnswers.delete(key);
+  renderTodos();
+}
+
+const ASKED_MARK_MS = 2500;
+
+/**
+ * Shows where an item came to need the user, after message `askedAfter`, and marks it for a moment. An agent updates its
+ * list and then writes the reply that asks, so that reply is the place; without one it is what was said last before.
+ */
+function showAsked(askedAfter: number): void {
+  drawEarlier();
+  const messages = [...transcript.querySelectorAll<HTMLElement>(":scope > .msg[data-seq]:not(.system)")];
+  const next = messages.findIndex(({ dataset }) => Number(dataset.seq) > askedAfter);
+  const place = next !== -1 && (messages[next]!.matches(".assistant") || next === 0) ? messages[next] : messages.at(next === -1 ? -1 : next - 1);
+  if (!place) return;
+  pinned = false;
+  place.scrollIntoView({ block: "start" });
+  jumpButton.hidden = false;
+  place.classList.remove("asked-here");
+  void place.offsetWidth;
+  place.classList.add("asked-here");
+  setTimeout(() => place.classList.remove("asked-here"), ASKED_MARK_MS);
+}
+
+/** Says when an open item has stood for days, or nothing. */
+function ageOf(item: TodoItem): HTMLElement[] {
+  const age = item.status === "done" ? null : standsFor(item, Date.now());
+  if (!age) return [];
+  const node = el("span", "age", age);
+  node.title = `Unchanged since ${when(item.since)}`;
+  return [node];
+}
+
+/** Items of the open session's to-do list. One in progress looks so only while someone is `working`, and each open one says when it has stood for days. */
 function todoList(items: TodoItem[], working: boolean): HTMLElement {
   const list = el("ol", "todos");
   for (const item of items) {
+    if (item.status === "needs_user" && current) {
+      list.append(forUserRow(current.id, item));
+      continue;
+    }
     const { status } = item;
     const left = status === "in_progress" && !working;
     const row = el("li", left ? "left" : status);
@@ -2191,12 +2385,7 @@ function todoList(items: TodoItem[], working: boolean): HTMLElement {
     row.append(el("span", "text", item.text));
     if (status === "waiting") row.append(el("span", "why", waitWords(item)));
     if (left) row.append(el("span", "why", "started, not running"));
-    const age = status === "done" ? null : standsFor(item, Date.now());
-    if (age) {
-      const node = el("span", "age", age);
-      node.title = `Unchanged since ${when(item.since)}`;
-      row.append(node);
-    }
+    row.append(...ageOf(item));
     list.append(row);
   }
   return list;
@@ -2218,11 +2407,15 @@ function todoCard(): HTMLElement | null {
   todoCounts(todos, working).forEach((count, index) => counts.append(index > 0 ? " · " : "", el("span", count.forUser ? "for-user" : undefined, count.words)));
   summary.append(el("span", "grow", "Tasks"), counts);
   const card = todoFold("list", "todo-card tasks", forUser.length + steps.length + waiting.length > 0, summary);
+  card.dataset.part = `list ${current?.id}`;
 
   const group = (name: string, heading: string, items: TodoItem[]) => {
     if (items.length === 0) return;
     const node = el("div", `todo-group ${name}`);
-    node.append(el("p", "label", heading), todoList(items, working));
+    const list = todoList(items, working);
+    node.dataset.part = name;
+    list.dataset.part = "items";
+    node.append(el("p", "label", heading), list);
     card.append(node);
   };
   group("for-user", "Needs you", forUser);
@@ -2239,12 +2432,16 @@ function todoCard(): HTMLElement | null {
   return card;
 }
 
-/** Draws the to-do list again when it reads differently by now: someone started or stopped working on it, or a day went by. */
+/**
+ * Draws the to-do list again when it reads differently by now: the user opened something on it, someone started or stopped
+ * working on it, or a day went by. What stays as it is stays in place, such as a video that plays.
+ */
 function renderTodos(): void {
-  const shown = turnFooter.querySelector(".todo-card.tasks");
+  const shown = turnFooter.querySelector<HTMLElement>(".todo-card.tasks");
   const card = shown && todoCard();
   if (!card || shown.isEqualNode(card)) return;
-  shown.replaceWith(card);
+  if (shown.dataset.part === card.dataset.part) updateParts(shown, card);
+  else shown.replaceWith(card);
   followIfPinned();
 }
 
@@ -2319,40 +2516,59 @@ function nextStepBox(): HTMLElement | null {
   box.append(el("p", "recap", step.recap));
   if (step.ask) {
     box.append(el("p", "ask", step.ask));
-    if (step.actions.length > 0) box.append(answerButtons(current.id, step.actions));
+    if (step.actions.length > 0) box.append(nextStepButtons(current.id, step.actions));
   }
   return box;
 }
 
-/** The answers an agent offers to its question, as buttons that send them to its session. */
-function answerButtons(sessionId: string, labels: string[]): HTMLElement {
+/** The answers an agent offers, as buttons that `send` them. */
+function answerButtons(labels: string[], send: (label: string, choices: HTMLElement) => void): HTMLElement {
   const choices = el("div", "choices");
   labels.forEach((label, index) => {
     const button = el("button", index === 0 ? "button primary" : "button", label);
     button.type = "button";
-    button.addEventListener("click", () => void answerNextStep(sessionId, label, choices));
+    button.addEventListener("click", () => send(label, choices));
     choices.append(button);
   });
   return choices;
+}
+
+function nextStepButtons(sessionId: string, labels: string[]): HTMLElement {
+  return answerButtons(labels, (label, choices) => void answerNextStep(sessionId, label, choices));
 }
 
 /** Sends the user's answer to a session's question; `box` holds what gives answers, which works once. */
 async function answerNextStep(sessionId: string, text: string, box: HTMLElement): Promise<void> {
   const controls = box.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input");
   controls.forEach((control) => (control.disabled = true));
+  if (!(await sendAnswer(sessionId, text))) controls.forEach((control) => (control.disabled = false));
+  if (!reportView.hidden) void readReport();
+}
+
+/** Sends a message of the user's that they did not type, and returns whether it went out. */
+async function sendAnswer(sessionId: string, text: string): Promise<boolean> {
   if (sessionId === current?.id) toBottom();
   try {
     await api(`/api/sessions/${sessionId}/messages`, "POST", { text, attachments: [] });
+    return true;
   } catch (error) {
-    controls.forEach((control) => (control.disabled = false));
     tellProblem(error);
+    return false;
   }
-  if (!reportView.hidden) void readReport();
 }
 
 /** Redraws what sits under the conversation (the finish line, the review, the to-do list and the end-of-turn box) and the chapters button. */
 function renderFooter(): void {
-  turnFooter.replaceChildren(...[finishLineCard(), reviewCard(), todoCard(), nextStepBox()].filter((node): node is HTMLElement => node !== null));
+  const above = present([finishLineCard(), reviewCard()]);
+  const below = present([nextStepBox()]);
+  const card = todoCard();
+  const shown = turnFooter.querySelector<HTMLElement>(".todo-card.tasks");
+  if (card && shown?.dataset.part === card.dataset.part) {
+    updateParts(shown!, card);
+    for (const node of [...turnFooter.children]) if (node !== shown) node.remove();
+    shown!.before(...above);
+    shown!.after(...below);
+  } else turnFooter.replaceChildren(...above, ...present([card]), ...below);
   chaptersButton.hidden = !items.some((item) => item.kind === "chapter");
   followIfPinned();
 }
@@ -2895,6 +3111,7 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "todos") {
     todos = event.items;
     renderFooter();
+    void checkTodoFiles();
   } else if (event.kind === "shell") {
     openShellTab();
   } else if (event.kind === "item") {
@@ -3429,6 +3646,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     drawRest(opening);
   }
   void refreshFolder().catch(() => {});
+  void checkTodoFiles();
   if (resync) return;
   if (terminalOpen) showTerminal();
   else promptEl.focus();
@@ -4729,7 +4947,7 @@ function reportText(text: string): HTMLElement {
 function reportAsk(id: string, { text, actions }: NonNullable<ReportSession["ask"]>): HTMLElement {
   const box = el("div", "next-step");
   if (text) box.append(el("p", "ask", text));
-  if (actions.length > 0) box.append(answerButtons(id, actions));
+  if (actions.length > 0) box.append(nextStepButtons(id, actions));
   const own = el("input", "other");
   own.placeholder = actions.length > 0 ? "Something else" : "Your answer";
   own.setAttribute("aria-label", "Your answer");
@@ -4811,12 +5029,24 @@ function reportChecks(row: ReportSession): HTMLElement[] {
   });
 }
 
-/** What the to-do list of a session has for the user to do, as the list itself shows it. */
-function reportForUser({ forUser }: ReportSession): HTMLElement | null {
-  return forUser.length > 0 ? todoList(forUser, false) : null;
+/** What to-do lists have for the user to do, each with its explanation and first link. A click on a line opens it in its session. */
+function reportForUser(items: (TodoItem & { sessionId: string })[]): HTMLElement | null {
+  if (items.length === 0) return null;
+  const list = el("ol", "todos");
+  for (const item of items) {
+    const row = el("li", "needs_user");
+    row.dataset.session = item.sessionId;
+    const line = todoLine(item, () => void openTodo(item.sessionId, item.text));
+    line.title = "Open this in its session";
+    // Without an explanation, what there is to look at says more than the line alone.
+    const about = item.detail ?? item.files?.map((file) => file.name).join(", ");
+    row.append(line, ...present([about ? el("p", "detail", about) : null, item.links?.[0] ? todoLink(item.links[0]) : null]));
+    list.append(row);
+  }
+  return list;
 }
 
-const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
+const ownForUser = ({ id, forUser }: ReportSession) => reportForUser(forUser.map((item) => ({ ...item, sessionId: id })));
 
 /** What a session's agent said: its recap, and the end of its last reply where the recap does not cover that. */
 function reportSaid({ recap, lastWords }: ReportSession): HTMLElement[] {
@@ -4828,7 +5058,7 @@ function reportSub(row: ReportSession, lead: ReportSession, cards: Map<string, H
   const node = el("div", "report-sub");
   const said = row.group === "finished" ? reportSaid(row) : [];
   const home = lead.accounts.at(-1) ?? app.sessions.find(({ id }) => id === lead.id)?.accountId ?? null;
-  node.append(...present([reportRow(row), reportForUser(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
+  node.append(...present([reportRow(row), ownForUser(row), ...said, ...reportChecks(row), ...reportActions(row, cards), reportFacts(row, row.workedMs, row.filesEdited, home)]));
   return node;
 }
 
@@ -4839,7 +5069,7 @@ function reportEntry({ group, lead, subs, workedMs, filesEdited }: ReportEntry, 
   node.append(
     ...present([
       reportRow(lead),
-      reportForUser(lead),
+      ownForUser(lead),
       ...reportSaid(lead),
       ...reportChecks(lead),
       ...reportActions(lead, cards),
@@ -4872,10 +5102,13 @@ function reportLink(sessionId: string, title: string, reason: string): HTMLEleme
   return row;
 }
 
-/** What has waited since before the report's start, as rows that open the session. */
+/** What has waited since before the report's start, as rows that open the session, each with what lists have for the user under it. */
 function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
   if (earlier.length === 0) return [];
-  return [el("h2", undefined, "Waiting since before that"), ...earlier.map(({ id, title, state, at, forUser }) => reportLink(id, title, `${state} ${forUser.length > 0 ? `${forUserWords(forUser.map((item) => item.text))}. ` : ""}Since ${when(at)}.`))];
+  return [
+    el("h2", undefined, "Waiting since before that"),
+    ...earlier.flatMap(({ id, title, state, at, forUser }) => present([reportLink(id, title, `${state} Since ${when(at)}.`), reportForUser(forUser)])),
+  ];
 }
 
 /** The sign-ins that have run out, with the same button as above the sessions. */

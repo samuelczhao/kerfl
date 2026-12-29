@@ -81,6 +81,12 @@ export interface ReportEntry {
   filesEdited: number;
 }
 
+/** A session with nothing new that waited on the user, or was stuck, before the report's start, with what its whole family's lists have for them. */
+export interface EarlierSession extends Pick<ReportSession, "id" | "title" | "state" | "at"> {
+  /** Each with the session whose list it is on. */
+  forUser: (TodoItem & { sessionId: string })[];
+}
+
 export interface MorningReport {
   /** The time the report covers, in ms. */
   since: number;
@@ -91,8 +97,8 @@ export interface MorningReport {
   signIns: SignInView[];
   /** In the order of `REPORT_GROUPS`, and within a group the one to look at first on top. */
   entries: ReportEntry[];
-  /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. `forUser` is of the whole family. */
-  earlier: Pick<ReportSession, "id" | "title" | "state" | "at" | "forUser">[];
+  /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. */
+  earlier: EarlierSession[];
   /** Cards that held a session up and are over since the report's start, the newest first. One that still waits is in its entry. */
   cards: CardRecord[];
 }
@@ -353,7 +359,7 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     if (![lead, ...subs].some((look) => look.active)) {
       // Whoever stopped a session and left it at that for a whole absence does not wait for it.
       const waits = top.group === "needs_you" || (top.group === "stuck" && !first.report.stopped);
-      const todo = [lead, ...subs].flatMap((look) => (look.session.archivedAt ? [] : look.report.forUser));
+      const todo = [lead, ...subs].flatMap((look) => (look.session.archivedAt ? [] : look.report.forUser.map((item) => ({ ...item, sessionId: look.session.id }))));
       // What an agent wrote down for the user to do stays until the agent takes it off, however long that is.
       if (waits && (now - top.at < EARLIER_MS || todo.length > 0)) earlier.push({ id: first.session.id, title: session.title, state: first.report.state, at: top.at, forUser: todo });
       continue;

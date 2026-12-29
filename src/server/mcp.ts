@@ -9,11 +9,12 @@ import { PAGE_TOOL, PAGE_TOOL_NAME, parsePageCall } from "./page-reader.ts";
 import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { parseReview } from "./review.ts";
-import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
+import { FOR_USER_RULE, TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
 import { hideSecretsIn } from "./secrets.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoStatus, type TodoStep } from "./types.ts";
+import { DETAIL_CHARS, MAX_ANSWERS, MAX_FILES, MAX_LINKS, webAddress } from "./todos.ts";
+import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoHelp, type TodoStatus, type TodoStep } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -96,7 +97,7 @@ const TOOLS = [
     name: "list_sessions",
     description:
       "List your parent session and your sub-sessions: what each is doing (working and on what, waiting for the user or for usage and until when, idle, or failed and why), " +
-      "how long ago it last showed activity, its vendor, model, effort and account, how full its context is, its folder and branch, and the end of its last reply.",
+      "what it has on its list for the user, how long ago it last showed activity, its vendor, model, effort and account, how full its context is, its folder and branch, and the end of its last reply.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -220,6 +221,7 @@ const TOOLS = [
       "Keep the to-do list the user sees under your latest message: the steps of their current request. For any task with more than one step, send the whole list " +
       "when you start, then send it again each time a step starts or finishes. Keep each step to a few words. " +
       "What waits for the user is needs_user, worded as what they have to do; ask the question itself in the chat, since an item that only says \"ask the user\" asks nobody. " +
+      `${FOR_USER_RULE} ` +
       "What waits for someone else or for a time is waiting, with waits_for. Work for some day is later, or offer it with propose_session. " +
       "When your turn ends, leave nothing in_progress unless something still runs for it, such as a sub-session or a background job.",
     inputSchema: {
@@ -237,6 +239,37 @@ const TOOLS = [
                 description:
                   "For a waiting step only: what or whom it waits for, or until when, such as \"for the printer's price\" or \"until Tuesday 10:00\". " +
                   "If you set a wake-up to look at it, say what it waits for and not when you wake, which the user sees already, and give the step and the wake-up's label the same words.",
+              },
+              detail: {
+                type: "string",
+                description:
+                  "For a needs_user step only, as are links, files and answers: a few sentences on what exactly to do or decide, where, what you recommend and what happens then. " +
+                  `Plain text, at most ${DETAIL_CHARS} characters.`,
+              },
+              links: {
+                type: "array",
+                maxItems: MAX_LINKS,
+                description: "Addresses the user has to open for it, such as a preview, a pull request or a settings page.",
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string", description: "What opens, in a few words, such as \"The preview\"." },
+                    url: { type: "string", description: "The full address, with http or https." },
+                  },
+                  required: ["label", "url"],
+                },
+              },
+              files: {
+                type: "array",
+                maxItems: MAX_FILES,
+                items: { type: "string" },
+                description: "Paths of what the user has to look at, absolute or relative to your folder. They show as send_file shows them: videos and sound play, images show, text and Markdown open in the side panel.",
+              },
+              answers: {
+                type: "array",
+                maxItems: MAX_ANSWERS,
+                items: { type: "string" },
+                description: "Ready replies as buttons, the one you recommend first. Write each as the user would reply, in a few words: a click sends you exactly those words.",
               },
             },
             required: ["text", "status"],
@@ -356,15 +389,57 @@ export function waitingReply(request: unknown, reply: Promise<object | null>, ab
   return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
 }
 
-/** Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. */
-export function parseTodos(value: unknown): TodoStep[] {
+/** The texts in a list an agent gave, without what is empty or no text. */
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "") : []);
+
+/** The words an agent offers as buttons, at most `most` of 40 characters each. */
+const buttonWords = (value: unknown, most: number): string[] => texts(value).slice(0, most).map((label) => truncate(label.trim(), 40));
+
+/** The file at `path` as the user is shown it, or null when KerfL does not show it. `path` is absolute, or relative to `cwd`. */
+function shownFile(path: string, cwd: string): SentFile | null {
+  const file = sendableFile(path.trim(), cwd);
+  return file && { name: basename(file.path), path: file.path, contentType: file.contentType, size: statSync(file.path).size };
+}
+
+const NOT_SHOWN = "it does not exist, is in a hidden folder or is not a kind of file KerfL can show";
+
+/** Reads what an agent put with the item `text` for the user to do it with. `cwd` is what its paths may be relative to. */
+function parseHelp(text: string, step: Record<string, unknown>, cwd: string): TodoHelp {
+  const detail = typeof step.detail === "string" ? truncate(step.detail.trim(), DETAIL_CHARS) : "";
+  const links = (Array.isArray(step.links) ? step.links : []).slice(0, MAX_LINKS).map((link: { label?: unknown; url?: unknown } | null) => {
+    const address = webAddress(typeof link?.url === "string" ? link.url.trim() : "");
+    if (!address) throw new Error(`“${text}”: each link needs a url that starts with http:// or https://, not ${JSON.stringify(link?.url ?? null)}. For a file, give its path in files.`);
+    const label = typeof link?.label === "string" ? link.label.trim() : "";
+    return { label: truncate(label || address.host, 80), url: address.href };
+  });
+  const files = texts(step.files).slice(0, MAX_FILES).map((path) => {
+    const file = shownFile(path, cwd);
+    if (!file) throw new Error(`“${text}”: KerfL cannot show ${path}, because ${NOT_SHOWN}. Give another path or leave it out. The list is as it was.`);
+    return file;
+  });
+  const answers = buttonWords(step.answers, MAX_ANSWERS);
+  if (!detail && links.length + files.length + answers.length === 0) {
+    throw new Error(
+      `“${text}” needs the user but does not say what they need for it. Add detail: what exactly to do or decide, where, what you recommend and what happens then. ` +
+        "Add files (paths) and links ({ label, url }) for what they have to look at or open, and answers for ready replies. The list is as it was.",
+    );
+  }
+  return { ...(detail ? { detail } : {}), ...(links.length > 0 ? { links } : {}), ...(files.length > 0 ? { files } : {}), ...(answers.length > 0 ? { answers } : {}) };
+}
+
+/**
+ * Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. Paths in it may be relative to `cwd`.
+ * @throws {Error} when an item lacks what its status asks for, in words that tell the agent what to add.
+ */
+export function parseTodos(value: unknown, cwd: string): TodoStep[] {
   if (!Array.isArray(value)) throw new Error("items must be a list of steps.");
   return value.slice(0, 30).map((item) => {
-    const step = item as { text?: unknown; status?: unknown; waits_for?: unknown };
+    const step = item as Record<string, unknown>;
     if (typeof step.text !== "string" || !step.text.trim()) throw new Error("Each step needs text.");
     if (!(TODO_STATUSES as readonly unknown[]).includes(step.status)) throw new Error(`Each step's status is one of ${TODO_STATUSES.join(", ")}.`);
     const text = truncate(step.text.trim(), 200);
     const status = step.status as TodoStatus;
+    if (status === "needs_user") return { text, status, ...parseHelp(text, step, cwd) };
     if (status !== "waiting") return { text, status };
     if (typeof step.waits_for !== "string" || !step.waits_for.trim()) throw new Error(`“${text}” is waiting, so it needs waits_for: what or whom it waits for, or until when.`);
     return { text, status, waitsFor: truncate(step.waits_for.trim(), 120) };
@@ -376,8 +451,7 @@ export function parseNextStep(args: Record<string, unknown>): Extract<SessionIte
   const recap = typeof args.recap === "string" ? args.recap.trim() : "";
   if (!recap) throw new Error("recap is required.");
   const ask = typeof args.ask === "string" && args.ask.trim() ? truncate(args.ask.trim(), 200) : null;
-  const actions = ask && Array.isArray(args.actions) ? args.actions.filter((label): label is string => typeof label === "string" && label.trim() !== "") : [];
-  return { kind: "next_step", recap: truncate(recap, 600), ask, actions: actions.slice(0, 2).map((label) => truncate(label.trim(), 40)) };
+  return { kind: "next_step", recap: truncate(recap, 600), ask, actions: ask ? buttonWords(args.actions, 2) : [] };
 }
 
 function text(value: string, isError = false) {
@@ -476,18 +550,18 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     return text(`Handed off to the session "${copy.title}". Leave that task to it, and answer what the user just wrote.`);
   }
   if (name === "update_todos") {
-    engine.setTodos(sessionId, parseTodos(args.items));
+    engine.setTodos(sessionId, parseTodos(args.items, store.requireSession(sessionId).cwd));
     return text("Updated.");
   }
   if (name === "send_file") {
     const session = store.requireSession(sessionId);
-    const wanted = Array.isArray(args.paths) ? args.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 10) : [];
+    const wanted = texts(args.paths).slice(0, 10);
     if (wanted.length === 0) throw new Error("paths is required.");
     const files: SentFile[] = [];
     const refused: string[] = [];
     for (const path of wanted) {
-      const file = sendableFile(path.trim(), session.cwd);
-      if (file) files.push({ name: basename(file.path), path: file.path, contentType: file.contentType, size: statSync(file.path).size });
+      const file = shownFile(path, session.cwd);
+      if (file) files.push(file);
       else refused.push(path);
     }
     if (files.length > 0) {
@@ -496,7 +570,7 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
     }
     const lines = [
       ...(files.length > 0 ? [`Shown to the user: ${files.map((file) => file.name).join(", ")}.`] : []),
-      ...(refused.length > 0 ? [`Not shown, because it does not exist, is in a hidden folder or is not a kind of file KerfL can show: ${refused.join(", ")}.`] : []),
+      ...(refused.length > 0 ? [`Not shown, because ${NOT_SHOWN}: ${refused.join(", ")}.`] : []),
     ];
     return text(lines.join("\n"), files.length === 0);
   }
