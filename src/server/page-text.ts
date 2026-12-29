@@ -17,7 +17,10 @@ export interface PageText {
   leftOut: number;
   /** Where the page says its own Markdown version is. */
   markdownAt: string | null;
-  hasPasswordField: boolean;
+  /** Whether it has a password field, or a form that takes a user's name or email to sign in with. */
+  asksForSignIn: boolean;
+  /** Whether it has a button such as "Continue with Google". */
+  offersSignIn: boolean;
   /** Whether the page has little to say until its scripts run. */
   needsScripts: boolean;
 }
@@ -458,6 +461,24 @@ const ASKS_FOR_SCRIPTS_CHARS = 1500;
 /** A main part with less than this share of the page's text is not where the content is. */
 const MAIN_SHARE = 0.1;
 
+/** The part of an address that is named after signing in. Guides on that subject have such addresses too. */
+export const SIGN_IN_PATH = /(^|\/)(wp-)?(log[-_]?(in|on)|sign[-_]?(in|on)|sso|authorize)(\.\w+)?(\/|$)/i;
+const SIGN_IN_BUTTON = /^(log|sign)[ -]?(in|on)\b/i;
+const SIGN_IN_WITH = /^((log|sign)[ -]?(in|on)|continue) with (an? |your )?(google|apple|microsoft|github|gitlab|bitbucket|facebook|slack|linkedin|okta|sso|saml|single sign|passkey|e-?mail)\b/i;
+const NAMES_USER = /user|log-?in|e-?mail|identifier/i;
+
+const isButton = ({ tag, attributes }: Node) => tag === "button" || attributes.role === "button" || (tag === "input" && /^(submit|button)$/i.test(attributes.type ?? ""));
+const buttonWords = (node: Node) => fold(rawText(node)) || fold(node.attributes.value ?? node.attributes["aria-label"] ?? "");
+
+/** Tells a form to sign in with from one that takes an email for something else, such as a newsletter, by what it is sent with. */
+function isSignInForm(form: Node, base: URL): boolean {
+  const parts = elements(form);
+  const namesUser = parts.some(({ tag, attributes }) => tag === "input" && !/^(hidden|submit|button|checkbox|radio)$/i.test(attributes.type ?? "") && NAMES_USER.test([attributes.type, attributes.name, attributes.id, attributes.autocomplete].join(" ")));
+  const { action } = form.attributes;
+  const goesToSignIn = action !== undefined && SIGN_IN_PATH.test(URL.parse(action, base)?.pathname ?? "");
+  return namesUser && (goesToSignIn || parts.some((part) => isButton(part) && SIGN_IN_BUTTON.test(buttonWords(part))));
+}
+
 const visible = (node: Node, skips: (node: Node) => boolean): number =>
   node.children.reduce((sum, child) => sum + (typeof child === "string" ? child.replace(/\s+/g, " ").trim().length : SILENT.has(child.tag) || isHidden(child) || skips(child) ? 0 : visible(child, skips)), 0);
 
@@ -502,7 +523,8 @@ export function pageText(html: string, address: string, options: { whole?: boole
     text: blocks.join("\n\n"),
     leftOut: options.whole ? 0 : Math.max(0, wholeChars - (usesMain ? mainChars : aroundChars)),
     markdownAt: alternate ? resolve(alternate.attributes.href!, base) : null,
-    hasPasswordField: all.some(({ tag, attributes }) => tag === "input" && attributes.type?.toLowerCase() === "password"),
+    asksForSignIn: all.some((node) => (node.tag === "input" && node.attributes.type?.toLowerCase() === "password") || (node.tag === "form" && isSignInForm(node, base))),
+    offersSignIn: all.some((node) => (node.tag === "a" || isButton(node)) && SIGN_IN_WITH.test(buttonWords(node))),
     needsScripts:
       hasScripts && (wholeChars < THIN_CHARS || emptyMount || movedLater || (main !== null && mainChars < EMPTY_CHARS) || (asksForScripts && wholeChars < ASKS_FOR_SCRIPTS_CHARS)),
   };

@@ -3,7 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { checkAddress, localLookup, PageError, publicLookup, type Place } from "./page-address.ts";
-import { pageText, type PageText } from "./page-text.ts";
+import { pageText, SIGN_IN_PATH, type PageText } from "./page-text.ts";
 
 /** One thing to do on a page of this computer. */
 export type Step =
@@ -236,14 +236,39 @@ const REFUSALS = [401, 402, 403, 407, 429, 451];
 const CHECK_TITLE = /^(just a moment|attention required|one moment|access denied|access to this page has been denied|verify(ing)? (you are|that you are|you're)|are you (a )?(robot|human)|pardon our interruption|security (check|verification)|human verification|bot verification|robot check|please wait)/i;
 const CHECK_PARTS = /challenge-platform|cf-chl|cf-turnstile|captcha-delivery|px-captcha|g-recaptcha|h-captcha|awswaf|_Incapsula_Resource|geo\.captcha/i;
 const CHECK_WORDS = /(verify|confirm|prove|checking)\b.{0,40}\b(human|robot|bot|browser)|unusual traffic|complete the captcha/i;
-const SIGN_IN_ADDRESS = /(^|[./_-])(log-?in|sign-?in|sign_in|sso|oauth2?|authorize|auth|accounts?)([./_-]|$)/i;
+/** Hosts that are there to sign in on, such as accounts.google.com. */
+const SIGN_IN_HOST = /^(log-?in|sign-?in|sso|accounts?)\.[^.]+\./i;
+/** Hosts that people sign in on, and that can have pages to read as well. */
+const MAYBE_SIGN_IN_HOST = /^(auth|idp?|identity)\.[^.]+\.|\.(okta|oktapreview|auth0|onelogin|b2clogin|ciamlogin|amazoncognito)\.com$/i;
+
+const siteOf = ({ hostname }: URL) => hostname.replace(/^www\./, "");
+const pathOf = ({ pathname }: URL) => pathname.toLowerCase().replace(/\/+$/, "");
+
+/**
+ * Tells whether a site sent the reader from the page it asked for to its sign-in. An address that is named after signing in
+ * is not enough, since guides on that subject have one too, and a page with much to say has to be on a host for it as well.
+ */
+function sentToSignIn(asked: URL, now: URL, offersSignIn: boolean, short: boolean): boolean {
+  const elsewhere = siteOf(asked) !== siteOf(now);
+  // The same page with https, another case or a slash at the end is no other page.
+  if (!elsewhere && pathOf(asked) === pathOf(now)) return false;
+  const named = SIGN_IN_PATH.test(now.pathname);
+  if (elsewhere && SIGN_IN_HOST.test(siteOf(now)) && (named || short)) return true;
+  if (!named || !short) return false;
+  if (elsewhere && MAYBE_SIGN_IN_HOST.test(siteOf(now))) return true;
+  // A sign-in is told where to go back to.
+  const leadsBack = [...now.searchParams.values()].some((value) => {
+    const back = /^(\/|https?:)/i.test(value) ? URL.parse(value, now) : null;
+    return back !== null && (value.startsWith("/") ? pathOf(back) === pathOf(asked) : siteOf(back) === siteOf(asked));
+  });
+  return offersSignIn || leadsBack;
+}
 
 /**
  * Refuses a public page that is only for the user's own browser. The reader does not try to get past any of these.
  * @throws {PageError} for a refusal, a check for robots or a sign-in page.
  */
-function leaveToChrome(asked: string, page: { url: URL; status: number; challenged: boolean; html: string }, { title, text, hasPasswordField }: PageText): void {
-  const { host } = page.url;
+function leaveToChrome(asked: string, page: { url: URL; status: number; challenged: boolean; html: string }, { title, text, asksForSignIn, offersSignIn }: PageText): void {
   const leave = (why: string) => new PageError(why, true, page.url.href === new URL(asked).href ? "" : `Address: ${page.url.href}`);
   const short = text.length < NOTICE_CHARS;
   const hasCheck = CHECK_PARTS.test(page.html);
@@ -251,9 +276,7 @@ function leaveToChrome(asked: string, page: { url: URL; status: number; challeng
   if (page.challenged || (short && (CHECK_TITLE.test(title) || (hasCheck && refused) || (CHECK_WORDS.test(text) && (hasCheck || refused))))) throw leave("The site shows a check for robots.");
   if (page.status === 401) throw leave("The site asks for a sign-in.");
   if (REFUSALS.includes(page.status)) throw leave(`The site refuses the page reader (it answered ${page.status}).`);
-  if (!short) return;
-  const sentOn = new URL(asked).pathname !== page.url.pathname || new URL(asked).host !== host;
-  if (hasPasswordField || (sentOn && (SIGN_IN_ADDRESS.test(page.url.pathname) || SIGN_IN_ADDRESS.test(host)))) throw leave("The site shows a sign-in page.");
+  if ((short && asksForSignIn) || sentToSignIn(new URL(asked), page.url, offersSignIn, short)) throw leave("The site shows a sign-in page.");
 }
 
 /** Where the site says its own Markdown of this page is, if that is on the same site. */
@@ -276,6 +299,7 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
   }
 
   const page = await download(request.url, request, ways);
+  if (page.place === "local" && TAB_LIST.test(page.body)) throw new PageError(DEBUGGED);
   const notes: string[] = [];
   if (page.status >= 400) notes.push(`The site answered ${page.status}.`);
   if (page.cut) notes.push(`The page is longer than ${MAX_PAGE_BYTES / 1024 / 1024} MB; what comes after that was not read.`);
@@ -283,7 +307,6 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
   const read = { url: page.url.href, notes, details, console: [], images: [] };
   if (!isHtml(page)) {
     if (page.place === "public" && REFUSALS.includes(page.status)) throw new PageError(`The site refuses the page reader (it answered ${page.status}).`, true);
-    refuseDebugger(page);
     return { ...read, way: "text", title: "", text: page.body, leftOut: 0 };
   }
 
@@ -320,9 +343,8 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
 const ONLY_HTTPS = "KerfL runs the scripts of a public page only over https.";
 
 /** A browser that is being debugged lists its tabs as JSON, on whatever port it was given. */
-function refuseDebugger({ place, body }: Download): void {
-  if (place === "local" && body.includes('"webSocketDebuggerUrl"')) throw new PageError("A browser is debugged on this port. The page reader does not open it.");
-}
+const TAB_LIST = /^\s*[[{][^]*"webSocketDebuggerUrl"/;
+const DEBUGGED = "A browser is debugged on this port. The page reader does not open it.";
 
 /** Opens a page in WebKit without a window. Its store is its own and kept in memory only. */
 const openWebKit: OpenView = (width, onConsole) => {
@@ -341,11 +363,11 @@ async function within<T>(work: Promise<T>, limitMs: number, problem: string): Pr
   return Promise.race([work, tooLong]).finally(() => clearTimeout(timer));
 }
 
-/** How far the page is, as a line that changes when its text does. */
+/** How far the page is, whether it lists a browser's tabs, and where it is, as a line that changes when its text does. */
 const HOW_FAR = `(() => {
   const text = document.body ? document.body.innerText.trim() : "";
   const busy = text.length < 40 || /^(loading|please wait)/i.test(text) || document.querySelector('[aria-busy="true"], [role="progressbar"]');
-  return [document.readyState, busy ? "busy" : "still", text.length, location.href].join(" ");
+  return [document.readyState, busy ? "busy" : "still", ${TAB_LIST}.test(text) ? "tabs" : "page", text.length, location.href].join(" ");
 })()`;
 
 /**
@@ -535,12 +557,15 @@ class OpenPage {
    * and the page say where it is, and a page can only lie about the second.
    */
   async check(): Promise<{ url: URL; place: Place }> {
-    return this.checkFrom(String(await this.ask("location.href")));
+    return this.checkFrom(String(await this.ask(HOW_FAR)));
   }
 
-  private async checkFrom(said: string): Promise<{ url: URL; place: Place }> {
+  /** `how` is what `HOW_FAR` answered. */
+  private async checkFrom(how: string): Promise<{ url: URL; place: Place }> {
+    const [, , kind, , ...address] = how.split(" ");
     const known = this.view.url && this.view.url !== "about:blank" ? await this.allow(this.view.url) : null;
-    const now = await this.allow(said);
+    const now = await this.allow(address.join(" "));
+    if (now.place === "local" && kind === "tabs") throw new PageError(DEBUGGED);
     return known?.place === "public" ? known : now;
   }
 
@@ -579,13 +604,15 @@ class OpenPage {
   /** How far the page is (see `HOW_FAR`), once it is sure that it may be where it is. Null while it changes over to another. */
   private async look(): Promise<string | null> {
     const now = (await this.ask(HOW_FAR).catch(this.unlessStuck)) as string | null;
-    const address = now === null ? "about:blank" : String(now).split(" ").slice(3).join(" ");
-    if (address !== "about:blank") await this.checkFrom(address);
-    return now === null ? null : String(now);
+    if (now === null) return null;
+    if (!String(now).endsWith(" about:blank")) await this.checkFrom(String(now));
+    return String(now);
   }
 
-  async html(): Promise<string> {
-    return String(await this.ask(SHOWN_HTML)).slice(0, MAX_PAGE_BYTES);
+  /** What the page shows, and where it is. Both are asked at once, so that it cannot go elsewhere in between. */
+  async read(): Promise<{ html: string; url: URL; place: Place }> {
+    const [how, html] = (await this.ask(`[${HOW_FAR}, ${SHOWN_HTML}]`)) as [unknown, unknown];
+    return { html: String(html).slice(0, MAX_PAGE_BYTES), ...(await this.checkFrom(String(how))) };
   }
 
   /** Waits until the page's text stays the same for a moment, or `limitMs` is over. */
@@ -603,7 +630,12 @@ class OpenPage {
   async run(step: Step): Promise<string | null> {
     // Whatever the page led to since the last step, no step touches a page the reader may not act on.
     if ((await this.check()).place !== "local") throw new PageError("The page went on to a public site, where the reader does not click or type.", true);
-    if (step.action === "screenshot") return within(this.view.screenshot({ format: "jpeg", quality: 75, encoding: "base64" }), EVALUATE_MS, "The screenshot took too long.");
+    if (step.action === "screenshot") {
+      const image = await within(this.view.screenshot({ format: "jpeg", quality: 75, encoding: "base64" }), EVALUATE_MS, "The screenshot took too long.");
+      // It may show where the page went just before it was taken.
+      await this.check();
+      return image;
+    }
     if (step.action === "wait") await this.wait(step);
     else {
       if (step.action === "press") {
@@ -724,8 +756,7 @@ export async function readInView(address: string, status: number, request: PageR
         break;
       }
     }
-    const { url, place: now } = await page.check();
-    const html = await page.html();
+    const { html, url, place: now } = await page.read();
     const parsed = pageText(html, url.href, { whole: request.whole, controls: now === "local" });
     if (now === "public") leaveToChrome(request.url, { url, status, challenged: false, html }, parsed);
     return { way: "view", url: url.href, title: parsed.title, text: parsed.text, leftOut: parsed.leftOut, notes, details, console: now === "local" ? page.console : [], images };

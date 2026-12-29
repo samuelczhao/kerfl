@@ -100,5 +100,5 @@ test("knows a page that has little to say until its scripts run", () => {
 test("finds where the site's own Markdown is, and a password field", () => {
   expect(pageText(`<link rel=alternate type="text/markdown" href="start.md">`, AT).markdownAt).toBe("https://docs.example.com/guide/start.md");
   expect(pageText(`<link rel=alternate type="application/rss+xml" href="/feed">`, AT).markdownAt).toBeNull();
-  expect(pageText(`<form><input type=PASSWORD></form>`, AT).hasPasswordField).toBe(true);
+  expect(pageText(`<form><input type=PASSWORD></form>`, AT).asksForSignIn).toBe(true);
 });

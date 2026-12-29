@@ -45,9 +45,9 @@ function fakeView(html: string, at: string | (() => string), done: string[] = []
     },
     navigate: async (url) => void done.push(`open ${url}`),
     evaluate: async (script) => {
-      if (script === "location.href") return where();
-      if (script.includes("readyState")) return `complete still ${html.length} ${where()}`;
-      if (script.includes("cloneNode")) return html;
+      const how = `complete still page ${html.length} ${where()}`;
+      if (script.includes("cloneNode")) return [how, html];
+      if (script.includes("readyState")) return how;
       if (script.includes("elementFromPoint")) return { at: where(), x: 5, y: 5, kind: "button", type: "submit", secret: false, editable: false };
       if (script.includes("activeElement")) return "field";
       throw new Error(`Not expected: ${script}`);
@@ -157,6 +157,57 @@ test("a site that refuses, checks for robots or wants a sign-in is left to the u
   })) {
     const said = path === "/account" ? `Address: ${at}/login?next=/account` : "";
     expect([path, await refused(read(at + path))]).toEqual([path, { problem, needsChrome: true, said }]);
+  }
+});
+
+test("tells a sign-in page by what it holds and how one gets there, not by its address alone", async () => {
+  const GUIDE = "<h1>Signing in</h1><p>How to set up single sign-on for your team.</p>";
+  const WITH = "<h1>Welcome back</h1><button>Continue with <b>Google</b></button>";
+  const { port } = site((request, { pathname, searchParams }) => {
+    const host = request.headers.get("host")!.replace(/:.*/, "");
+    const to = searchParams.get("to");
+    if (to) return new Response(null, { status: 302, headers: { location: to } });
+    if (host.startsWith("app.") || pathname === "/with/login") return page(WITH);
+    if (pathname === "/names") return page('<form method=post action="/session"><input name=email type=email><button>Log in</button></form>');
+    if (pathname === "/goes") return page("<form method=post action='/users/sign_in'><input name=identifier><button>Next</button></form>");
+    if (pathname === "/news/sso") return page(`${GUIDE}<form method=post action="/subscribe"><input name=email type=email><button>Subscribe</button></form><a href=/login>Log in</a>`);
+    return page(GUIDE + (searchParams.has("long") ? LONG.repeat(4) : ""));
+  });
+  const go = (from: string, to?: string) => read(`http://${from.replace("/", `:${port}/`)}${to ? `?to=${encodeURIComponent(to.replace(/^\/\/([^/]+)/, `http://$1:${port}`))}` : ""}`);
+
+  // Guides, read where they are or after a redirect that leads to the same page or to another guide.
+  for (const [from, to] of [
+    ["docs.example/docs/auth", "/docs/auth/"],
+    ["docs.example/docs/sso/", "/docs/sso"],
+    ["docs.example/Docs/OAuth", "/docs/oauth"],
+    ["www.docs.example/docs/sign-in", "//docs.example/docs/sign-in/"],
+    ["docs.example/guide", "/docs/sso/"],
+    ["docs.example/guide", "/docs/login?ref=guide"],
+    ["docs.example/accounts", "/docs/accounts/"],
+    ["docs.example/docs/login", "//help.docs.example/login"],
+    ["docs.example/auth", "//auth.docs.example/start"],
+    ["docs.example/guide", "//accounts.docs.example/help?long"],
+    ["docs.example/guide", "/docs/login?long&next=%2Fguide"],
+    ["docs.example/news/sso", undefined],
+    ["docs.example/with/login", undefined],
+  ] as const) {
+    expect([from, to, (await go(from, to)).text]).toEqual([from, to, expect.stringMatching(/^# (Signing in|Welcome back)/)]);
+  }
+  // Sign-in pages.
+  for (const [from, to] of [
+    ["docs.example/names", undefined],
+    ["docs.example/goes", undefined],
+    ["docs.example/mine", "/with/login"],
+    ["docs.example/mine", "/login?next=%2Fmine"],
+    ["docs.example/mine", "/sign-in?return_to=http%3A%2F%2Fdocs.example%2Fmine%3Fa%3D1"],
+    ["docs.example/mine", "//accounts.docs.example/v3/start"],
+    ["docs.example/mine", "//login.docs.example/"],
+    ["docs.example/mine", "//auth.docs.example/u/login"],
+    ["docs.example/mine", "//login.docs.example/v2.0/authorize?long"],
+    ["docs.example/mine", "//team.okta.com/login/login.htm"],
+    ["docs.example/mine", "//app.docs.example/login"],
+  ] as const) {
+    expect([from, to, await refused(go(from, to))]).toEqual([from, to, expect.objectContaining({ problem: "The site shows a sign-in page.", needsChrome: true })]);
   }
 });
 
@@ -308,8 +359,14 @@ test("a file is not downloaded", async () => {
 });
 
 test("the list of tabs of a browser that is being debugged is not read, whatever its port", async () => {
-  const { local } = site(() => Response.json([{ title: "Mail", webSocketDebuggerUrl: "ws://127.0.0.1/devtools/page/1" }]));
-  expect((await refused(read(`${local}/json`))).problem).toContain("A browser is debugged on this port");
+  const tabs = [{ title: "Mail", webSocketDebuggerUrl: "ws://127.0.0.1/devtools/page/1" }];
+  const guide = `<h1>Debugging</h1><p>It answers with JSON such as [{"webSocketDebuggerUrl": "ws://..."}].</p>${LONG}`;
+  const { local } = site((_, { pathname }) => (pathname === "/json" ? Response.json(tabs) : pathname === "/json/version" ? Response.json(tabs[0]) : page(pathname === "/guide" ? guide : JSON.stringify(tabs))));
+  // Read by its steps or scripts it is refused as well, which page-reader.test.ts tries in the real browser.
+  for (const path of ["/json", "/json/version", "/called-html"]) {
+    for (const more of [{}, { runScripts: true }]) expect((await refused(read(local + path, more))).problem).toContain("A browser is debugged on this port");
+  }
+  expect((await read(`${local}/guide`)).text).toContain("webSocketDebuggerUrl");
 });
 
 test("reads no more than its limit, also of an answer that is small only while packed", async () => {

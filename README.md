@@ -775,9 +775,9 @@ with the agent's own web search.
   its own work. It gets the errors and warnings the page wrote to its console, but not errors the page did not catch. Each call
   opens the page afresh and does all its steps.
 - **What it opens:** public sites, and on this Mac `localhost`, names ending in `.localhost` and loopback addresses, on port 80, 443
-  or one from 1024 up. It never opens KerfL's own port, the usual ports for debugging Chrome and Node, other devices on your
-  network, names that lead to any of these, or files. A page that sends it on to one of them, by a redirect or by its scripts, is
-  closed and none of its text is shown.
+  or one from 1024 up. It never opens KerfL's own port, the usual ports for debugging Chrome and Node, a debugged browser's list
+  of tabs on any other port, other devices on your network, names that lead to any of these, or files. A page that sends it on
+  to one of them, by a redirect or by its scripts, is closed and none of its text is shown.
 - **What it leaves to your Chrome:** a page that refuses it, checks for robots or wants a sign-in. It then says so and does
   not try harder.
 - **It signs in nowhere.** Each page gets a process and a store of its own, which are gone after it. It reads nothing from any
@@ -794,8 +794,9 @@ with the agent's own web search.
   write one for `mcp__kerfl__read_web_page`.
 
 The scripts of a public page run as they would in Safari, but signed in nowhere. KerfL runs them only for https pages, which
-WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http. Such a page can still send a request to a port on this Mac without seeing
-the answer, as it can from any browser.
+WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http. Such a page can still send
+requests to a port on this Mac without seeing the answers, as it can in Safari: it can ask for an image or a video there, go
+there, or send a form there. They carry no cookies of yours.
 
 ## Desktop apps
 

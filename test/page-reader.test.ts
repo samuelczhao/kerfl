@@ -76,6 +76,8 @@ beforeAll(() => {
       if (pathname === "/late") return html(`<div id=root>Loading…</div><script>setTimeout(() => (root.innerHTML = "<h1>Ready</h1><ul><li>Tea</ul>"), 900)</script>`);
       if (pathname === "/endless") return html(`<div id=root></div><script>setTimeout(() => { for (;;) {} }, 50)</script>`);
       if (pathname === "/away") return html(`<div id=root></div><script>location.href = "http://127.0.0.1:${KERFL}/api/state"</script>`);
+      if (pathname === "/json") return Response.json([{ title: "Mail", webSocketDebuggerUrl: "ws://127.0.0.1/devtools/page/1" }]);
+      if (pathname === "/to-json") return html(`<button onclick="location.href = '/json'">Tabs</button>`);
       if (pathname === "/silent") return new Promise<Response>(() => {});
       return html(`<title>Plain</title><h1>Plain</h1><p>Without scripts.</p>`);
     },
@@ -188,6 +190,18 @@ viewTest("types into no password, code or payment field by any way, and into not
   expect(await read("/fields", { steps: [click("#name"), press("a"), press("b")] })).toContain("Typed so far: ab.");
   expect(await read("/fields", { steps: [click("#name"), type] })).toContain("Typed so far: 4242.");
   expect(await read("/fields", { steps: [click("#pin"), press("Enter")] })).toContain("# Saved");
+});
+
+viewTest("the tabs of a browser that is being debugged are not shown either after steps or when a page leads there", async () => {
+  const refusal = "A browser is debugged on this port. The page reader does not open it.";
+  const go = { action: "click", target: "text=Tabs" };
+  const replies = await Promise.all([
+    read("/json", { steps: [{ action: "wait", ms: 1 }] }),
+    reader.read(parsePageCall({ url: `${at}/json`, steps: [{ action: "screenshot" }] })),
+    read("/json", { run_scripts: true }),
+    reader.read(parsePageCall({ url: `${at}/to-json`, steps: [go, { action: "screenshot" }] })),
+  ]);
+  expect(replies.map((reply) => (typeof reply === "string" ? reply : reply.content))).toEqual([refusal, [{ type: "text", text: refusal }], refusal, [{ type: "text", text: refusal }]]);
 });
 
 viewTest("a dialog does not hold up a page, and a download saves nothing", async () => {
