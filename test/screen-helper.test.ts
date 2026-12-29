@@ -25,8 +25,10 @@ const webId = `app.kerfl.test.browser-${process.pid}`;
 const savedApp = join(folder, "Saved Website.app");
 const savedId = `app.kerfl.test.browser-${process.pid}.app.abcdefghijklmnopabcdefghijklmnop`;
 /** Two programs without a bundle id: the same binary under two names, outside any app. */
-const bareTool = join(folder, "Bare Tool");
-const bareGame = join(folder, "Bare Game");
+const toolName = `Bare Tool ${process.pid}`;
+const gameName = `Bare Game ${process.pid}`;
+const bareTool = join(folder, toolName);
+const bareGame = join(folder, gameName);
 const onMac = process.platform === "darwin" && Bun.which("swiftc") !== null;
 
 const LATER_SOURCE = `
@@ -164,17 +166,17 @@ test.if(onMac)("of two running programs without a bundle id only the one that wa
   const label = (name: string, pid: number) => `${name} (no bundle id, process ${pid}, ${join(realpathSync(folder), name)})`;
   try {
     const [tool, game] = [await start(bareTool), await start(bareGame)];
-    expect(await use("computer_request_access", { apps: ["Bare Tool"], reason: "x" })).toContain(`until it quits: ${label("Bare Tool", tool.pid)} (full control`);
-    expect(await use("computer_read", { app: "Bare Tool" })).toContain(`text of process ${tool.pid}`);
-    expect(await use("computer_read", { app: "Bare Game" })).toBe(`This session may not use ${label("Bare Game", game.pid)} yet. Ask with computer_request_access first.`);
+    expect(await use("computer_request_access", { apps: [toolName], reason: "x" })).toContain(`until it quits: ${label(toolName, tool.pid)} (full control`);
+    expect(await use("computer_read", { app: toolName })).toContain(`text of process ${tool.pid}`);
+    expect(await use("computer_read", { app: gameName })).toBe(`This session may not use ${label(gameName, game.pid)} yet. Ask with computer_request_access first.`);
     const listed = await use("computer_apps");
-    expect(listed).toContain(`${label("Bare Tool", tool.pid)}: full control: view, click and type; allowed in this session`);
-    expect(listed).toContain(`${label("Bare Game", game.pid)}: full control: view, click and type; not allowed yet`);
+    expect(listed).toContain(`${label(toolName, tool.pid)}: full control: view, click and type; allowed in this session`);
+    expect(listed).toContain(`${label(gameName, game.pid)}: full control: view, click and type; not allowed yet`);
 
     tool.kill("SIGKILL");
     await until("the program that quit is gone", async () => !(await screen.call("apps")).apps.some((app: { pid: number }) => app.pid === tool.pid));
     const again = await start(bareTool);
-    expect(await use("computer_read", { app: "Bare Tool" })).toBe(`This session may not use ${label("Bare Tool", again.pid)} yet. Ask with computer_request_access first.`);
+    expect(await use("computer_read", { app: toolName })).toBe(`This session may not use ${label(toolName, again.pid)} yet. Ask with computer_request_access first.`);
   } finally {
     for (const proc of started) proc.kill("SIGKILL");
   }
