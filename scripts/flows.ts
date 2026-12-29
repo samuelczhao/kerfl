@@ -838,7 +838,7 @@ async function tasks({ page, base, store, idOf, check, has, gone, run, open, say
   const before = await says("1 to do");
   await fetch(`${base}/api/sessions/${sub!.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "stream it", attachments: [] }) });
   check("a lead's step is in progress while its sub-session works on it", before && (await says("1 in progress")), await header());
-  await fetch(`${base}/api/sessions/${sub!.id}/stop`, { method: "POST" });
+  await fetch(`${base}/api/sessions/${sub!.id}/stop`, { method: "POST", headers: { "content-type": "application/json" } });
   const stopped = await says("1 to do");
   const { sessions } = (await (await fetch(`${base}/api/state`)).json()) as { sessions: { id: string; title: string; activity: string }[] };
   check("and not after that", stopped, [await header(), ...sessions.filter(({ activity }) => activity !== "idle").map(({ title, activity }) => `${title}: ${activity}`)]);
