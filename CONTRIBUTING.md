@@ -32,7 +32,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
 | The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
 | Computer use: which apps a session may use, and how far | `src/server/computer.ts` |
-| Which apps count as browsers, by what macOS says they open | `src/server/browsers.ts` |
+| Which apps count as browsers, or as websites saved from one, by what macOS and the apps themselves say | `src/server/browsers.ts` |
 | The command-line sign-ins KerfL knows, the notice when one has run out, and what the sessions hear | `src/server/sign-ins.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |

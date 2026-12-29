@@ -21,6 +21,8 @@ const laterApp = join(folder, "Opened Later.app");
 const laterId = `app.kerfl.test.later-${process.pid}`;
 const webApp = join(folder, "Unlisted Browser.app");
 const webId = `app.kerfl.test.browser-${process.pid}`;
+const savedApp = join(folder, "Saved Website.app");
+const savedId = `app.kerfl.test.browser-${process.pid}.app.abcdefghijklmnopabcdefghijklmnop`;
 const onMac = process.platform === "darwin" && Bun.which("swiftc") !== null;
 
 const LATER_SOURCE = `
@@ -43,6 +45,11 @@ const LATER_INFO = `<?xml version="1.0" encoding="UTF-8"?>
 const WEB_INFO = LATER_INFO.replace("Opened Later", "Unlisted Browser")
   .replace(laterId, webId)
   .replace("</dict></plist>", "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array></dict></plist>");
+
+/** And once more as a Chromium browser that KerfL does not know writes it for a website the user saved as an app. */
+const SAVED_INFO = LATER_INFO.replace("Opened Later", "Saved Website")
+  .replace(laterId, savedId)
+  .replace("</dict></plist>", `<key>CrAppModeShortcutID</key><string>abcdefghijklmnopabcdefghijklmnop</string><key>CrBundleIdentifier</key><string>${webId}</string></dict></plist>`);
 
 async function run(...command: string[]): Promise<void> {
   const proc = Bun.spawn(command, { stdout: "ignore", stderr: "pipe" });
@@ -105,13 +112,15 @@ beforeAll(async () => {
     buildApp(helperApp, helperInfo, join(mac, "screen-helper.swift"), helperProgram),
     buildApp(laterApp, LATER_INFO, laterSource, join(laterApp, "Contents", "MacOS", "later")),
   ]);
-  cpSync(laterApp, webApp, { recursive: true });
-  writeFileSync(join(webApp, "Contents", "Info.plist"), WEB_INFO);
-  await run("codesign", "--force", "--sign", "-", webApp);
+  for (const [app, info] of [[webApp, WEB_INFO], [savedApp, SAVED_INFO]] as const) {
+    cpSync(laterApp, app, { recursive: true });
+    writeFileSync(join(app, "Contents", "Info.plist"), info);
+    await run("codesign", "--force", "--sign", "-", app);
+  }
 }, 120_000);
 
 afterEach(() => {
-  if (onMac) for (const app of [laterApp, webApp]) Bun.spawnSync(["pkill", "-f", join(app, "Contents", "MacOS", "later")]);
+  if (onMac) for (const app of [laterApp, webApp, savedApp]) Bun.spawnSync(["pkill", "-f", join(app, "Contents", "MacOS", "later")]);
 });
 
 afterAll(() => {
@@ -138,13 +147,15 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
   expect(await use("computer_read", { app: laterId })).toContain(`text of process ${second}`);
 }, 40_000);
 
-test.if(onMac)("a running app that says it opens web links is view only", async () => {
-  await run("open", "-g", webApp);
-  await until("the app is listed", () => pidOf(webId));
-  expect(await use("computer_apps")).toContain(`Unlisted Browser (${webId}): view only`);
-  await use("computer_request_access", { apps: ["Unlisted Browser"], reason: "x" });
-  expect(await use("computer_type", { app: "Unlisted Browser", text: "x" })).toContain("Unlisted Browser is view only");
-  expect(await use("computer_read", { app: "Unlisted Browser" })).toContain("text of process");
+test.if(onMac)("a running app that says it opens web links, or that it is a website saved as an app, is view only", async () => {
+  for (const [name, app, id] of [["Unlisted Browser", webApp, webId], ["Saved Website", savedApp, savedId]] as const) {
+    await run("open", "-g", app);
+    await until("the app is listed", () => pidOf(id));
+    expect(await use("computer_apps")).toContain(`${name} (${id}): view only`);
+    await use("computer_request_access", { apps: [name], reason: "x" });
+    expect(await use("computer_type", { app: name, text: "x" })).toContain(`${name} is view only`);
+    expect(await use("computer_read", { app: name })).toContain("text of process");
+  }
 }, 40_000);
 
 test.if(onMac && process.env.KERFL_FRONT_TEST === "1")("an app is listed, in front and can be read as soon as it is opened, until it quits", async () => {
