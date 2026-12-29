@@ -31,6 +31,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
 | Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
 | The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
+| Computer use: which apps a session may use, and how far | `src/server/computer.ts` |
+| Which apps count as browsers, by what macOS says they open | `src/server/browsers.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
