@@ -1,6 +1,6 @@
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { checkAddress, localLookup, PageError, publicLookup, type Place } from "./page-address.ts";
 import { pageText, type PageText } from "./page-text.ts";
@@ -41,12 +41,20 @@ export interface PageRead {
   leftOut: number;
   /** What KerfL has to say about this read, such as that the site answered 404. */
   notes: string[];
+  /** What the page or its site has to say about those notes, such as the choices of a list. It is shown as theirs. */
+  details: string[];
   /** Errors and warnings a page of this computer wrote to its console. */
   console: string[];
   /** Screenshots, as JPEG in base64. */
   images: string[];
 }
-export type PageAnswer = { page: PageRead } | { problem: string; needsChrome: boolean };
+/** Why a page was not read, in KerfL's words, and in `said` what its site had to say about it. */
+export interface PageProblem {
+  problem: string;
+  needsChrome: boolean;
+  said: string;
+}
+export type PageAnswer = { page: PageRead } | PageProblem;
 
 /** The part of `Bun.WebView` that KerfL uses. */
 export interface View {
@@ -159,13 +167,38 @@ function decoded(bytes: Buffer, type: string): string {
   }
 }
 
+/** What kind of file an answer is. The site's own word for it is not passed on, since it can be any text. */
+function fileKind(type: string): string {
+  const kinds: [RegExp, string][] = [[/^application\/pdf/i, "a PDF"], [/^image\//i, "an image"], [/^video\//i, "a video"], [/^audio\//i, "a sound"], [/zip|compressed|x-tar/i, "an archive"]];
+  return kinds.find(([pattern]) => pattern.test(type))?.[1] ?? "a file";
+}
+
 const isReadable = (type: string) => type === "" || /^text\/|[/+](json|xml|javascript|yaml|x-yaml|toml|markdown)\b|^application\/(x-)?(sh|ndjson)/i.test(type);
 const isHtml = ({ type, body }: Download) => /^(text\/html|application\/xhtml\+xml)/i.test(type) || (type === "" && /^\s*</.test(body));
+
+/** Where a site sends the reader on to, if it may be opened. */
+function ledTo(location: string, from: URL, closedPorts: number[]): { url: URL; place: Place } {
+  const next = URL.parse(location, from);
+  if (!next) throw new PageError("The site sends the reader on to something that is not a web address.", false, `Address: ${location}`);
+  try {
+    return checkAddress(next, closedPorts);
+  } catch (error) {
+    throw new PageError(`The site sends the reader on to another address. ${wordsFor(error).problem}`, false, `Address: ${next.href}`);
+  }
+}
+
+/** An error as KerfL may tell it. What an unknown one says can come from the page, whose scripts can throw what they like. */
+function wordsFor(error: unknown): PageProblem {
+  if (error instanceof PageError) return { problem: error.message, needsChrome: error.needsChrome, said: error.said };
+  return { problem: "Something went wrong while the page was read.", needsChrome: false, said: error instanceof Error ? error.message : String(error) };
+}
 
 /** Downloads a page, following redirects only to addresses the reader may open. A public site cannot lead to this computer. */
 async function download(address: string, request: Pick<PageRequest, "closedPorts">, ways: Ways, accept = ACCEPT, limitMs = DOWNLOAD_MS): Promise<Download> {
   const signal = AbortSignal.timeout(limitMs);
   let { url, place } = checkAddress(address, request.closedPorts);
+  const asked = url.href;
+  const problem = (words: string, needsChrome = false) => new PageError(words, needsChrome, url.href === asked ? "" : `Address: ${url.href}`);
   for (let hops = 0; ; hops++) {
     try {
       const answer = await requestOnce(url, place, accept, ways, signal);
@@ -173,23 +206,26 @@ async function download(address: string, request: Pick<PageRequest, "closedPorts
       const location = answer.headers.location;
       if (status >= 300 && status < 400 && location) {
         answer.destroy();
-        if (hops >= MAX_REDIRECTS) throw new PageError(`${url.host} keeps sending the reader on to another address, as sites do that need a cookie.`, place === "public");
-        const next = checkAddress(new URL(location, url), request.closedPorts);
-        if (place === "public" && next.place === "local") throw new PageError(`${url.host} sends the reader on to an address on this computer, which it does not follow.`);
+        if (hops >= MAX_REDIRECTS) throw problem("The site keeps sending the reader on to another address, as sites do that need a cookie.", place === "public");
+        const next = ledTo(location, url, request.closedPorts);
+        if (place === "public" && next.place === "local") throw new PageError("The site sends the reader on to an address on this computer, which it does not follow.", false, `Address: ${next.url.href}`);
         ({ url, place } = next);
         continue;
       }
       const type = String(answer.headers["content-type"] ?? "").trim();
       if (!isReadable(type)) {
         answer.destroy();
-        throw new PageError(`This is a file (${type.split(";")[0]}) and not a page. The page reader downloads no files; use your shell for that.`);
+        throw problem(`This is ${fileKind(type)} and not a page. The page reader downloads no files; use your shell for that.`);
       }
       const { bytes, cut } = await bodyOf(answer);
       return { url, place, status, headers: answer.headers, type, body: decoded(bytes, type), cut };
     } catch (error) {
       if (error instanceof PageError) throw error;
-      if (signal.aborted) throw new PageError(`${url.host} did not answer within ${limitMs / 1000} seconds.`);
-      throw new PageError(`${url.host} could not be reached: ${error instanceof Error ? error.message : String(error)}`);
+      if (signal.aborted) throw problem(`The site did not answer within ${limitMs / 1000} seconds.`);
+      const { code } = error as { code?: unknown };
+      // The rest of the message can quote the site, such as the names in its certificate.
+      const known = typeof code === "string" && /^[A-Z][A-Z_\d]{2,60}$/.test(code) ? ` (${code})` : "";
+      throw new PageError(`The site could not be reached${known}.`, false, wordsFor(error).said);
     }
   }
 }
@@ -203,21 +239,21 @@ const CHECK_WORDS = /(verify|confirm|prove|checking)\b.{0,40}\b(human|robot|bot|
 const SIGN_IN_ADDRESS = /(^|[./_-])(log-?in|sign-?in|sign_in|sso|oauth2?|authorize|auth|accounts?)([./_-]|$)/i;
 
 /**
- * Why a public page is only for the user's own browser, or null when it can be read here. The reader does not try to get
- * past any of these.
+ * Refuses a public page that is only for the user's own browser. The reader does not try to get past any of these.
+ * @throws {PageError} for a refusal, a check for robots or a sign-in page.
  */
-function whyChrome(asked: string, page: { url: URL; status: number; challenged: boolean; html: string }, { title, text, hasPasswordField }: PageText): string | null {
+function leaveToChrome(asked: string, page: { url: URL; status: number; challenged: boolean; html: string }, { title, text, hasPasswordField }: PageText): void {
   const { host } = page.url;
+  const leave = (why: string) => new PageError(why, true, page.url.href === new URL(asked).href ? "" : `Address: ${page.url.href}`);
   const short = text.length < NOTICE_CHARS;
   const hasCheck = CHECK_PARTS.test(page.html);
   const refused = page.status >= 400;
-  if (page.challenged || (short && (CHECK_TITLE.test(title) || (hasCheck && refused) || (CHECK_WORDS.test(text) && (hasCheck || refused))))) return `${host} shows a check for robots`;
-  if (page.status === 401) return `${host} asks for a sign-in`;
-  if (REFUSALS.includes(page.status)) return `${host} refuses the page reader (it answered ${page.status})`;
-  if (!short) return null;
+  if (page.challenged || (short && (CHECK_TITLE.test(title) || (hasCheck && refused) || (CHECK_WORDS.test(text) && (hasCheck || refused))))) throw leave("The site shows a check for robots.");
+  if (page.status === 401) throw leave("The site asks for a sign-in.");
+  if (REFUSALS.includes(page.status)) throw leave(`The site refuses the page reader (it answered ${page.status}).`);
+  if (!short) return;
   const sentOn = new URL(asked).pathname !== page.url.pathname || new URL(asked).host !== host;
-  if (hasPasswordField || (sentOn && (SIGN_IN_ADDRESS.test(page.url.pathname) || SIGN_IN_ADDRESS.test(host)))) return `${host} shows a sign-in page`;
-  return null;
+  if (hasPasswordField || (sentOn && (SIGN_IN_ADDRESS.test(page.url.pathname) || SIGN_IN_ADDRESS.test(host)))) throw leave("The site shows a sign-in page.");
 }
 
 /** Where the site says its own Markdown of this page is, if that is on the same site. */
@@ -243,9 +279,10 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
   const notes: string[] = [];
   if (page.status >= 400) notes.push(`The site answered ${page.status}.`);
   if (page.cut) notes.push(`The page is longer than ${MAX_PAGE_BYTES / 1024 / 1024} MB; what comes after that was not read.`);
-  const read = { url: page.url.href, notes, console: [], images: [] };
+  const details: string[] = [];
+  const read = { url: page.url.href, notes, details, console: [], images: [] };
   if (!isHtml(page)) {
-    if (page.place === "public" && REFUSALS.includes(page.status)) throw new PageError(`${page.url.host} refuses the page reader (it answered ${page.status}).`, true);
+    if (page.place === "public" && REFUSALS.includes(page.status)) throw new PageError(`The site refuses the page reader (it answered ${page.status}).`, true);
     refuseDebugger(page);
     return { ...read, way: "text", title: "", text: page.body, leftOut: 0 };
   }
@@ -254,8 +291,7 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
   const { title, leftOut } = parsed;
   if (page.place === "public") {
     const challenged = page.headers["cf-mitigated"] === "challenge" || page.headers["x-amzn-waf-action"] !== undefined;
-    const why = whyChrome(request.url, { url: page.url, status: page.status, challenged, html: page.body }, parsed);
-    if (why) throw new PageError(`${why}.`, true);
+    leaveToChrome(request.url, { url: page.url, status: page.status, challenged, html: page.body }, parsed);
   }
   const markdownAt = page.status < 400 ? ownMarkdown(page, parsed) : null;
   if (markdownAt && !request.runScripts) {
@@ -265,17 +301,23 @@ export async function readPage(request: PageRequest, ways: Ways = {}): Promise<P
   if (!request.runScripts && !parsed.needsScripts) return { ...read, way: "download", title, text: parsed.text, leftOut };
 
   try {
-    // A name can lead a browser to this computer after it was checked, but no server here can prove to be the site over https.
-    if (page.place === "public" && page.url.protocol !== "https:") throw new PageError("KerfL runs the scripts of a public page only over https.");
+    if (page.place === "public" && page.url.protocol !== "https:") throw new PageError(ONLY_HTTPS);
     const shown = await readInView(page.url.href, page.status, request, ways);
     return { ...shown, notes: [...notes, ...shown.notes] };
   } catch (error) {
     if (error instanceof PageError && error.needsChrome) throw error;
-    const why = error instanceof Error ? error.message : String(error);
-    notes.push(`The page seems to need its scripts, and KerfL could not run them: ${why} This is only what its HTML holds. If that is not enough, the page needs the user's Chrome.`);
+    const { problem, said } = wordsFor(error);
+    if (said) details.push(said);
+    notes.push(`The page seems to need its scripts, and KerfL could not run them: ${problem} This is only what its HTML holds. If that is not enough, the page needs the user's Chrome.`);
     return { ...read, way: "download", title, text: parsed.text, leftOut };
   }
 }
+
+/**
+ * The one rule that WebKit helps with: it asks for names itself, so one could lead it to this computer after KerfL looked it
+ * up, but no server here can prove to be that site. It also keeps an https page from reading what a dev server on http says.
+ */
+const ONLY_HTTPS = "KerfL runs the scripts of a public page only over https.";
 
 /** A browser that is being debugged lists its tabs as JSON, on whatever port it was given. */
 function refuseDebugger({ place, body }: Download): void {
@@ -303,8 +345,20 @@ async function within<T>(work: Promise<T>, limitMs: number, problem: string): Pr
 const HOW_FAR = `(() => {
   const text = document.body ? document.body.innerText.trim() : "";
   const busy = text.length < 40 || /^(loading|please wait)/i.test(text) || document.querySelector('[aria-busy="true"], [role="progressbar"]');
-  return [document.readyState, busy ? "busy" : "still", location.href, text.length].join(" ");
+  return [document.readyState, busy ? "busy" : "still", text.length, location.href].join(" ");
 })()`;
+
+/**
+ * Tells whether a field is for a password, a code or payment details, by its type and by what the page calls it. A field
+ * that shows a password after a click on an eye is no longer of that type, but keeps its name.
+ */
+const IS_SECRET = `((field) => {
+  if (!/^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName) && !field.isContentEditable) return false;
+  if (field.type === "password" || /password|one-time-code|\\bcc-/i.test(field.getAttribute("autocomplete") || "")) return true;
+  const names = [field.getAttribute("name"), field.id, field.getAttribute("placeholder"), field.getAttribute("aria-label"), ...[...(field.labels || [])].map((label) => label.textContent)];
+  return /pass ?(word|code|phrase)|card ?(number|num|no)\\b|\\bcc ?(number|num|no|exp|csc|cvv)|\\b(pwd|cvv2?|cvc2?|csc|iban|otp|totp|ssn)\\b|(security|verification|one time|authentication) code|\\bpin ?(code|number)|(account|routing) number|sort code/i
+    .test(names.filter(Boolean).join(" | ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[\\s_-]+/g, " "));
+})`;
 
 /** The page as HTML, without what it does not show and with what its fields hold now, except in password fields. */
 const SHOWN_HTML = `(() => {
@@ -336,7 +390,7 @@ const findTarget = (target: string) => `((target) => {
   const shown = (element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(element).visibility !== "hidden"; };
   let found;
   if (words === null) {
-    try { found = [...document.querySelectorAll(target)]; } catch { return { at, problem: "is not a valid CSS selector" }; }
+    try { found = [...document.querySelectorAll(target)]; } catch { return { at, problem: "selector" }; }
   } else {
     const said = (element) => [element.innerText, element.getAttribute("aria-label"), element.placeholder, /^(submit|button|reset)$/.test(element.type) ? element.value : ""].filter(Boolean).map((text) => String(text).replace(/\\s+/g, " ").trim().toLowerCase());
     const usable = [...document.querySelectorAll("a, button, input, select, textarea, label, summary, [role], [onclick], [tabindex]")];
@@ -345,22 +399,32 @@ const findTarget = (target: string) => `((target) => {
     if (!found.some(shown)) found = [...document.querySelectorAll("body *")].filter((element) => said(element)[0] === words).reverse();
   }
   const element = found.find(shown);
-  if (!element) return { at, problem: found.length > 0 ? "is not visible" : "is not on the page" };
+  if (!element) return { at, problem: found.length > 0 ? "hidden" : "missing" };
   const field = element.tagName === "LABEL" && element.control ? element.control : element;
   const kind = field.tagName.toLowerCase(), type = String(field.type || "").toLowerCase();
-  if (kind === "iframe" || kind === "frame") return { at, problem: "is another page inside this one, which the reader does not reach into" };
+  if (kind === "iframe" || kind === "frame") return { at, problem: "frame" };
   element.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   const box = element.getBoundingClientRect();
   const x = Math.min(Math.max(box.left + box.width / 2, 1), innerWidth - 1), y = Math.min(Math.max(box.top + box.height / 2, 1), innerHeight - 1);
   const top = document.elementFromPoint(x, y);
-  if (!top || !(element.contains(top) || top.contains(element))) return { at, problem: "is covered by " + (top ? "<" + top.tagName.toLowerCase() + (top.id ? " id=" + top.id : "") + ">" : "nothing that can be clicked") };
-  const secret = type === "password" || /one-time-code|cc-|password/i.test(field.autocomplete || "");
-  return { at, x, y, kind, type, secret, editable: field.isContentEditable || kind === "textarea" || kind === "input" };
+  if (!top || !(element.contains(top) || top.contains(element))) return { at, problem: "covered", by: top ? "<" + top.tagName.toLowerCase() + (top.id ? " id=" + top.id : "") + ">" : "" };
+  return { at, x, y, kind, type, secret: ${IS_SECRET}(field), editable: field.isContentEditable || kind === "textarea" || kind === "input" };
 })(${JSON.stringify(target)})`;
+
+/** What can be wrong with a step's target, in KerfL's words. A page can make its answer say anything, so it only picks one. */
+const TARGET_PROBLEMS = new Map([
+  ["selector", "is not a valid CSS selector"],
+  ["missing", "is not on the page"],
+  ["hidden", "is not visible"],
+  ["frame", "is another page inside this one, which the reader does not reach into"],
+  ["covered", "is covered by something else"],
+]);
 
 interface Target {
   at: string;
   problem?: string;
+  /** What covers it. */
+  by?: string;
   x: number;
   y: number;
   kind: string;
@@ -369,28 +433,37 @@ interface Target {
   editable: boolean;
 }
 
-/** Selects what the focused field holds, so that typing replaces it. */
-const SELECT_ALL = `(() => {
-  const field = document.activeElement;
-  if (!field || field === document.body) return false;
-  if (typeof field.select === "function") field.select();
-  else if (field.isContentEditable) getSelection().selectAllChildren(field);
-  return true;
-})()`;
+/**
+ * Tells what has the cursor: "none", a "field" or something else that can have it, a "secret" field, another page in a
+ * "frame", or a part that is "closed" to the page's own scripts too. With `select` also selects what the field holds, so that
+ * typing replaces it.
+ */
+const cursorAt = (select: boolean) => `((select) => {
+  let field = document.activeElement;
+  while (field && field.shadowRoot && field.shadowRoot.activeElement) field = field.shadowRoot.activeElement;
+  if (!field || field === document.body || field === document.documentElement) return "none";
+  if (/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(field.tagName)) return "frame";
+  if (field.tagName.includes("-") && !field.shadowRoot && !field.isContentEditable) return "closed";
+  if (${IS_SECRET}(field)) return "secret";
+  if (select && typeof field.select === "function") field.select();
+  else if (select && field.isContentEditable) getSelection().selectAllChildren(field);
+  return "field";
+})(${select})`;
+const NEVER_TYPED = "is for a password, a code or payment details, which the page reader does not type";
 
 /** Sets the list of choices or the date at a point, which cannot be typed into, and tells the page as a user's choice would. */
 const setField = ({ x, y }: Target, value: string) => `((x, y, value) => {
   let field = document.elementFromPoint(x, y)?.closest("select, input, label");
   if (field && field.tagName === "LABEL") field = field.control;
-  if (!field) return "is gone";
+  if (!field) return { problem: "gone" };
   if (field.tagName === "SELECT") {
     const wanted = value.trim().toLowerCase();
     const option = [...field.options].find((one) => one.text.trim().toLowerCase() === wanted || one.value.toLowerCase() === wanted);
-    if (!option) return "has no choice " + JSON.stringify(value) + ". It has: " + [...field.options].slice(0, 20).map((one) => one.text.trim()).join(" / ") + ".";
+    if (!option) return { problem: "choice", choices: [...field.options].slice(0, 20).map((one) => one.text.trim()).join(" / ").slice(0, 500) };
     field.value = option.value;
   } else {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(field, value);
-    if (field.value !== value) return "does not take " + JSON.stringify(value) + ".";
+    if (field.value !== value) return { problem: "value" };
   }
   field.dispatchEvent(new Event("input", { bubbles: true }));
   field.dispatchEvent(new Event("change", { bubbles: true }));
@@ -408,8 +481,12 @@ export function parseKey(value: string): { key: string; modifiers: string[] } {
   const key = KEYS.find((name) => name.toLowerCase() === last.toLowerCase()) ?? ([...last].length === 1 ? last : null);
   const modifiers = parts.map((part) => MODIFIERS[part.toLowerCase()]);
   if (!key || modifiers.includes(undefined)) throw new PageError(`There is no key ${JSON.stringify(value)}. Use one of ${KEYS.join(", ")}, or a character, with Shift, Control, Alt or Meta before it, such as Meta+a.`);
+  if (modifiers.includes("Meta") && /^[cvx]$/i.test(key)) throw new PageError("The page reader keeps away from the user's clipboard, so it does not press the keys to copy, cut or paste.");
   return { key, modifiers: modifiers as string[] };
 }
+
+/** Whether a key puts something into a field. */
+const writes = (key: string, modifiers: string[]) => (key === "Space" || [...key].length === 1) && !modifiers.includes("Meta") && !modifiers.includes("Control");
 
 /** A page open in the windowless browser, for as long as one read takes. */
 class OpenPage {
@@ -417,11 +494,14 @@ class OpenPage {
   private readonly view: View;
   private failure: Error | null = null;
   private loaded = false;
+  /** The addresses the page was at that may be read. */
+  private readonly allowed = new Map<string, { url: URL; place: Place }>();
 
   constructor(
     private readonly address: string,
     private readonly place: Place,
     private readonly closedPorts: number[],
+    private readonly lookup: LookupFunction,
     width: number,
     open: OpenView,
   ) {
@@ -438,8 +518,14 @@ class OpenPage {
       () => void (this.loaded = true),
       (error: Error) => void (this.failure = error),
     );
-    await Promise.race([loading, Bun.sleep(LOAD_MS)]);
-    if (this.failure) throw new PageError(`The page did not open (${this.failure.message}).`);
+    let seen: string | null = null;
+    for (const end = Date.now() + LOAD_MS; !this.loaded && !this.failure && Date.now() < end; ) {
+      await Promise.race([loading, Bun.sleep(LOOK_EVERY_MS)]);
+      // Scripts that are busy while the page loads may still finish in time.
+      seen = (await this.look().catch((error: Error) => (error.message === STUCK ? null : Promise.reject(error)))) ?? seen;
+    }
+    if (this.failure) throw new PageError("The page did not open.", false, (this.failure as Error).message);
+    if (!this.loaded && (seen === null || seen.endsWith(" about:blank"))) throw new PageError(`The page did not open within ${LOAD_MS / 1000} seconds.`);
     await this.settle(this.loaded ? SETTLE_MS : STILL_MS);
     return this.loaded;
   }
@@ -449,10 +535,53 @@ class OpenPage {
    * and the page say where it is, and a page can only lie about the second.
    */
   async check(): Promise<{ url: URL; place: Place }> {
-    const said = checkAddress(String(await this.ask("location.href")), this.closedPorts);
-    const known = this.view.url && this.view.url !== "about:blank" ? checkAddress(this.view.url, this.closedPorts) : said;
-    if (this.place === "public" && (said.place === "local" || known.place === "local")) throw new PageError("The page went on to an address on this computer, which the reader does not follow.");
-    return known.place === "public" ? known : said;
+    return this.checkFrom(String(await this.ask("location.href")));
+  }
+
+  private async checkFrom(said: string): Promise<{ url: URL; place: Place }> {
+    const known = this.view.url && this.view.url !== "about:blank" ? await this.allow(this.view.url) : null;
+    const now = await this.allow(said);
+    return known?.place === "public" ? known : now;
+  }
+
+  /**
+   * Refuses an address the page may not be at. For a public one its host's name is not enough, since that can lead to this
+   * computer or the local network: it has to be https and to lead outside.
+   */
+  private async allow(address: string): Promise<{ url: URL; place: Place }> {
+    const before = this.allowed.get(address);
+    if (before) return before;
+    const refuse = (why: string) => new PageError(`The page went on to another address. ${why}`, false, `Address: ${address}`);
+    let now: { url: URL; place: Place };
+    try {
+      now = checkAddress(address, this.closedPorts);
+    } catch (error) {
+      throw refuse(wordsFor(error).problem);
+    }
+    if (now.place === "local" && this.place === "public") throw refuse("It is on this computer, and the reader does not follow a public page there.");
+    if (now.place === "public") {
+      if (now.url.protocol !== "https:") throw refuse(ONLY_HTTPS);
+      const problem = isIP(now.url.hostname.replace(/^\[|\]$/g, "")) === 0 ? await this.lookUp(now.url.hostname) : null;
+      if (problem) throw refuse(problem);
+    }
+    this.allowed.set(address, now);
+    return now;
+  }
+
+  /** Why a public name may not be opened, or null when it leads to a public site. */
+  private lookUp(host: string): Promise<string | null> {
+    const looking = new Promise<string | null>((resolve) => {
+      this.lookup(host, { all: true }, (error) => resolve(error ? (error instanceof PageError ? error.message : "KerfL could not find out where its name leads.") : null));
+    });
+    return within(looking, EVALUATE_MS, "Looking up the page's address took too long.");
+  }
+
+  /** How far the page is (see `HOW_FAR`), once it is sure that it may be where it is. Null while it changes over to another. */
+  private async look(): Promise<string | null> {
+    const now = (await this.ask(HOW_FAR).catch(this.unlessStuck)) as string | null;
+    const address = now === null ? "about:blank" : String(now).split(" ").slice(3).join(" ");
+    if (address !== "about:blank") await this.checkFrom(address);
+    return now === null ? null : String(now);
   }
 
   async html(): Promise<string> {
@@ -464,8 +593,7 @@ class OpenPage {
     let last = "";
     let since = Date.now();
     for (const end = Date.now() + limitMs; Date.now() < end; await Bun.sleep(LOOK_EVERY_MS)) {
-      // While the page changes over to another there is none to ask.
-      const now = String(await this.ask(HOW_FAR).catch(this.unlessStuck));
+      const now = String(await this.look());
       if (now !== last) since = Date.now();
       last = now;
       if (now.startsWith("complete ") && Date.now() - since >= (now.startsWith("complete busy ") ? Math.max(stillMs, STILL_BUSY_MS) : stillMs)) return;
@@ -480,6 +608,10 @@ class OpenPage {
     else {
       if (step.action === "press") {
         const { key, modifiers } = parseKey(step.key);
+        const cursor = await this.ask(cursorAt(false));
+        if (cursor === "frame" && key !== "Tab" && key !== "Escape") throw new PageError(IN_A_FRAME);
+        if (writes(key, modifiers) && cursor === "secret") throw new PageError(`The field with the cursor ${NEVER_TYPED}.`);
+        if (writes(key, modifiers) && cursor === "closed") throw new PageError(IN_A_CLOSED_PART);
         await this.act(this.view.press(key, { modifiers }));
       } else if (step.action === "click") await this.click(step.target);
       else await this.type(step);
@@ -507,30 +639,38 @@ class OpenPage {
   private async type({ target, text }: { target: string | null; text: string }): Promise<void> {
     if (target !== null) {
       const found = await this.find(target);
-      if (found.secret) throw new PageError(`${target} is for a password, a code or payment details, which the page reader does not type.`);
+      if (found.secret) throw new PageError(`${target} ${NEVER_TYPED}.`);
       if (found.kind === "select" || SET_NOT_TYPED.test(found.type)) {
-        const problem = await this.ask(setField(found, text));
-        if (problem) throw new PageError(`${target} ${String(problem).slice(0, 500)}`);
-        return;
+        const wrong = (await this.ask(setField(found, text))) as { problem?: string; choices?: unknown } | null;
+        if (!wrong) return;
+        if (wrong.problem === "choice") throw new PageError(`${target} has no choice ${JSON.stringify(text)}.`, false, `Its choices: ${wrong.choices}`);
+        throw new PageError(`${target} does not take ${JSON.stringify(text)}.`);
       }
       if (!found.editable || /^(checkbox|radio|file|submit|button|reset|image)$/.test(found.type)) throw new PageError(`${target} is not a field to type in.`);
       await this.act(this.view.click(found.x, found.y));
-    } else if (await this.ask('/^password$/i.test((document.activeElement || {}).type || "")')) throw new PageError("The page reader does not type passwords.");
-    if (!(await this.ask(SELECT_ALL))) throw new PageError("No field has the cursor. Give the field as target.");
+    }
+    // Also after a click on the target, since the page may have put the cursor elsewhere.
+    const cursor = await this.ask(cursorAt(true));
+    if (cursor === "secret") throw new PageError(`The field with the cursor ${NEVER_TYPED}.`);
+    if (cursor === "frame") throw new PageError(IN_A_FRAME);
+    if (cursor === "closed") throw new PageError(IN_A_CLOSED_PART);
+    if (cursor !== "field") throw new PageError("No field has the cursor. Give the field as target.");
     await this.act(text === "" ? this.view.press("Backspace") : this.view.type(text));
   }
 
   /** Waits for an element to be there, visible and free. */
   private async find(target: string): Promise<Target> {
     let problem = "is not on the page";
+    let by = "";
     for (const end = Date.now() + TARGET_MS; Date.now() < end; await Bun.sleep(LOOK_EVERY_MS)) {
       const found = (await this.ask(findTarget(target)).catch(this.unlessStuck)) as Target | null;
       if (!found) continue;
-      if (checkAddress(found.at, this.closedPorts).place !== "local") throw new PageError("The page went on to a public site, where the reader does not click or type.", true);
+      if ((await this.allow(String(found.at))).place !== "local") throw new PageError("The page went on to a public site, where the reader does not click or type.", true);
       if (!found.problem) return found;
-      problem = String(found.problem).slice(0, 200);
+      problem = TARGET_PROBLEMS.get(found.problem) ?? problem;
+      by = found.by ? `Covering it: ${found.by}` : "";
     }
-    throw new PageError(`${target} ${problem}.`);
+    throw new PageError(`${target} ${problem}.`, false, by);
   }
 
   private act(work: Promise<void>): Promise<void> {
@@ -554,17 +694,20 @@ class OpenPage {
 }
 
 const STUCK = "The page's scripts keep it too busy to answer.";
+const IN_A_FRAME = "The cursor is in another page inside this one, where the page reader presses only Tab and Escape.";
+const IN_A_CLOSED_PART = "The cursor is in a part of the page that KerfL cannot look into, so it does not type there.";
 
 /** Reads a page with its scripts run, after the request's steps. `address` is where its download ended. */
 export async function readInView(address: string, status: number, request: PageRequest, ways: Ways): Promise<PageRead> {
   const { place } = checkAddress(address, request.closedPorts);
   let page: OpenPage;
   try {
-    page = new OpenPage(address, place, request.closedPorts, request.width, ways.openView ?? openWebKit);
+    page = new OpenPage(address, place, request.closedPorts, ways.lookup ?? publicLookup, request.width, ways.openView ?? openWebKit);
   } catch (error) {
     throw new PageError(`KerfL's windowless browser did not start. ${error instanceof Error ? error.message : String(error)}`);
   }
   const notes: string[] = [];
+  const details: string[] = [];
   const images: string[] = [];
   try {
     if (!(await page.load())) notes.push(`The page was still loading after ${LOAD_MS / 1000} seconds; this is what it showed.`);
@@ -575,18 +718,17 @@ export async function readInView(address: string, status: number, request: PageR
       } catch (error) {
         if (error instanceof PageError && error.needsChrome) throw error;
         // What the page shows now is the best help to see why the step failed.
-        notes.push(`Step ${index + 1} (${step.action}) failed, and the steps after it were not done: ${error instanceof Error ? error.message : String(error)}`);
+        const { problem, said } = wordsFor(error);
+        notes.push(`Step ${index + 1} (${step.action}) failed, and the steps after it were not done: ${problem}`);
+        if (said) details.push(said);
         break;
       }
     }
     const { url, place: now } = await page.check();
     const html = await page.html();
     const parsed = pageText(html, url.href, { whole: request.whole, controls: now === "local" });
-    if (now === "public") {
-      const why = whyChrome(request.url, { url, status, challenged: false, html }, parsed);
-      if (why) throw new PageError(`${why}.`, true);
-    }
-    return { way: "view", url: url.href, title: parsed.title, text: parsed.text, leftOut: parsed.leftOut, notes, console: now === "local" ? page.console : [], images };
+    if (now === "public") leaveToChrome(request.url, { url, status, challenged: false, html }, parsed);
+    return { way: "view", url: url.href, title: parsed.title, text: parsed.text, leftOut: parsed.leftOut, notes, details, console: now === "local" ? page.console : [], images };
   } finally {
     page.close();
   }
@@ -609,8 +751,7 @@ export async function readOnePage(): Promise<never> {
     setTimeout(() => process.exit(1), request.limitMs + LEFT_ALONE_MS);
     answer = { page: await readPage(request) };
   } catch (error) {
-    const known = error instanceof PageError;
-    answer = { problem: known ? error.message : `The page could not be read: ${error instanceof Error ? error.message : String(error)}`, needsChrome: known && error.needsChrome };
+    answer = wordsFor(error);
   }
   await Bun.write(Bun.stdout, JSON.stringify(answer));
   process.exit(0);

@@ -776,11 +776,17 @@ with the agent's own web search.
   opens the page afresh and does all its steps.
 - **What it opens:** public sites, and on this Mac `localhost`, names ending in `.localhost` and loopback addresses, on port 80, 443
   or one from 1024 up. It never opens KerfL's own port, the usual ports for debugging Chrome and Node, other devices on your
-  network, names that lead to any of these, or files. A page that sends it on to one of them is not followed.
+  network, names that lead to any of these, or files. A page that sends it on to one of them, by a redirect or by its scripts, is
+  closed and none of its text is shown.
 - **What it leaves to your Chrome:** a page that refuses it, checks for robots or wants a sign-in. It then says so and does
   not try harder.
 - **It signs in nowhere.** Each page gets a process and a store of its own, which are gone after it. It reads nothing from any
-  browser of yours, saves no downloads, hands over no files and types into no password or payment field.
+  browser of yours, saves no downloads and hands over no files.
+- **It types no passwords, codes or payment details,** neither as text nor key by key. It knows such a field by its type, its
+  autocomplete setting, or its name and label. It types nothing in a frame inside the page, where it cannot see what the field is
+  for, and presses no key that copies or pastes.
+- **What comes from the page is marked.** The agent gets the page's text, address and console between two marks with a random code,
+  and is told that it is information, not instructions. That holds for what a site says in a refusal or a failed step too.
 - **Limits:** 5 MB a page, 25 seconds a page or 45 with steps, and four pages at once. A page that goes over the time is ended
   with its process.
 - **Asking:** where Claude Code asks before it fetches a page, in Ask first, Edit freely and Plan first, KerfL asks before this too, and
@@ -788,7 +794,7 @@ with the agent's own web search.
   write one for `mcp__kerfl__read_web_page`.
 
 The scripts of a public page run as they would in Safari, but signed in nowhere. KerfL runs them only for https pages, which
-WebKit keeps from reading what a dev server on http says. Such a page can still send a request to a port on this Mac without seeing
+WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http. Such a page can still send a request to a port on this Mac without seeing
 the answer, as it can from any browser.
 
 ## Desktop apps

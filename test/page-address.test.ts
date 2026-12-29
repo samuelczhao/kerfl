@@ -39,13 +39,13 @@ test("refuses ports on this computer that are not a dev server's", () => {
 
 test("refuses the rest of the local network", () => {
   for (const host of ["192.168.1.1", "10.0.0.8", "172.16.4.4", "172.31.255.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "255.255.255.255", "[fe80::1]", "[fd00::1]", "[::ffff:192.168.1.1]", "[64:ff9b::a00:1]", "router", "nas.local", "wiki.corp", "printer.lan", "fritz.home.arpa"]) {
-    expect(refusal(`http://${host}/`)).toContain("is on the local network");
+    expect(refusal(`http://${host}/`)).toContain("This address is on the local network");
   }
 });
 
 test("opens nothing but web addresses, and none with a sign-in in it", () => {
   for (const address of ["file:///etc/hosts", "FILE:///etc/hosts", "data:text/html,hi", "javascript:alert(1)", "ftp://example.com/", "blob:https://example.com/1", "about:blank", "view-source:https://example.com"]) {
-    expect(refusal(address)).toContain("opens only http and https addresses");
+    expect(refusal(address)).toBe("The page reader opens only http and https addresses.");
   }
   expect(refusal("https://ada:secret@example.com/")).toContain("Leave the user name and password out");
   expect(refusal("https://ada@example.com/")).toContain("Leave the user name and password out");
@@ -61,7 +61,7 @@ test("a public name that leads to this computer gets no address to connect to", 
   // The system knows this name without asking a server, so the test needs no network.
   for (const options of [{}, { all: true }]) {
     const { error, address } = await looked(publicLookup, "localhost", options);
-    expect(error?.message).toContain("leads to this computer or the local network");
+    expect(error?.message).toContain("This name leads to this computer or the local network");
     expect(address).toEqual("all" in options ? [] : "");
   }
 });

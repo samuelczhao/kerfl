@@ -1,11 +1,16 @@
 import { lookup, type LookupAddress } from "node:dns";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 
-/** A refusal or problem that the agent should read and act on. `needsChrome` when the user's own browser is the way on. */
+/**
+ * A refusal or problem that the agent should read and act on. `needsChrome` when the user's own browser is the way on. The
+ * message reaches the agent as KerfL's words, so nothing a site chose may be in it, not even an address it led to: that goes
+ * into `said`, which is shown as coming from the page.
+ */
 export class PageError extends Error {
   constructor(
     message: string,
     readonly needsChrome = false,
+    readonly said = "",
   ) {
     super(message);
   }
@@ -88,9 +93,9 @@ export function checkAddress(address: string | URL, closedPorts: readonly number
   try {
     url = new URL(address);
   } catch {
-    throw new PageError(`This is not a web address: ${String(address).slice(0, 200) || "(empty)"}. Give a full one, such as https://example.com/docs.`);
+    throw new PageError("This is not a web address. A full one starts with http or https, such as https://example.com/docs.");
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new PageError(`The page reader opens only http and https addresses, not ${url.protocol}`);
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new PageError("The page reader opens only http and https addresses.");
   if (url.username || url.password) throw new PageError("The page reader signs in nowhere. Leave the user name and password out of the address.");
 
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -103,7 +108,7 @@ export function checkAddress(address: string | URL, closedPorts: readonly number
     return { url, place: "local" };
   }
   if (isAddress ? !isPublic(host) : !host.includes(".") || LOCAL_ENDING.test(host)) {
-    throw new PageError(`${host} is on the local network. There the page reader opens only dev servers on this computer, as http://localhost and a port.`);
+    throw new PageError("This address is on the local network. There the page reader opens only dev servers on this computer, as http://localhost and a port.");
   }
   return { url, place: "public" };
 }
@@ -116,7 +121,7 @@ export const publicLookup: LookupFunction = (host, options, done) => {
   lookup(host, { ...options, all: true }, (error, found) => {
     if (error) return answer(error, [], options, done);
     if (found.every(({ address }) => isPublic(address))) return answer(null, found, options, done);
-    answer(new PageError(`${host} leads to this computer or the local network. The page reader opens a dev server only as http://localhost and a port.`), [], options, done);
+    answer(new PageError("This name leads to this computer or the local network. The page reader opens a dev server only as http://localhost and a port."), [], options, done);
   });
 };
 
