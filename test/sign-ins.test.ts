@@ -78,14 +78,17 @@ test("both drivers spot it in all that a command printed, also far past what the
 
 /** The sign-ins with an `aws` that answers by profile, "" being the one it takes by itself, and a clock that stands still. */
 function setup(store = new Store(":memory:")) {
-  const aws = { answers: { "": EXPIRED } as Record<string, Ran>, sources: {} as Record<string, string>, checks: [] as string[] };
+  const aws = { answers: { "": EXPIRED } as Record<string, Ran>, sources: {} as Record<string, string>, checks: [] as string[], asked: [] as string[] };
   const shell = { busy: false, typed: [] as string[] };
   const clock = { now: 1_000_000 };
   const told: string[] = [];
   const changes = { count: 0 };
   const runs = async (cmd: string[]): Promise<Ran> => {
     const profile = cmd.includes("--profile") ? cmd.at(-1)! : "";
-    if (cmd[1] === "configure") return { ok: profile in aws.sources, out: `${aws.sources[profile] ?? ""}\n`, err: "" };
+    if (cmd[1] === "configure") {
+      aws.asked.push(profile);
+      return { ok: profile in aws.sources, out: `${aws.sources[profile] ?? ""}\n`, err: "" };
+    }
     expect(cmd.slice(0, 3)).toEqual(["aws", "sts", "get-caller-identity"]);
     aws.checks.push(profile);
     return aws.answers[profile] ?? NO_PROFILE;
@@ -152,6 +155,31 @@ test("a profile that takes its sign-in from another one leads to that one's noti
   await failed("two");
   expect(names()).toEqual(["AWS"]);
   expect(told).toHaveLength(2);
+});
+
+test("the default profile leads to the one it takes its sign-in from too, whether the command named it or not", async () => {
+  const { aws, told, failed, look, clock, store, names } = setup();
+  Object.assign(aws.answers, { deploy: EXPIRED, admin: EXPIRED });
+  Object.assign(aws.sources, { "": "admin", deploy: "default" });
+  await failed("one");
+  await failed("two", ...signedOut("Bash", { command: "aws s3 ls --profile default" }, RAN_OUT)!.profiles);
+  await failed("three", "deploy");
+  expect(signInViews(store).map(({ name, command }) => [name, command])).toEqual([["AWS (admin)", "aws login --profile admin"]]);
+  expect(told).toHaveLength(3);
+  aws.answers[""] = aws.answers.admin = WORKS;
+  clock.now += CHECK_EVERY_MS;
+  await look();
+  expect([names(), told.length]).toEqual([[], 6]);
+});
+
+test("a profile that names itself as its source is asked for it once", async () => {
+  const { aws, failed, names } = setup();
+  aws.answers.self = EXPIRED;
+  Object.assign(aws.sources, { self: "self", "": "default" });
+  await failed("one", "self");
+  await failed("one");
+  expect(names()).toEqual(["AWS (self)", "AWS"]);
+  expect(aws.asked).toEqual(["self", ""]);
 });
 
 test("when that other one works by its own check, the notice is about the profile itself and stays", async () => {

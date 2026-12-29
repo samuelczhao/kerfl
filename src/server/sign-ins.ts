@@ -14,7 +14,7 @@ interface KnownSignIn {
   /** The profiles a command line names. */
   profilesIn(command: string): string[];
   /** The command that prints which other profile this one gets its sign-in from. It fails when there is none. */
-  sourceOf?(profile: string): string[];
+  sourceOf?(profile: string | null): string[];
 }
 
 /** A profile name that can be typed into a shell as it is. One with anything else in it is not taken from a command. */
@@ -271,17 +271,20 @@ export class SignIns {
   }
 
   /**
-   * The profile to sign in with for one whose sign-in ran out: the one it takes its sign-in from, if any. That one's own
-   * check has to agree, or its notice would go at once and come back with the next failed step.
+   * The profile to sign in with for one whose sign-in ran out: the one it takes its sign-in from, if any. The default profile
+   * may take it from another one too. That one's own check has to agree, or its notice would go at once and come back with
+   * the next failed step.
    */
   private async source(kind: string, profile: string | null): Promise<string | null> {
     let at = profile;
     const { sourceOf } = SIGN_INS[kind]!;
-    for (let steps = 0; sourceOf && at !== null && steps < MAX_SOURCES; steps++) {
+    for (let steps = 0; sourceOf && steps < MAX_SOURCES; steps++) {
       const ran = await this.runs(sourceOf(at));
-      const next = ran?.ok ? ran.out.trim() : "";
-      if (!PLAIN_PROFILE.test(next)) break;
-      at = next === DEFAULT_PROFILE ? null : next;
+      const name = ran?.ok ? ran.out.trim() : "";
+      const next = name === DEFAULT_PROFILE ? null : name;
+      // One with keys of its own may name itself.
+      if (!PLAIN_PROFILE.test(name) || next === at) break;
+      at = next;
     }
     return at === profile || (await this.ask(kind, at)) === "ran_out" ? at : profile;
   }
