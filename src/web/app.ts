@@ -606,8 +606,8 @@ function renderSelects(): void {
   showAccess();
 }
 
-/** The access levels picked in this page that the engine does not hold yet, by session. `held` ends with whether it does. */
-const accessPicks = new Map<string, { access: Session["access"]; held: Promise<boolean> }>();
+/** The access levels picked in this page that the engine does not hold yet, by session. `problem` ends with why it did not take one, or null. */
+const accessPicks = new Map<string, { access: Session["access"]; problem: Promise<string | null> }>();
 
 /** The level the menu shows for the open session: the last one picked, or else the one the engine holds. */
 function shownAccess(): Session["access"] | undefined {
@@ -620,44 +620,55 @@ function showAccess(): void {
 }
 
 /**
- * Waits until the engine holds the level picked for a session, so that the turn started next does not run on another.
+ * Waits until the engine holds the level picked for a session, so that what is started next does not run on another.
  * @throws {Error} when the engine did not take it.
  */
 async function accessHeld(sessionId: string): Promise<void> {
-  if ((await accessPicks.get(sessionId)?.held) === false) throw new Error("Not sent, because the session is not on the access level you picked.");
+  const problem = await accessPicks.get(sessionId)?.problem;
+  if (problem) throw new Error(`Nothing was started, because the access level could not be changed. ${problem}`);
 }
 
-/** Sets the open session's access level, and says whether the engine holds the last level picked by then. */
-function pickAccess(access: Session["access"]): Promise<boolean> {
-  if (!current) return Promise.resolve(false);
+/**
+ * Asks the engine for something that sets an agent to work for a session, or lets it go on, once the engine holds the level
+ * picked there. All that the page has for that goes through here, or waits with `accessHeld` itself. Stopping does not wait.
+ * @throws {Error} when the engine did not take the level, or refused what was asked.
+ */
+async function setToWork<T>(sessionId: string, path: string, payload?: unknown): Promise<T> {
+  await accessHeld(sessionId);
+  return api<T>(`/api/sessions/${sessionId}/${path}`, "POST", payload);
+}
+
+/** Sets the open session's access level. */
+function pickAccess(access: Session["access"]): void {
+  if (!current) return;
   const { id } = current;
-  let pick = accessPicks.get(id);
-  if (pick) pick.access = access;
+  const underWay = accessPicks.get(id);
+  if (underWay) underWay.access = access;
   else {
-    pick = { access, held: Promise.resolve(false) };
+    const pick = { access, problem: Promise.resolve<string | null>(null) };
     accessPicks.set(id, pick);
-    pick.held = sendAccess(id, pick);
+    pick.problem = sendAccess(id, pick);
   }
   showAccess();
-  return pick.held;
 }
 
 /**
  * Sends a session's picked level, and again when another was picked meanwhile. One request at a time, so that an earlier
- * pick can never reach the engine after a later one and leave the session on a level the menu does not show.
+ * pick can never reach the engine after a later one and leave the session on a level the menu does not show. Returns why the
+ * engine did not take one, or null.
  */
-async function sendAccess(id: string, pick: { access: Session["access"] }): Promise<boolean> {
+async function sendAccess(id: string, pick: { access: Session["access"] }): Promise<string | null> {
   try {
     let sent: Session["access"];
     do {
       sent = pick.access;
       await changeSession(id, { access: sent });
     } while (pick.access !== sent);
-    return true;
+    return null;
   } catch (error) {
     const title = app.sessions.find((session) => session.id === id)?.title;
     tellProblem(`The access level${current?.id === id || !title ? "" : ` of “${title}”`} could not be changed. ${errorText(error)}`);
-    return false;
+    return errorText(error);
   } finally {
     accessPicks.delete(id);
     renderControls();
@@ -1153,8 +1164,7 @@ async function retryTurn(button: HTMLButtonElement): Promise<void> {
   button.disabled = true;
   const { id } = current;
   try {
-    await accessHeld(id);
-    await api(`/api/sessions/${id}/retry`, "POST");
+    await setToWork(id, "retry");
   } catch (error) {
     button.disabled = false;
     note(errorText(error));
@@ -1895,14 +1905,14 @@ function askingReason(): HTMLElement | null {
   const useAuto = el("button", "link-button", "Use Auto mode");
   useAuto.type = "button";
   useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
-  useAuto.addEventListener("click", () => void pickAccess("auto"));
+  useAuto.addEventListener("click", () => pickAccess("auto"));
   why.append(useAuto);
   return why;
 }
 
 async function answerApproval(request: ApprovalRequest, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
   try {
-    await api(`/api/sessions/${request.sessionId}/approvals/${request.id}`, "POST", { decision, ...extra });
+    await setToWork(request.sessionId, `approvals/${request.id}`, { decision, ...extra });
   } catch (error) {
     tellProblem(error);
   }
@@ -2179,7 +2189,7 @@ function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>, sessionI
     const answer = (action: "start" | "dismiss") => async () => {
       foot.querySelectorAll("button").forEach((button) => (button.disabled = true));
       try {
-        await api(`/api/sessions/${sessionId}/items/${item.id}`, "POST", { action });
+        await setToWork(sessionId, `items/${item.id}`, { action });
       } catch (error) {
         foot.querySelectorAll("button").forEach((button) => (button.disabled = false));
         tellProblem(error);
@@ -2434,8 +2444,7 @@ async function answerNextStep(sessionId: string, text: string, box: HTMLElement)
   controls.forEach((control) => (control.disabled = true));
   if (sessionId === current?.id) toBottom();
   try {
-    await accessHeld(sessionId);
-    await api(`/api/sessions/${sessionId}/messages`, "POST", { text, attachments: [] });
+    await setToWork(sessionId, "messages", { text, attachments: [] });
   } catch (error) {
     controls.forEach((control) => (control.disabled = false));
     tellProblem(error);
@@ -3039,6 +3048,21 @@ function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HT
   return row;
 }
 
+/** Sends a queued message of the open session to the agent now, in the middle of its turn. */
+async function sendQueuedNow(index: number): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  const text = queued[index];
+  try {
+    await accessHeld(id);
+    // Whatever was queued before it may have gone out during the wait, and then another message has its place.
+    if (current?.id !== id || queued[index] !== text) return;
+    await api(`/api/sessions/${id}/queue/${index}`, "POST", {});
+  } catch (error) {
+    note(errorText(error));
+  }
+}
+
 /** Draws what waits above the message box. Rows that read the same stay, so that a note keeps its place and what is selected in it. */
 function renderQueue(): void {
   const open = currentRow();
@@ -3052,9 +3076,7 @@ function renderQueue(): void {
       const now = el("button", "queued-now", "Send now");
       now.type = "button";
       now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
-      now.addEventListener("click", () => {
-        if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "POST", {}).catch((error) => note(errorText(error)));
-      });
+      now.addEventListener("click", () => void sendQueuedNow(index));
       if (!open?.usageWait) row.append(now);
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
@@ -3260,8 +3282,7 @@ async function switchAccount(target: Pick<AccountStatus, "id" | "vendor">, pickU
   if (!current) return;
   const { id } = current;
   try {
-    await accessHeld(id);
-    await api(`/api/sessions/${id}/switch`, "POST", { vendor: target.vendor, accountId: target.id, pickUp });
+    await setToWork(id, "switch", { vendor: target.vendor, accountId: target.id, pickUp });
     banner.hidden = true;
   } catch (error) {
     note(errorText(error));
@@ -3295,9 +3316,18 @@ function hideTerminal(): void {
 }
 
 /** Shows the session's terminal, starting the vendor's own app in it when none is running. */
-function showTerminal(): void {
+async function showTerminal(): Promise<void> {
   if (!current || terminalPane) return;
   const id = current.id;
+  // The app in it starts on the session's level and keeps that. One that runs already is only shown.
+  if (!terminalOpen) {
+    try {
+      await accessHeld(id);
+    } catch (error) {
+      return note(errorText(error));
+    }
+    if (current?.id !== id || terminalPane) return;
+  }
   terminalOpen = true;
   terminalView.hidden = false;
   $("main").classList.add("in-terminal");
@@ -3355,7 +3385,7 @@ function openShellTab(): void {
 
 function toggleTerminal(): void {
   if (terminalPane) hideTerminal();
-  else showTerminal();
+  else void showTerminal();
 }
 
 async function endTerminal(): Promise<void> {
@@ -3531,7 +3561,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   }
   void refreshFolder().catch(() => {});
   if (resync) return;
-  if (terminalOpen) showTerminal();
+  if (terminalOpen) void showTerminal();
   else promptEl.focus();
 }
 
@@ -3565,7 +3595,7 @@ async function refresh(): Promise<void> {
 async function forkCurrent(): Promise<void> {
   if (!current) return;
   try {
-    const copy = await api<Session>(`/api/sessions/${current.id}/fork`, "POST");
+    const copy = await setToWork<Session>(current.id, "fork");
     await refresh();
     await openSession(copy.id);
   } catch (error) {
@@ -3618,7 +3648,7 @@ async function askOnTheSide(question: string): Promise<void> {
   entry.scrollIntoView({ block: "nearest" });
   const answer = el("div", "msg assistant");
   try {
-    const reply = await api<{ answer: string }>(`/api/sessions/${sessionId}/side-question`, "POST", { text: question });
+    const reply = await setToWork<{ answer: string }>(sessionId, "side-question", { text: question });
     answer.append(renderRichText(reply.answer));
   } catch (error) {
     answer.className = "msg system error";
@@ -3637,7 +3667,7 @@ function runCommand(text: string): boolean {
   const argument = rest.trim();
   if (name === "btw" && argument) void askOnTheSide(argument);
   else if (name === "fork") void forkCurrent();
-  else if (name === "terminal") showTerminal();
+  else if (name === "terminal") void showTerminal();
   else if (name === "stop") stopTurn();
   else if (name === "rename") argument ? void patchSession({ title: argument }) : startRename();
   else if (name === "model") void patchSession({ model: argument || null });
@@ -4043,8 +4073,7 @@ async function submitPrompt(): Promise<void> {
   pendingFiles.delete(sessionId);
   renderAttached();
   try {
-    await accessHeld(sessionId);
-    await api(`/api/sessions/${sessionId}/messages`, "POST", {
+    await setToWork(sessionId, "messages", {
       text,
       attachments: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })),
     });
@@ -4360,7 +4389,7 @@ effortSelect.addEventListener("change", () => void patchSession({ effort: (effor
 accessSelect.addEventListener("change", () => {
   const picked = accessSelect.value;
   if (picked.startsWith(ASK_AGAIN)) void askAgainFor(picked.slice(ASK_AGAIN.length));
-  else void pickAccess(picked as Session["access"]);
+  else pickAccess(picked as Session["access"]);
 });
 
 /** The modes ⇧Tab steps through, in Claude Code's order; read-only and full access are picked by hand. */
@@ -4369,7 +4398,7 @@ const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];
 function cycleAccess(): void {
   if (!current || accessSelect.disabled) return;
   const cycle = ACCESS_CYCLE.filter((access) => access !== "auto" || account(current?.accountId)?.hasAuto !== false);
-  void pickAccess(cycle[(cycle.indexOf(shownAccess()!) + 1) % cycle.length]!);
+  pickAccess(cycle[(cycle.indexOf(shownAccess()!) + 1) % cycle.length]!);
 }
 
 const narrowWindow = matchMedia("(max-width: 1100px)");
@@ -4869,7 +4898,7 @@ function retryButton(id: string): HTMLElement {
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      await api(`/api/sessions/${id}/retry`, "POST");
+      await setToWork(id, "retry");
     } catch (error) {
       tellProblem(error);
     }
