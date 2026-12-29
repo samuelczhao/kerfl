@@ -6,7 +6,7 @@ import { MAX_PAGE_BYTES, MAX_WAIT_MS, parseKey, READ_FLAG, type PageAnswer, type
 
 export const PAGE_TOOL_NAME = "read_web_page";
 
-/** Pages read at the same time. Each is a process with a browser page of its own, of 100 to 300 MB while it runs. */
+/** Pages read at the same time. Each is a process with a browser page of its own, of 200 to 600 MB while it runs. */
 const AT_ONCE = 4;
 /** Reads that wait for their turn. Beyond this an agent is told to come back. */
 const IN_LINE = 12;
@@ -17,6 +17,8 @@ const STEPS_MS = 45_000;
 const MAX_STEPS = 20;
 const MAX_SCREENSHOTS = 4;
 const MAX_TYPED_CHARS = 5_000;
+/** How much memory a page may take, in all its processes together, before it is ended. The heaviest news sites need 1 GB. */
+const PAGE_BYTES = 2 * 1024 * 1024 * 1024;
 /** Room for the text of the longest page and its screenshots. A process that writes more is ended. */
 const MAX_ANSWER_BYTES = 4 * MAX_PAGE_BYTES;
 /** About 4,000 tokens. */
@@ -67,7 +69,7 @@ export const PAGE_TOOL = {
 
 /** What an agent asked for: the read itself, and which part of the text to return. */
 export interface PageCall {
-  request: Omit<PageRequest, "closedPorts" | "limitMs">;
+  request: Omit<PageRequest, "closedPorts" | "limitMs" | "limitBytes">;
   from: number;
   maxChars: number;
   /** Whether a step changes something on the page. */
@@ -198,8 +200,9 @@ interface ReaderLimits {
   readMs: number;
   stepsMs: number;
   answerBytes: number;
+  pageBytes: number;
 }
-const LIMITS: ReaderLimits = { atOnce: AT_ONCE, inLine: IN_LINE, readMs: READ_MS, stepsMs: STEPS_MS, answerBytes: MAX_ANSWER_BYTES };
+const LIMITS: ReaderLimits = { atOnce: AT_ONCE, inLine: IN_LINE, readMs: READ_MS, stepsMs: STEPS_MS, answerBytes: MAX_ANSWER_BYTES, pageBytes: PAGE_BYTES };
 
 /** Reads web pages for KerfL's sessions, each in a process of its own that is ended when it takes too long or too much. */
 export class PageReader {
@@ -224,7 +227,7 @@ export class PageReader {
     try {
       if (signal?.aborted) return refusal("The request was cancelled.");
       const limitMs = call.request.steps.length > 0 ? this.limits.stepsMs : this.limits.readMs;
-      const answer = await this.ask({ ...call.request, closedPorts: this.closedPorts, limitMs }, signal);
+      const answer = await this.ask({ ...call.request, closedPorts: this.closedPorts, limitMs, limitBytes: this.limits.pageBytes }, signal);
       return "page" in answer ? pageReply(answer.page, call) : problemReply(answer);
     } finally {
       // The place goes straight to the next in line, so that nobody can slip in between.

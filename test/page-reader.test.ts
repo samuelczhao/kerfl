@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp, waitsOnUser } from "../src/server/mcp.ts";
+import { pageProcesses, type PageProcess } from "../src/server/page-processes.ts";
 import { PAGE_TOOL_NAME, pageReply, PageReader, parsePageCall, problemReply, readerCommand } from "../src/server/page-reader.ts";
 import type { PageRead } from "../src/server/page-read.ts";
 import { sessionGuidance } from "../src/server/roles.ts";
@@ -37,7 +38,7 @@ const ORDER = `<title>Orders</title><h1>Orders</h1>
   <script>console.error("no stock for", { tea: 0 }); console.log("fine")</script>`;
 
 /** Fields of all sorts. Whatever gets typed into any of them, those in closed parts and frames too, is written out. */
-const FIELDS = `<form action="/saved"><input id=pin type=password><input id=name name=first><button>Sign in</button></form>
+const FIELDS = `<form action="/saved"><input id=pin type=password value=old><input id=name name=first><button>Sign in</button></form>
   <input id=card autocomplete="billing cc-number"><input id=code autocomplete=one-time-code><input id=named name=cardNumber>
   <label>Security code <input id=labelled></label><input id=shown type=text name=new_password>
   <input id=jumps onfocus="setTimeout(() => pin.focus())" onclick="pin.focus()">
@@ -74,6 +75,7 @@ beforeAll(() => {
         return html(`<p>A page with enough on it to count as drawn.</p><div id=root></div><script>root.textContent = "Been here: " + (localStorage.been || "never") + ", " + (document.cookie || "no cookie"); localStorage.been = "yes"; document.cookie = "a=1; max-age=9999"</script>`, { "set-cookie": "b=2; Max-Age=9999" });
       }
       if (pathname === "/late") return html(`<div id=root>Loading…</div><script>setTimeout(() => (root.innerHTML = "<h1>Ready</h1><ul><li>Tea</ul>"), 900)</script>`);
+      if (pathname === "/greedy") return html(`<p>More</p><script>const all = []; const more = () => { all.push(new Uint32Array(2 ** 23).fill(Math.random() * 1e9)); if (all.length < 24) setTimeout(more, 40); }; setTimeout(more, 1500)</script>`);
       if (pathname === "/endless") return html(`<div id=root></div><script>setTimeout(() => { for (;;) {} }, 50)</script>`);
       if (pathname === "/away") return html(`<div id=root></div><script>location.href = "http://127.0.0.1:${KERFL}/api/state"</script>`);
       if (pathname === "/json") return Response.json([{ title: "Mail", webSocketDebuggerUrl: "ws://127.0.0.1/devtools/page/1" }]);
@@ -168,7 +170,7 @@ viewTest("types into no password, code or payment field by any way, and into not
   const click = (target: string) => ({ action: "click", target });
   const type = { action: "type", text: "4242" };
   const press = (key: string) => ({ action: "press", key });
-  const never = "The field with the cursor is for a password, a code or payment details, which the page reader does not type.";
+  const never = "The cursor is in a field for a password, a code or payment details, where the page reader types nothing and presses only Tab and Escape.";
   const tries: [object[], string][] = [
     ...["#pin", "#card", "#code", "#named", "#labelled", "#shown"].map((field): [object[], string] => [[click(field), press("4")], never]),
     ...["#pin", "#card", "#code"].map((field): [object[], string] => [[click(field), type], never]),
@@ -189,7 +191,21 @@ viewTest("types into no password, code or payment field by any way, and into not
   // Other fields take text by each of these ways, and a filled-in sign-in form can still be sent.
   expect(await read("/fields", { steps: [click("#name"), press("a"), press("b")] })).toContain("Typed so far: ab.");
   expect(await read("/fields", { steps: [click("#name"), type] })).toContain("Typed so far: 4242.");
-  expect(await read("/fields", { steps: [click("#pin"), press("Enter")] })).toContain("# Saved");
+  expect(await read("/fields", { steps: [click("#pin"), click("text=Sign in")] })).toContain("# Saved");
+});
+
+viewTest("presses no key but Tab and Escape while the cursor is where it may not type", async () => {
+  const at = (target: string, ...keys: string[]) => read("/fields", { steps: [{ action: "click", target }, ...keys.map((key) => ({ action: "press", key }))] });
+  const tries = [
+    ...["Backspace", "Delete", "Shift+Backspace", "Alt+Backspace", "Meta+a", "ArrowLeft", "Enter"].map((key) => ["#pin", key] as const),
+    ...["#card", "#code", "closed-part", "#to-frame"].map((target) => [target, "Backspace"] as const),
+  ];
+  const [left, ...replies] = await Promise.all([at("#pin", "Tab", "Shift+Tab", "Escape"), ...tries.map(([target, key]) => at(target, key))]);
+  expect(left).not.toContain("failed");
+  for (const [index, reply] of replies.entries()) {
+    expect([tries[index], kerflWords(reply)]).toEqual([tries[index], expect.stringMatching(/Step 2 \(press\) failed, .* presses only Tab and Escape\./)]);
+    expect(reply).toContain("Typed so far: nothing.");
+  }
 });
 
 viewTest("the tabs of a browser that is being debugged are not shown either after steps or when a page leads there", async () => {
@@ -227,6 +243,47 @@ viewTest("a page whose scripts never let go is ended with its process, and the n
   expect(Date.now() - started).toBeLessThan(20_000);
 });
 
+viewTest("WebKit's own processes end with the read, however it ends, and a page that takes too much memory is stopped", async () => {
+  /** Reads a page, and returns the reply once every process it had is gone. `then` is called while they are all there. */
+  async function lifeOf(path: string, limits: ConstructorParameters<typeof PageReader>[2], more: object, then?: () => void, signal?: AbortSignal) {
+    const mark = `test-${path.slice(1)}-${process.pid}-${Math.random().toString(36).slice(2)}`;
+    const { cmd, cwd, env } = readerCommand();
+    const reply = new PageReader([KERFL], () => ({ cmd: [...cmd, mark], cwd, env }), limits).read(parsePageCall({ url: at + path, ...more }), signal);
+    let its: PageProcess[] = [];
+    // They start one after the other.
+    const allThere = () => ["view", "Networking", "GPU", "WebContent"].every((name) => its.some((one) => one.name === name));
+    for (const end = Date.now() + 15_000; !allThere() && Date.now() < end; await Bun.sleep(50)) {
+      const reader = Number(await Bun.spawn(["/usr/bin/pgrep", "-f", mark], { stdout: "pipe" }).stdout.text());
+      if (reader) its = await pageProcesses(reader);
+    }
+    expect([...new Set(its.map(({ name }) => name))].sort()).toEqual(["GPU", "Networking", "WebContent", "reader", "view"]);
+    for (const { bytes } of its) expect(bytes).toBeGreaterThan(1_000_000);
+    then?.();
+    const text = textOf(await reply);
+    const runs = ({ pid }: PageProcess) => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    for (const end = Date.now() + 5_000; its.some(runs) && Date.now() < end; ) await Bun.sleep(50);
+    expect([path, its.filter(runs)]).toEqual([path, []]);
+    return text;
+  }
+  const cancel = new AbortController();
+  const [done, late, cancelled, greedy] = await Promise.all([
+    lifeOf("/late", {}, { steps: [{ action: "wait", ms: 1500 }] }),
+    lifeOf("/endless", { readMs: 4000 }, {}),
+    lifeOf("/endless", {}, {}, () => cancel.abort(), cancel.signal),
+    lifeOf("/greedy", { pageBytes: 400 * 1024 * 1024 }, { steps: [{ action: "wait", ms: 9000 }] }),
+  ]);
+  expect(done).toContain("# Ready");
+  expect(late).toBe("The page took longer than 4 seconds, so KerfL stopped reading it.");
+  expect(cancelled).toBe("The request was cancelled.");
+  expect(greedy).toBe("The page took more than 400 MB of memory, so KerfL stopped it.");
+});
+
 test("a site that never answers is given up on", async () => {
   const hasty = new PageReader([KERFL], readerCommand, { readMs: 600 });
   expect(await read("/silent", {}, hasty)).toBe("The page took longer than 0.6 seconds, so KerfL stopped reading it.");
@@ -234,7 +291,7 @@ test("a site that never answers is given up on", async () => {
 
 viewTest("a page left alone by an engine that is gone ends by itself", async () => {
   const { cmd, cwd, env } = readerCommand();
-  const request = { ...parsePageCall({ url: `${at}/endless` }).request, closedPorts: [KERFL], limitMs: 1500 };
+  const request = { ...parsePageCall({ url: `${at}/endless` }).request, closedPorts: [KERFL], limitMs: 1500, limitBytes: 1e9 };
   const left = Bun.spawn(cmd, { cwd, env, stdin: new Blob([JSON.stringify(request)]), stdout: "ignore", stderr: "ignore" });
   expect(await left.exited).toBe(1);
 });

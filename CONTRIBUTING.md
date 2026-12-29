@@ -31,7 +31,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Whether the Mac has room for work that may not be needed | `src/server/mac-load.ts` |
 | Which Claude login the user's Chrome is on, and what a session on another one gets | `src/server/chrome.ts` |
 | The program between such a session and Claude Code's browser tools, which keeps its tabs apart | `src/server/chrome-relay.ts` |
-| Reading web pages: the tool, its limits, and the process each page gets | `src/server/page-reader.ts` |
+| Reading web pages: the tool, its limits, and the processes each page gets | `src/server/page-reader.ts`, `src/server/page-processes.ts` |
 | What that process does: download, windowless browser, steps, and what is left to Chrome | `src/server/page-read.ts` |
 | Which addresses may be opened, and HTML turned into Markdown | `src/server/page-address.ts`, `src/server/page-text.ts` |
 | Computer use: which apps a session may use, and how far | `src/server/computer.ts` |

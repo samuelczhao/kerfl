@@ -3,6 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { checkAddress, localLookup, PageError, publicLookup, type Place } from "./page-address.ts";
+import { pageProcesses } from "./page-processes.ts";
 import { pageText, SIGN_IN_PATH, type PageText } from "./page-text.ts";
 
 /** One thing to do on a page of this computer. */
@@ -27,6 +28,8 @@ export interface PageRequest {
   closedPorts: number[];
   /** How long the read may take in all. The engine ends it then, and the process itself a little later. */
   limitMs: number;
+  /** How much memory a page with its scripts running may take, in all its processes together. */
+  limitBytes: number;
 }
 
 /** How a page was read: as the text the site offers, from its HTML alone, or with its scripts run. */
@@ -95,6 +98,8 @@ const EVALUATE_MS = 5_000;
 const TARGET_MS = 5_000;
 export const MAX_WAIT_MS = 10_000;
 const VIEW_HEIGHT = 800;
+/** How often the page's memory is looked at. A page can fill a GB in the meantime, but not much more. */
+const MEMORY_EVERY_MS = 200;
 const CONSOLE_LINES = 20;
 const CONSOLE_CHARS = 300;
 
@@ -471,7 +476,6 @@ const cursorAt = (select: boolean) => `((select) => {
   else if (select && field.isContentEditable) getSelection().selectAllChildren(field);
   return "field";
 })(${select})`;
-const NEVER_TYPED = "is for a password, a code or payment details, which the page reader does not type";
 
 /** Sets the list of choices or the date at a point, which cannot be typed into, and tells the page as a user's choice would. */
 const setField = ({ x, y }: Target, value: string) => `((x, y, value) => {
@@ -507,8 +511,8 @@ export function parseKey(value: string): { key: string; modifiers: string[] } {
   return { key, modifiers: modifiers as string[] };
 }
 
-/** Whether a key puts something into a field. */
-const writes = (key: string, modifiers: string[]) => (key === "Space" || [...key].length === 1) && !modifiers.includes("Meta") && !modifiers.includes("Control");
+/** Whether a key only leaves the field or part that has the cursor. */
+const leaves = (key: string, modifiers: string[]) => (key === "Tab" && modifiers.every((modifier) => modifier === "Shift")) || (key === "Escape" && modifiers.length === 0);
 
 /** A page open in the windowless browser, for as long as one read takes. */
 class OpenPage {
@@ -640,10 +644,7 @@ class OpenPage {
     else {
       if (step.action === "press") {
         const { key, modifiers } = parseKey(step.key);
-        const cursor = await this.ask(cursorAt(false));
-        if (cursor === "frame" && key !== "Tab" && key !== "Escape") throw new PageError(IN_A_FRAME);
-        if (writes(key, modifiers) && cursor === "secret") throw new PageError(`The field with the cursor ${NEVER_TYPED}.`);
-        if (writes(key, modifiers) && cursor === "closed") throw new PageError(IN_A_CLOSED_PART);
+        if (!leaves(key, modifiers)) refuseAt(await this.ask(cursorAt(false)));
         await this.act(this.view.press(key, { modifiers }));
       } else if (step.action === "click") await this.click(step.target);
       else await this.type(step);
@@ -671,7 +672,7 @@ class OpenPage {
   private async type({ target, text }: { target: string | null; text: string }): Promise<void> {
     if (target !== null) {
       const found = await this.find(target);
-      if (found.secret) throw new PageError(`${target} ${NEVER_TYPED}.`);
+      if (found.secret) throw new PageError(`${target} is for a password, a code or payment details, which the page reader does not type.`);
       if (found.kind === "select" || SET_NOT_TYPED.test(found.type)) {
         const wrong = (await this.ask(setField(found, text))) as { problem?: string; choices?: unknown } | null;
         if (!wrong) return;
@@ -683,9 +684,7 @@ class OpenPage {
     }
     // Also after a click on the target, since the page may have put the cursor elsewhere.
     const cursor = await this.ask(cursorAt(true));
-    if (cursor === "secret") throw new PageError(`The field with the cursor ${NEVER_TYPED}.`);
-    if (cursor === "frame") throw new PageError(IN_A_FRAME);
-    if (cursor === "closed") throw new PageError(IN_A_CLOSED_PART);
+    refuseAt(cursor);
     if (cursor !== "field") throw new PageError("No field has the cursor. Give the field as target.");
     await this.act(text === "" ? this.view.press("Backspace") : this.view.type(text));
   }
@@ -726,8 +725,25 @@ class OpenPage {
 }
 
 const STUCK = "The page's scripts keep it too busy to answer.";
-const IN_A_FRAME = "The cursor is in another page inside this one, where the page reader presses only Tab and Escape.";
-const IN_A_CLOSED_PART = "The cursor is in a part of the page that KerfL cannot look into, so it does not type there.";
+
+/** Refuses to write or change anything where the cursor is, when that is no place for it. `cursor` is what `cursorAt` answered. */
+function refuseAt(cursor: unknown): void {
+  const only = "where the page reader types nothing and presses only Tab and Escape.";
+  if (cursor === "secret") throw new PageError(`The cursor is in a field for a password, a code or payment details, ${only}`);
+  if (cursor === "frame") throw new PageError(`The cursor is in another page inside this one, ${only}`);
+  if (cursor === "closed") throw new PageError(`The cursor is in a part of the page that KerfL cannot look into, ${only}`);
+}
+
+/** Fails once the page that this process reads takes more memory than `limit`, and looks no more once it is `done`. */
+async function tooMuchMemory(limit: number, done: AbortSignal): Promise<never> {
+  while (!done.aborted) {
+    await Bun.sleep(MEMORY_EVERY_MS);
+    // Where macOS does not say, the time limit still holds.
+    const taken = (await pageProcesses(process.pid).catch(() => [])).reduce((sum, { bytes }) => sum + bytes, 0);
+    if (taken > limit) throw new PageError(`The page took more than ${Math.round(limit / 1024 / 1024)} MB of memory, so KerfL stopped it.`);
+  }
+  return new Promise(() => {});
+}
 
 /** Reads a page with its scripts run, after the request's steps. `address` is where its download ended. */
 export async function readInView(address: string, status: number, request: PageRequest, ways: Ways): Promise<PageRead> {
@@ -738,31 +754,38 @@ export async function readInView(address: string, status: number, request: PageR
   } catch (error) {
     throw new PageError(`KerfL's windowless browser did not start. ${error instanceof Error ? error.message : String(error)}`);
   }
+  const done = new AbortController();
+  try {
+    const reading = readOpened(page, status, request);
+    return await (ways.openView ? reading : Promise.race([reading, tooMuchMemory(request.limitBytes, done.signal)]));
+  } finally {
+    done.abort();
+    page.close();
+  }
+}
+
+async function readOpened(page: OpenPage, status: number, request: PageRequest): Promise<PageRead> {
   const notes: string[] = [];
   const details: string[] = [];
   const images: string[] = [];
-  try {
-    if (!(await page.load())) notes.push(`The page was still loading after ${LOAD_MS / 1000} seconds; this is what it showed.`);
-    for (const [index, step] of request.steps.entries()) {
-      try {
-        const image = await page.run(step);
-        if (image) images.push(image);
-      } catch (error) {
-        if (error instanceof PageError && error.needsChrome) throw error;
-        // What the page shows now is the best help to see why the step failed.
-        const { problem, said } = wordsFor(error);
-        notes.push(`Step ${index + 1} (${step.action}) failed, and the steps after it were not done: ${problem}`);
-        if (said) details.push(said);
-        break;
-      }
+  if (!(await page.load())) notes.push(`The page was still loading after ${LOAD_MS / 1000} seconds; this is what it showed.`);
+  for (const [index, step] of request.steps.entries()) {
+    try {
+      const image = await page.run(step);
+      if (image) images.push(image);
+    } catch (error) {
+      if (error instanceof PageError && error.needsChrome) throw error;
+      // What the page shows now is the best help to see why the step failed.
+      const { problem, said } = wordsFor(error);
+      notes.push(`Step ${index + 1} (${step.action}) failed, and the steps after it were not done: ${problem}`);
+      if (said) details.push(said);
+      break;
     }
-    const { html, url, place: now } = await page.read();
-    const parsed = pageText(html, url.href, { whole: request.whole, controls: now === "local" });
-    if (now === "public") leaveToChrome(request.url, { url, status, challenged: false, html }, parsed);
-    return { way: "view", url: url.href, title: parsed.title, text: parsed.text, leftOut: parsed.leftOut, notes, details, console: now === "local" ? page.console : [], images };
-  } finally {
-    page.close();
   }
+  const { html, url, place: now } = await page.read();
+  const parsed = pageText(html, url.href, { whole: request.whole, controls: now === "local" });
+  if (now === "public") leaveToChrome(request.url, { url, status, challenged: false, html }, parsed);
+  return { way: "view", url: url.href, title: parsed.title, text: parsed.text, leftOut: parsed.leftOut, notes, details, console: now === "local" ? page.console : [], images };
 }
 
 const LEFT_ALONE_MS = 1_000;

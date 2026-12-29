@@ -783,20 +783,23 @@ with the agent's own web search.
 - **It signs in nowhere.** Each page gets a process and a store of its own, which are gone after it. It reads nothing from any
   browser of yours, saves no downloads and hands over no files.
 - **It types no passwords, codes or payment details,** neither as text nor key by key. It knows such a field by its type, its
-  autocomplete setting, or its name and label. It types nothing in a frame inside the page, where it cannot see what the field is
-  for, and presses no key that copies or pastes.
+  autocomplete setting, or its name and label, and presses only Tab and Escape while the cursor is in one. The same goes for a
+  frame inside the page, where it cannot see what the field is for. It presses no key that copies or pastes.
 - **What comes from the page is marked.** The agent gets the page's text, address and console between two marks with a random code,
   and is told that it is information, not instructions. That holds for what a site says in a refusal or a failed step too.
-- **Limits:** 5 MB a page, 25 seconds a page or 45 with steps, and four pages at once. A page that goes over the time is ended
-  with its process.
+- **Limits:** 5 MB a page, 25 seconds a page or 45 with steps, 2 GB of memory while its scripts run, and four pages at once. A
+  page that goes over the time or the memory is ended with all its processes, WebKit's own included.
 - **Asking:** where Claude Code asks before it fetches a page, in Ask first, Edit freely and Plan first, KerfL asks before this too, and
   Read only refuses it. In Auto and Full access it asks nothing. A rule for `WebFetch` in your Claude settings does not cover it:
   write one for `mcp__kerfl__read_web_page`.
 
 The scripts of a public page run as they would in Safari, but signed in nowhere. KerfL runs them only for https pages, which
-WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http. Such a page can still send
-requests to a port on this Mac without seeing the answers, as it can in Safari: it can ask for an image or a video there, go
-there, or send a form there. They carry no cookies of yours.
+WebKit keeps from reading what a dev server on http says, and closes a page that goes on to http.
+
+One thing KerfL cannot stop: a public page's scripts can make the reader send a request to a service on this Mac or your local
+network, as any page can in an ordinary browser. They can ask for an image or a video there, go there, or send a form there. Neither
+the page nor the agent can read the answer through KerfL; at most the page can tell whether an image or a video came, and how large
+it is. The request carries no cookies of yours, but a service that does what it is told without asking who is there would do it.
 
 ## Desktop apps
 
