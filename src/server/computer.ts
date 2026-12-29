@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { WebLinkApps } from "./browsers.ts";
 import type { ApprovalAnswer, KerflAsk } from "./engine.ts";
 import type { Store } from "./store.ts";
 import type { Access } from "./types.ts";
@@ -16,25 +17,58 @@ const TIER_WORDS: Record<AppTier, string> = {
   full: "full control: view, click and type",
 };
 
+/** Browsers known by name. One that is missing here is recognised by the web links it opens; see `browsers.ts`. */
 const BROWSERS = new Set([
   "com.apple.Safari",
   "com.apple.SafariTechnologyPreview",
   "com.google.Chrome",
   "com.google.Chrome.beta",
+  "com.google.Chrome.dev",
   "com.google.Chrome.canary",
+  "com.google.chrome.for.testing",
   "org.chromium.Chromium",
+  "io.ungoogled-software.ungoogled-chromium",
   "org.mozilla.firefox",
   "org.mozilla.firefoxdeveloperedition",
+  "org.mozilla.nightly",
+  "org.torproject.torbrowser",
+  "net.mullvad.mullvadbrowser",
+  "net.waterfox.waterfox",
   "company.thebrowser.Browser",
   "company.thebrowser.dia",
   "com.microsoft.edgemac",
+  "com.microsoft.edgemac.Beta",
+  "com.microsoft.edgemac.Dev",
+  "com.microsoft.edgemac.Canary",
   "com.brave.Browser",
+  "com.brave.Browser.beta",
+  "com.brave.Browser.nightly",
   "com.operasoftware.Opera",
+  "com.operasoftware.OperaGX",
+  "com.operasoftware.OperaAir",
+  "com.operasoftware.OperaNext",
+  "com.operasoftware.OperaDeveloper",
   "com.vivaldi.Vivaldi",
+  "com.vivaldi.Vivaldi.snapshot",
   "com.kagi.kagimacOS",
   "app.zen-browser.zen",
   "com.duckduckgo.macos.browser",
+  "ai.perplexity.comet",
+  "com.openai.atlas",
+  "com.openai.atlas.web",
+  "net.imput.helium",
+  "com.browseros.BrowserOS",
+  "com.dewbrowser.macos",
+  "com.automate.dew",
+  "org.ladybird.Ladybird",
+  "ru.yandex.desktop.yandex-browser",
+  "com.naver.Whale",
+  "com.bookry.wavebox",
+  "com.electron.min",
 ]);
+
+/** Apps registered for web links that are no browsers: VLC plays what is behind them. */
+const NOT_BROWSERS = new Set(["org.videolan.vlc"]);
 
 const TERMINALS_AND_EDITORS = new Set([
   "com.apple.Terminal",
@@ -74,12 +108,23 @@ const BLOCKED = new Map<string, string>([
 ]);
 
 /** What computer use may do in an app, or why it may not touch it. */
-export function appTier(bundleId: string): AppTier | { blocked: string } {
+export type AppLevel = AppTier | { blocked: string };
+
+/**
+ * The level of an app, from what KerfL knows of it by id and from whether macOS has it registered for web links. An app
+ * KerfL does not know that is registered counts as a browser. A terminal stays one: iTerm2 is registered too.
+ */
+export function appTier(bundleId: string, opensWebLinks: boolean): AppLevel {
   const reason = BLOCKED.get(bundleId);
   if (reason) return { blocked: reason };
   if (BROWSERS.has(bundleId) || VIEW_ONLY_APPS.has(bundleId)) return "read";
   if (TERMINALS_AND_EDITORS.has(bundleId) || bundleId.startsWith("com.jetbrains.")) return "click";
-  return "full";
+  return opensWebLinks && !NOT_BROWSERS.has(bundleId) ? "read" : "full";
+}
+
+/** Whether an app's level hangs on what macOS says about it, because KerfL does not know it by id. */
+function isUnknown(bundleId: string): boolean {
+  return appTier(bundleId, false) === "full" && !NOT_BROWSERS.has(bundleId);
 }
 
 /** Where a screenshot came from, to turn its pixels back into screen points. */
@@ -208,6 +253,9 @@ interface RunningApp {
   front: boolean;
   hidden: boolean;
 }
+
+/** An app that was looked up by name; `pid` is there when it runs. */
+type FoundApp = Pick<RunningApp, "name" | "bundleId"> & { pid?: number };
 
 type Ask = (sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal) => Promise<ApprovalAnswer>;
 
@@ -346,6 +394,7 @@ export class Computer {
     private readonly store: Store,
     private readonly ask: Ask,
     private readonly accessOf: (sessionId: string) => Access,
+    private readonly webLinkApps = new WebLinkApps(),
   ) {}
 
   async call(sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
@@ -375,14 +424,14 @@ export class Computer {
     if (name === "computer_open") return this.open(sessionId, String(args.app ?? ""));
     const target = await this.findRunning(String(args.app ?? ""));
     if (name === "computer_read") {
-      this.need(sessionId, target, "read");
+      await this.need(sessionId, target, "read");
       const maxChars = Math.min(Math.max(Number(args.max_chars) || 40_000, 2_000), 120_000);
       const read = await this.screen.call("read", { pid: target.pid, maxChars, maxNodes: 4000 });
       const head = `${target.name}: ${read.elements} elements${read.truncated ? ", cut short" : ""}. Element ids work with computer_click and computer_type until the next read of this app.`;
       return text(`${head}\n\n${read.text}`);
     }
     if (name === "computer_screenshot") {
-      this.need(sessionId, target, "read");
+      await this.need(sessionId, target, "read");
       const window = Number(args.window) || undefined;
       const shot = await this.screen.call("screenshot", { pid: target.pid, windowId: window, maxEdge: 1456 }, 30_000);
       this.shots.set(`${sessionId}:${target.pid}`, { frame: shot.frame, width: shot.width, height: shot.height });
@@ -396,21 +445,21 @@ export class Computer {
     }
     if (name === "computer_click") return this.click(sessionId, target, args);
     if (name === "computer_type") {
-      this.need(sessionId, target, "full", true);
+      await this.need(sessionId, target, "full", true);
       if (typeof args.text !== "string" || !args.text) throw new ComputerError("text is required.");
       this.holdInput(sessionId);
       await this.screen.call("type", { pid: target.pid, text: args.text, ...(args.element ? { element: String(args.element) } : {}) }, 60_000);
       return text(`Typed ${args.text.length} characters into ${target.name}.`);
     }
     if (name === "computer_key") {
-      this.need(sessionId, target, "full", true);
+      await this.need(sessionId, target, "full", true);
       if (typeof args.keys !== "string" || !args.keys.trim()) throw new ComputerError("keys is required.");
       this.holdInput(sessionId);
       await this.screen.call("key", { pid: target.pid, keys: args.keys.trim() });
       return text(`Pressed ${args.keys.trim()} in ${target.name}.`);
     }
     if (name === "computer_scroll") {
-      this.need(sessionId, target, "click", true);
+      await this.need(sessionId, target, "click", true);
       const amount = Math.min(Math.max(Math.round(Number(args.amount) || 5), 1), 50);
       const direction = String(args.direction ?? "down");
       const dy = direction === "up" ? amount : direction === "down" ? -amount : 0;
@@ -424,7 +473,7 @@ export class Computer {
   }
 
   private async click(sessionId: string, target: RunningApp, args: Record<string, any>): Promise<ToolReply> {
-    this.need(sessionId, target, "click", true);
+    await this.need(sessionId, target, "click", true);
     const button = ["right", "middle"].includes(args.button) ? String(args.button) : "left";
     const count = Math.min(Math.max(Math.round(Number(args.clicks) || 1), 1), 3);
     const modifiers = Array.isArray(args.modifiers) ? args.modifiers.map(String) : [];
@@ -459,10 +508,11 @@ export class Computer {
 
   private async listApps(sessionId: string): Promise<ToolReply> {
     const apps = (await this.screen.call("apps")).apps as RunningApp[];
-    const lines = apps.map((running) => {
-      const kind = appTier(running.bundleId);
+    const levels = await this.levelsOf(apps);
+    const lines = apps.map((running, index) => {
+      const kind = levels[index]!;
       if (typeof kind !== "string") return `- ${running.name} (${running.bundleId}): never allowed, because ${kind.blocked}`;
-      const allowed = this.tierFor(sessionId, running.bundleId) ? "allowed in this session" : "not allowed yet";
+      const allowed = this.grantFor(sessionId, running.bundleId) ? "allowed in this session" : "not allowed yet";
       return `- ${running.name} (${running.bundleId}): ${TIER_WORDS[kind]}; ${allowed}${running.front ? "; in front" : ""}`;
     });
     return text(lines.join("\n") || "No apps are running.");
@@ -475,16 +525,18 @@ export class Computer {
     const refused: string[] = [];
     const already: string[] = [];
     const toAsk: { name: string; bundleId: string; tier: AppTier }[] = [];
+    const apps: FoundApp[] = [];
     for (const name of wanted.slice(0, 10)) {
       const found = await this.findAnywhere(name);
-      if (!found) {
-        refused.push(`${name}: no such app is running or installed`);
-        continue;
-      }
-      const kind = appTier(found.bundleId);
+      if (found) apps.push(found);
+      else refused.push(`${name}: no such app is running or installed`);
+    }
+    const levels = await this.levelsOf(apps);
+    for (const [index, found] of apps.entries()) {
+      const kind = levels[index]!;
       if (typeof kind !== "string") refused.push(`${found.name}: never allowed, because ${kind.blocked}`);
-      else if (this.tierFor(sessionId, found.bundleId)) already.push(`${found.name} (${TIER_WORDS[kind]})`);
-      else if (!toAsk.some((entry) => entry.bundleId === found.bundleId)) toAsk.push({ ...found, tier: kind });
+      else if (this.grantFor(sessionId, found.bundleId)) already.push(`${found.name} (${TIER_WORDS[kind]})`);
+      else if (!toAsk.some((entry) => entry.bundleId === found.bundleId)) toAsk.push({ name: found.name, bundleId: found.bundleId, tier: kind });
     }
     const lines: string[] = [];
     if (toAsk.length > 0) {
@@ -511,7 +563,7 @@ export class Computer {
   private async open(sessionId: string, wanted: string): Promise<ToolReply> {
     const found = await this.findAnywhere(wanted);
     if (!found) throw new ComputerError(`No app called ${wanted} is running or installed.`);
-    this.need(sessionId, found, "read");
+    await this.need(sessionId, found, "read");
     const opened = await this.screen.call("open", { app: found.bundleId || found.name }, 30_000);
     if (opened.front === false) return text(`${found.name} is open, but another app is still in front.`);
     return text(`${found.name} is open and in front.`);
@@ -523,7 +575,7 @@ export class Computer {
     return match;
   }
 
-  private async findAnywhere(wanted: string): Promise<{ name: string; bundleId: string } | null> {
+  private async findAnywhere(wanted: string): Promise<FoundApp | null> {
     const running = matchApp((await this.screen.call("apps")).apps as RunningApp[], wanted);
     if (running) return running;
     try {
@@ -535,23 +587,39 @@ export class Computer {
     }
   }
 
-  private tierFor(sessionId: string, bundleId: string): AppTier | null {
+  /** What computer use may do now in each of these apps, in their order. macOS is asked once, and only if one is unknown. */
+  private async levelsOf(apps: FoundApp[]): Promise<AppLevel[]> {
+    const unknown = apps.filter((entry) => isUnknown(entry.bundleId));
+    const registered = unknown.length > 0 ? await this.webLinkApps.among(unknown) : new Set<string>();
+    return apps.map((entry) => appTier(entry.bundleId, registered.has(entry.bundleId)));
+  }
+
+  /**
+   * The most this session may do in the app by what the user allowed, or null if they did not allow it. A grant for good
+   * sets no limit of its own. How far a grant reaches is the app's level at that moment, so an app that has come to count
+   * as a browser is view only from then on, whatever it was when the user allowed it.
+   */
+  private grantFor(sessionId: string, bundleId: string): AppTier | null {
     const granted = this.grants.get(sessionId)?.get(bundleId);
     if (granted) return granted;
-    if (!this.store.alwaysAllowedApps().some((entry) => entry.bundleId === bundleId)) return null;
-    const kind = appTier(bundleId);
-    return typeof kind === "string" ? kind : null;
+    return this.store.alwaysAllowedApps().some((entry) => entry.bundleId === bundleId) ? "full" : null;
   }
 
   /** Checks the session may do this much in the app; `acts` marks a click or keystroke, which read-only and plan sessions may not make. */
-  private need(sessionId: string, target: { name: string; bundleId: string }, level: AppTier, acts = false): void {
-    const kind = appTier(target.bundleId);
-    if (typeof kind !== "string") throw new ComputerError(`${target.name} is never allowed, because ${kind.blocked}.`);
-    const tier = this.tierFor(sessionId, target.bundleId);
-    if (!tier) throw new ComputerError(`This session may not use ${target.name} yet. Ask with computer_request_access first.`);
-    if (TIER_RANK[tier] < TIER_RANK[level]) {
-      const instead = BROWSERS.has(target.bundleId) ? " Use Claude in Chrome to act in a browser." : "";
-      throw new ComputerError(`${target.name} is ${TIER_WORDS[tier]}, so this is not allowed there.${instead}`);
+  private async need(sessionId: string, target: FoundApp, wanted: AppTier, acts = false): Promise<void> {
+    const reason = BLOCKED.get(target.bundleId);
+    if (reason) throw new ComputerError(`${target.name} is never allowed, because ${reason}.`);
+    const granted = this.grantFor(sessionId, target.bundleId);
+    if (!granted) throw new ComputerError(`This session may not use ${target.name} yet. Ask with computer_request_access first.`);
+    // Every app that may be used at all may be looked at, so only more than that is worth asking macOS about.
+    if (wanted !== "read") {
+      const [level] = await this.levelsOf([target]);
+      const tier = typeof level === "string" && TIER_RANK[level] < TIER_RANK[granted] ? level : granted;
+      if (TIER_RANK[tier] < TIER_RANK[wanted]) {
+        const isBrowser = tier === "read" && !VIEW_ONLY_APPS.has(target.bundleId);
+        const instead = isBrowser ? " Use Claude in Chrome to act in a browser." : "";
+        throw new ComputerError(`${target.name} is ${TIER_WORDS[tier]}, so this is not allowed there.${instead}`);
+      }
     }
     if (acts) {
       const access = this.accessOf(sessionId);

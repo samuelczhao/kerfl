@@ -756,6 +756,29 @@ accounts are tried in.
 Each CLI runs with a small fixed environment plus its account's own values, so one account's key or login
 never reaches another.
 
+## Desktop apps
+
+An agent can read and use the apps on your Mac through KerfL Screen. It asks you for each app first, at every access level, and
+you allow it for the session or for good. How far that goes depends on the app, and the card says so:
+
+| App | What an agent may do there |
+|---|---|
+| Browsers and System Settings | Look only: read the window and take screenshots. A browser holds your sign-ins, so agents act on websites through [the browser tools](#your-chrome). |
+| Terminals and code editors | Look and click, but not type. |
+| Password managers, KerfL and the Claude app | Nothing. |
+| Any other app | Look, click and type. |
+
+A session in **Read only** or **Plan first** only looks, in every app.
+
+- **What counts as a browser:** any app that opens both `http` and `https` links, by what macOS has registered and what a running
+  app says of itself, so a browser KerfL has never heard of counts too. A list of known browsers is a second check. Chat and mail
+  apps show web pages but do not register for such links, so they are not browsers.
+- **An app that registers for web links and is no browser** is look only too, such as one that passes links on. KerfL knows VLC
+  and the common terminals, iTerm2 among them, and leaves those as they are.
+- **What you allowed follows the rule.** An app that comes to count as a browser is look only from then on, also when you allowed
+  it before with full control.
+- **When macOS gives no answer,** agents cannot click or type in an app KerfL does not know until it does.
+
 ## Your Chrome
 
 Claude works in your own Chrome through the Claude extension, which is signed in to one Claude account. Claude Code by itself

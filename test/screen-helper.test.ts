@@ -7,7 +7,7 @@
  * takes the front from the app in use, so it runs only when asked: `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`.
  */
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Computer, ScreenHelper, type ScreenPort } from "../src/server/computer.ts";
@@ -19,6 +19,8 @@ const helperApp = join(folder, "KerfL Screen Test.app");
 const helperProgram = join(helperApp, "Contents", "MacOS", "kerfl-screen");
 const laterApp = join(folder, "Opened Later.app");
 const laterId = `app.kerfl.test.later-${process.pid}`;
+const webApp = join(folder, "Unlisted Browser.app");
+const webId = `app.kerfl.test.browser-${process.pid}`;
 const onMac = process.platform === "darwin" && Bun.which("swiftc") !== null;
 
 const LATER_SOURCE = `
@@ -36,6 +38,11 @@ const LATER_INFO = `<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleExecutable</key><string>later</string>
   <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>`;
+
+/** The same app under another name, which says it opens web links. macOS does not offer it for them, as it is in the temp folder. */
+const WEB_INFO = LATER_INFO.replace("Opened Later", "Unlisted Browser")
+  .replace(laterId, webId)
+  .replace("</dict></plist>", "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array></dict></array></dict></plist>");
 
 async function run(...command: string[]): Promise<void> {
   const proc = Bun.spawn(command, { stdout: "ignore", stderr: "pipe" });
@@ -82,10 +89,12 @@ async function until<T>(what: string, look: () => Promise<T | null | undefined |
   }
 }
 
-async function laterPid(): Promise<number | undefined> {
+async function pidOf(bundleId: string): Promise<number | undefined> {
   const { apps } = await screen.call("apps");
-  return apps.find((app: { bundleId: string }) => app.bundleId === laterId)?.pid;
+  return apps.find((app: { bundleId: string }) => app.bundleId === bundleId)?.pid;
 }
+
+const laterPid = () => pidOf(laterId);
 
 beforeAll(async () => {
   if (!onMac) return;
@@ -96,10 +105,13 @@ beforeAll(async () => {
     buildApp(helperApp, helperInfo, join(mac, "screen-helper.swift"), helperProgram),
     buildApp(laterApp, LATER_INFO, laterSource, join(laterApp, "Contents", "MacOS", "later")),
   ]);
+  cpSync(laterApp, webApp, { recursive: true });
+  writeFileSync(join(webApp, "Contents", "Info.plist"), WEB_INFO);
+  await run("codesign", "--force", "--sign", "-", webApp);
 }, 120_000);
 
 afterEach(() => {
-  if (onMac) Bun.spawnSync(["pkill", "-f", join(laterApp, "Contents", "MacOS", "later")]);
+  if (onMac) for (const app of [laterApp, webApp]) Bun.spawnSync(["pkill", "-f", join(app, "Contents", "MacOS", "later")]);
 });
 
 afterAll(() => {
@@ -112,7 +124,7 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
 
   await run("open", "-g", laterApp);
   const first = await until("the opened app is listed", laterPid);
-  expect(await use("computer_apps")).toContain(`Opened Later (${laterId})`);
+  expect(await use("computer_apps")).toContain(`Opened Later (${laterId}): full control`);
   await use("computer_request_access", { apps: ["Opened Later"], reason: "x" });
   expect(await use("computer_read", { app: "Opened Later" })).toContain(`text of process ${first}`);
 
@@ -124,6 +136,15 @@ test.if(onMac)("an app opened after the helper started is listed and can be read
   const second = await until("the reopened app is listed", laterPid);
   expect(second).not.toBe(first);
   expect(await use("computer_read", { app: laterId })).toContain(`text of process ${second}`);
+}, 40_000);
+
+test.if(onMac)("a running app that says it opens web links is view only", async () => {
+  await run("open", "-g", webApp);
+  await until("the app is listed", () => pidOf(webId));
+  expect(await use("computer_apps")).toContain(`Unlisted Browser (${webId}): view only`);
+  await use("computer_request_access", { apps: ["Unlisted Browser"], reason: "x" });
+  expect(await use("computer_type", { app: "Unlisted Browser", text: "x" })).toContain("Unlisted Browser is view only");
+  expect(await use("computer_read", { app: "Unlisted Browser" })).toContain("text of process");
 }, 40_000);
 
 test.if(onMac && process.env.KERFL_FRONT_TEST === "1")("an app is listed, in front and can be read as soon as it is opened, until it quits", async () => {
