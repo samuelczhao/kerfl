@@ -272,6 +272,18 @@ test("a sub-session or a reviewer on another vendor goes to a login first, and t
   expect(await start(spent, spent.newSession("claude-a").id)).toEqual(["codex-router", "codex-router"]);
 });
 
+test("a move to a vendor that names no account goes to a login first, and to a gateway only when it is in the pool and no login can work", async () => {
+  const accounts = [gateway({ failover: true }), LOGINS[0]!, codexGateway({ failover: true }), LOGINS[2]!];
+  const spent = new Set<string>();
+  const ctx = setup(accounts, (request) => (spent.has(request.account.id) ? out() : ok()));
+  const move = async (from: string, vendor: "claude" | "codex") => (await ctx.engine.switchTo(ctx.newSession(from).id, vendor)).session.accountId;
+  expect([await move("codex-a", "claude"), await move("claude-a", "codex")]).toEqual(["claude-a", "codex-a"]);
+
+  spent.add("claude-a");
+  await ctx.engine.send(ctx.newSession("claude-a").id, "go");
+  expect(await move("codex-a", "claude")).toBe("router");
+});
+
 test("what starts from a session, or is asked beside it, stays on the account the user gave it", async () => {
   const kept = LOGINS.map((account) => ({ ...account, failover: false }));
   for (const [accountId, access] of [["claude-a", "auto"], ["router", "ask"]] as const) {
