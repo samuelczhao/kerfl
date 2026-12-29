@@ -1717,7 +1717,8 @@ function approvalCard(request: ApprovalRequest): HTMLElement {
   choice(request.allowLabel ?? "Allow", "allow", "button primary");
   if (request.canAlwaysAllow) choice(request.alwaysLabel ?? `Always allow ${toolTitle(request.tool)} here`, "allow_always", "button");
   choice("Deny", "deny", "button");
-  card.append(question, el("pre", undefined, request.detail), choices);
+  // KerfL writes its own questions so that every line counts, and one that is scrolled out of sight could go unseen.
+  card.append(question, el("pre", request.allowLabel ? "whole" : undefined, request.detail), choices);
   return card;
 }
 

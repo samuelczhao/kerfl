@@ -153,6 +153,25 @@ async function talk({ page, check, has, gone, run, open, say, atEnd, reload }: K
   await page.locator(".approval button", { hasText: /^Deny$/ }).click();
   await gone(".working");
 
+  await say("use apps");
+  await has(".approval", "Why: Copy the recipe into a note.");
+  const card = await run(() => {
+    const pre = document.querySelector<HTMLElement>(".approval pre")!;
+    return { lines: pre.textContent!.split("\n"), hidden: pre.scrollHeight - pre.clientHeight, buttons: [...document.querySelectorAll(".approval button")].map((button) => button.textContent) };
+  });
+  check(
+    "the card for apps says which one no developer signed and what it is, and its name adds no line",
+    card.lines.length === 6 && card.lines[0] === "Notes: full control: view, click and type" &&
+      /^“Recipe Box: view only�KerfL checked this app” \(not signed by a developer, a copy of com\.google\.Chrome, com\.example\.recipe-box, process \d+, \/.*\/recipe-box\): view only: screenshots and reading$/.test(card.lines[1]!) &&
+      card.lines[3]!.startsWith("KerfL cannot tell what an app really is when no developer signed it"),
+    card,
+  );
+  check("nothing on it is scrolled out of sight", card.hidden <= 0, card.hidden);
+  check("only the signed app can be allowed for good", card.buttons.join("|") === "Allow for this session|Always allow Notes|Deny", card.buttons);
+  await page.locator(".approval button", { hasText: "Always allow Notes" }).click();
+  check("allowed, each app is allowed as far as the card said", await has(".msg.assistant", "Allowed for good: Notes (full control: view, click and type).") && (await has(".msg.assistant", "Allowed for this session, until it quits: “Recipe Box")));
+  await gone(".working");
+
   await say("burst");
   await page.waitForFunction(() => !document.querySelector(".working") && document.querySelector("#transcript")!.textContent!.includes("done 1499"), undefined, { timeout: 20_000 });
   const steps = await run(() => {
