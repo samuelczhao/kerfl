@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
-import { smallModel, startingModel } from "../src/server/defaults.ts";
+import { checkChoice, smallModel, startingModel } from "../src/server/defaults.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { codexDriver } from "../src/server/drivers/codex.ts";
 import { Engine, type AdoptingDriver, type EngineOptions } from "../src/server/engine.ts";
@@ -112,9 +112,34 @@ test("an account is a gateway's when it sends its vendor's CLI anywhere but to t
     return gatewayOf({ id: "x", vendor: "codex", configDir: home });
   };
   expect(codex(`model_provider = "openrouter"\nmodel = "made-up/large"\n[model_providers.openrouter]\nbase_url = "https://${HOST}/api/v1"`)).toEqual({ host: HOST, url: `https://${HOST}/api/v1`, model: "made-up/large" });
+  // OpenAI's own provider can be sent elsewhere too.
+  expect(codex(`model = "made-up/large"\nopenai_base_url = "https://${HOST}/v1"`)).toEqual({ host: HOST, url: `https://${HOST}/v1`, model: "made-up/large" });
+  expect(codex('openai_base_url = "https://eu.api.openai.com/v1"')).toBeNull();
   expect(codex('model = "gpt-x"')).toBeNull();
   expect(codex("not = = toml")).toBeNull();
   expect(gatewayOf({ id: "x", vendor: "codex", configDir: join(dir, "nowhere") })).toBeNull();
+  // Codex 0.164 takes no notice of this one and goes to OpenAI.
+  expect(gatewayOf({ id: "x", vendor: "codex", configDir: join(dir, "nowhere"), env: { OPENAI_BASE_URL: `https://${HOST}/v1` } })).toBeNull();
+});
+
+test("Codex set to a gateway in its usual folder, ~/.codex, counts as one too, and no session moves there by itself", async () => {
+  const home = mkdtempSync(join(dir, "home-"));
+  mkdirSync(join(home, ".codex"));
+  writeFileSync(join(home, ".codex", "config.toml"), CODEX_CONFIG);
+  const login: Account = { id: "codex-login", vendor: "codex", label: "Codex Login", configDir: join(dir, "x") };
+  const usual: Account = { id: "codex-a", vendor: "codex", label: "Usual Codex" };
+  // Asked first with a made-up home, since the engine would look in the real one.
+  expect(gatewayOf(usual, home)).toEqual({ host: HOST, url: `https://${HOST}/api/v1`, model: "made-up/large" });
+  expect(gatewayOf({ id: "y", vendor: "codex", env: { CODEX_HOME: join(home, ".codex") } })?.host).toBe(HOST);
+
+  const ctx = setup([login, usual], (_, call) => (call === 0 ? out() : ok()));
+  expect(ctx.engine.accounts()[1]).toMatchObject({ gateway: HOST, inPool: false, models: { "": "made-up/large" } });
+  const session = ctx.store.createSession({ title: "Work", cwd: dir, vendor: "codex", accountId: "codex-login", model: null, access: "ask" });
+  const turn = ctx.engine.send(session.id, "go");
+  await until(() => ctx.engine.activity(session.id) === "waiting_for_usage");
+  expect(ctx.ranOn()).toEqual(["codex-login"]);
+  ctx.engine.stop(session.id);
+  await turn;
 });
 
 test("a gateway's account is out of the pool unless config.json puts it in, and any other is in unless it is taken out", () => {
@@ -182,7 +207,9 @@ test("with every login out, the user is offered the gateway's account, and moves
 });
 
 test("KerfL picks no account from outside the pool: not for a new session, a sub-session on another vendor, a reviewer or a move to a vendor", async () => {
-  const codexGateway: Account = { id: "codex-router", vendor: "codex", label: "Codex Router", env: { OPENAI_BASE_URL: `https://${HOST}/api/v1` } };
+  const home = mkdtempSync(join(dir, "codex-"));
+  writeFileSync(join(home, "config.toml"), CODEX_CONFIG);
+  const codexGateway: Account = { id: "codex-router", vendor: "codex", label: "Codex Router", configDir: home };
   const ctx = setup([gateway(), codexGateway, LOGINS[0]!]);
   expect(ctx.engine.newSession({ cwd: dir })?.accountId).toBe("claude-a");
   expect(ctx.engine.newSession({ cwd: dir, vendor: "claude" })?.accountId).toBe("claude-a");
@@ -243,7 +270,7 @@ test("the names of models follow the account's env, for the menu, the start, the
   expect(startingModel("claude", false, gateway({ env: { ...ENV, ANTHROPIC_DEFAULT_FABLE_MODEL: "made-up/best" } }))?.model).toBe("fable");
   expect(startingModel("claude", false, gateway({ env: { ANTHROPIC_BASE_URL: ENV.ANTHROPIC_BASE_URL } }))?.model).toBe("fable");
   expect(smallModel(gateway())).toBe("haiku");
-  expect(smallModel(gateway({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "made-up/large" } }))).toBe("opus");
+  expect(smallModel(gateway({ env: { ANTHROPIC_BASE_URL: ENV.ANTHROPIC_BASE_URL, ANTHROPIC_DEFAULT_OPUS_MODEL: "made-up/large" } }))).toBe("opus");
   expect(smallModel(LOGINS[0]!)).toBe("haiku");
 
   const ctx = setup([gateway()]);
@@ -257,6 +284,22 @@ test("the names of models follow the account's env, for the menu, the start, the
   expect(JSON.parse(await start("haiku")).model).toBe("made-up/small");
   expect(await start("fable")).toBe("Unknown model for claude: fable. Valid models for claude: opus, sonnet, haiku.");
   expect(ctx.engine.family(lead.id).map(({ model }) => model)).toEqual(["made-up/small"]);
+});
+
+test("a login that maps one name to a model of its own still has the others: for the start, a move, the small jobs and a lead that asks", async () => {
+  const pinned: Account = { ...LOGINS[1]!, env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up-haiku" } };
+  const keyed: Account = { id: "key", vendor: "claude", env: { ANTHROPIC_API_KEY: "made-up", ANTHROPIC_DEFAULT_OPUS_MODEL: "made-up-opus" } };
+  expect(realModels(pinned)).toEqual({ haiku: "made-up-haiku" });
+  for (const account of [pinned, keyed]) {
+    expect(startingModel("claude", false, account)?.model).toBe("fable");
+    expect(startingModel("claude", true, account)?.model).toBe("opus");
+    expect(smallModel(account)).toBe("haiku");
+    expect(checkChoice("claude", { model: "sonnet" }, account)).toMatchObject({ model: "sonnet" });
+  }
+
+  const ctx = setup([LOGINS[0]!, pinned], (request) => (request.account.id === "claude-a" ? out() : ok()));
+  await ctx.engine.send(ctx.newSession("claude-a", { model: "opus" }).id, "go");
+  expect(ctx.calls.map(({ account, model }) => [account.id, model])).toEqual([["claude-a", "opus"], ["claude-b", "opus"]]);
 });
 
 /* Trouble */

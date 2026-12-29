@@ -6,11 +6,11 @@ import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from ".
 import { clock, duration } from "./clock.ts";
 import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
-import { checkChoice, smallModel, startingModel } from "./defaults.ts";
+import { checkChoice, modelAfterMove, smallModel, startingModel } from "./defaults.ts";
 import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
 import type { WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
-import { gatewayOf, hasAuto, inPool, modelAfterMove, realModels } from "./gateway.ts";
+import { gatewayOf, hasAuto, inPool, realModels } from "./gateway.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
@@ -18,7 +18,7 @@ import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
-import { namesSecrets, withSecrets } from "./secrets.ts";
+import { hideSecretsIn, namesSecrets, withSecrets } from "./secrets.ts";
 import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
@@ -1443,7 +1443,7 @@ export class Engine {
       const driver = this.drivers[open.vendor];
       const turns =
         open.nativeSessionId && driver?.turnsSince
-          ? await driver.turnsSince(this.account(open.accountId), open.nativeSessionId, open.openedAt)
+          ? hideSecretsIn(await driver.turnsSince(this.account(open.accountId), open.nativeSessionId, open.openedAt))
           : null;
       if (!turns) {
         if (!open.nativeSessionId || !driver?.turnsSince) this.system(sessionId, "Terminal closed. What was said there could not be copied into this transcript.");
@@ -1928,20 +1928,22 @@ export class Engine {
   ): Promise<ApprovalAnswer> {
     const session = this.store.requireSession(sessionId);
     if (!this.isRunning(sessionId)) return Promise.resolve({ behavior: "deny", message: "No turn is running in this session." });
-    if (ask) return this.ask(sessionId, tool, ask, signal);
+    if (ask) return this.ask(sessionId, tool, hideSecretsIn(ask), signal);
     const asksUser = USER_INPUT_TOOLS.has(tool);
     if (!asksUser && session.access === "read") return Promise.resolve({ behavior: "deny", message: "This session is read only." });
     if (this.isPlanFile(session.accountId, input)) return Promise.resolve({ behavior: "allow", updatedInput: input as Record<string, unknown> });
     if (!asksUser && (session.access === "full" || this.store.alwaysAllowedTools(sessionId).includes(tool))) return Promise.resolve({ behavior: "allow" });
 
-    const questions = tool === "AskUserQuestion" ? agentQuestions(input) : undefined;
-    const plan = tool === "ExitPlanMode" ? String((input as { plan?: unknown } | null)?.plan ?? "") : undefined;
+    // The step itself runs with `input` as the agent wrote it. What the card shows has a key taken out, before it is shortened.
+    const shown = hideSecretsIn(input);
+    const questions = tool === "AskUserQuestion" ? agentQuestions(shown) : undefined;
+    const plan = tool === "ExitPlanMode" ? String((shown as { plan?: unknown } | null)?.plan ?? "") : undefined;
     const request: ApprovalRequest = {
       id: crypto.randomUUID(),
       sessionId,
       tool,
-      summary: summarizeInput(input),
-      detail: truncate(JSON.stringify(input, null, 2) ?? "", APPROVAL_DETAIL_CHARS),
+      summary: summarizeInput(shown),
+      detail: truncate(JSON.stringify(shown, null, 2) ?? "", APPROVAL_DETAIL_CHARS),
       canAlwaysAllow: !SHELL_TOOLS.has(tool) && !asksUser,
       ...(questions ? { questions } : {}),
       ...(plan !== undefined ? { plan } : {}),

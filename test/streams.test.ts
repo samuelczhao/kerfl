@@ -99,7 +99,7 @@ test("catch-up leaves the prompt alone when nothing was missed", () => {
 test("the next account is chosen within the same vendor only", () => {
   const accounts: Account[] = [
     { id: "claude-a", vendor: "claude", label: "A" },
-    { id: "codex-a", vendor: "codex", label: "C" },
+    { id: "codex-a", vendor: "codex", label: "C", configDir: "/nowhere/codex-a" },
     { id: "claude-b", vendor: "claude", label: "B" },
   ];
 

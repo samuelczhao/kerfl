@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { gatewayOf, gatewayTrouble, realModels, type Gateway } from "../gateway.ts";
+import { codexHome, gatewayOf, gatewayTrouble, realModels, type Gateway } from "../gateway.ts";
 import { ASK_FIRST } from "../roles.ts";
 import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, truncate } from "../spawn.ts";
@@ -35,10 +34,6 @@ const COMMON_EFFORTS: readonly string[] = ["low", "medium", "high"];
  * is told at every level, because Codex takes these instructions only when a conversation starts.
  */
 const ASK_FIRST_RULE = `Whatever else you may do without asking, these need the user's yes for that specific action:\n${ASK_FIRST.map((rule) => `- ${rule}`).join("\n")}`;
-
-function codexHome(account: Account): string {
-  return account.configDir ?? join(homedir(), ".codex");
-}
 
 /**
  * The effort to run a model at: the one asked for, or the highest below it that the model takes, since Codex fails the

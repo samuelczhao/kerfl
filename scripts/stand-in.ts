@@ -273,11 +273,14 @@ const GATEWAY_ENV = {
   ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up/small",
 };
 
+/** A login that runs a model of its own under one of the names, as with a pinned version. */
+const PINNED_ENV = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up-haiku" };
+
 /** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
 export async function startEngine(binary: string, home: string) {
   seed();
   const port = freePort();
-  const accounts = [...["a", "b", "c"].map((id) => ({ id, vendor: "claude" })), { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
+  const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
   for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL]] as const) {

@@ -11,7 +11,7 @@ import { gatewayOf, gatewayTrouble, hasAuto, realModels, type Gateway } from "..
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
 import { ASK_FIRST } from "../roles.ts";
-import { wasLookedUp } from "../secrets.ts";
+import { PieceByPiece, wasLookedUp } from "../secrets.ts";
 import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
@@ -302,6 +302,8 @@ export class ClaudeStream {
    * up while background tasks run but answers none of them, so the turn has to be cut off here.
    */
   refused: AccountTrouble | null = null;
+  /** Keeps a key out of the reply while it is still being written, when a piece may hold only half of it. */
+  private readonly pieces = new PieceByPiece();
   /** Set once a gateway turned the agent's own request away, which ends the turn for the same reason. */
   turnedAway: TurnOutcome | null = null;
   /** The background tasks that were still running when the account turned the agent away. */
@@ -405,9 +407,11 @@ export class ClaudeStream {
       if (parent.parent) return;
       if (streamed.type === "message_start" && this.compaction === "unknown") this.compaction = "due";
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
-        this.onEvent({ type: "text_delta", text: String(streamed.delta.text) });
-      } else if (streamed.type === "content_block_start" && streamed.content_block?.type === "thinking") {
-        this.onEvent({ type: "thinking" });
+        const text = this.pieces.push(String(streamed.delta.text));
+        if (text) this.onEvent({ type: "text_delta", text });
+      } else if (streamed.type === "content_block_start") {
+        this.pieces.reset();
+        if (streamed.content_block?.type === "thinking") this.onEvent({ type: "thinking" });
       }
     } else if (event.type === "assistant") {
       if (event.message?.model === "<synthetic>") {
@@ -422,6 +426,7 @@ export class ClaudeStream {
       for (const block of event.message?.content ?? []) {
         if (block.type === "text" && block.text) {
           if (!parent.parent) {
+            this.pieces.reset();
             this.text += (this.text ? "\n\n" : "") + block.text;
             this.said = true;
           }

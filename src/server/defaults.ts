@@ -1,4 +1,5 @@
-import { EFFORTS, type Account, type Effort, type Vendor } from "./types.ts";
+import { gatewayOf, mappedModels, offers } from "./gateway.ts";
+import { EFFORTS, type Account, type Effort, type Session, type Vendor } from "./types.ts";
 
 export interface ModelChoice {
   model: string | null;
@@ -16,53 +17,34 @@ const STARTING_MODEL: Partial<Record<Vendor, { main: ModelChoice; sub: ModelChoi
   },
 };
 
-/** The variables that have Claude Code run another model under one of its own names. */
-const MAPPED_BY: Record<string, string> = {
-  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
-  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
-  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
-  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-};
-/** Claude Code takes this off a model's name before it asks for the model. */
-const WIDE_CONTEXT = /\[1m\]$/i;
-
 /**
- * What an account runs under Claude Code's names for models, where its `env` says that is something else: each name with
- * the real one. A name that is not in it means what it says. "" is what runs when no model is picked, once any is mapped.
+ * The starting model for a vendor, or null when KerfL leaves it to the vendor's app. On a gateway's account that maps some
+ * of the names to other models it is one of those, so that a session never starts on a model the user did not choose to pay for.
  */
-export function mappedModels(account: Pick<Account, "vendor" | "env">): Record<string, string> {
-  if (account.vendor !== "claude") return {};
-  const given = (variable: string) => {
-    const value = account.env?.[variable];
-    return typeof value === "string" ? value.trim().replace(WIDE_CONTEXT, "") : "";
-  };
-  const mapped = Object.fromEntries(Object.entries(MAPPED_BY).flatMap(([name, variable]) => (given(variable) ? [[name, given(variable)]] : [])));
-  const usual = given("ANTHROPIC_MODEL") || "opus";
-  const unpicked = mapped[usual] ?? (usual === "opus" ? undefined : usual);
-  return unpicked ? { ...mapped, "": unpicked } : mapped;
-}
-
-/** Whether an account is meant to run a model under this name: one of those it maps, or any when it maps none. */
-export function offers(mapped: Record<string, string>, model: string): boolean {
-  return model in mapped || !Object.keys(mapped).some((name) => name !== "");
-}
-
-/**
- * The starting model for a vendor, or null when KerfL leaves it to the vendor's app. On an account that maps some of the
- * names to other models it is one of those, so that a session never starts on a model the user did not choose to pay for.
- */
-export function startingModel(vendor: Vendor, subSession: boolean, account?: Pick<Account, "vendor" | "env">): ModelChoice | null {
+export function startingModel(vendor: Vendor, subSession: boolean, account?: Account): ModelChoice | null {
   const choice = STARTING_MODEL[vendor]?.[subSession ? "sub" : "main"];
   if (!choice) return null;
-  const mapped = account ? mappedModels(account) : {};
-  if (offers(mapped, choice.model!)) return choice;
+  if (!account || offers(account, choice.model!)) return choice;
+  const mapped = mappedModels(account);
   return { ...choice, model: ["opus", "sonnet", "haiku", "fable"].find((name) => name in mapped)! };
 }
 
-/** The name to run KerfL's own small jobs under, such as titles: the smallest model, or the smallest one the account maps. */
-export function smallModel(account: Pick<Account, "vendor" | "env">): string {
+/** The name to run KerfL's own small jobs under, such as titles: the smallest model, or the smallest one a gateway's account maps. */
+export function smallModel(account: Account): string {
   const mapped = mappedModels(account);
-  return offers(mapped, "haiku") ? "haiku" : ["sonnet", "opus", "fable"].find((name) => name in mapped)!;
+  return offers(account, "haiku") ? "haiku" : ["sonnet", "opus", "fable"].find((name) => name in mapped)!;
+}
+
+/**
+ * What a session's model becomes when it moves to another account of its vendor. One of Claude Code's names is kept where
+ * the new account runs something under it. A model's full name means nothing across a gateway's door. In the place of one
+ * that does not fit comes the starting model.
+ */
+export function modelAfterMove({ model, vendor, parentId }: Session, from: Account, to: Account): string | null {
+  if (model === null) return null;
+  const isName = (MODEL_CHOICES[vendor] ?? []).some(([value]) => value === model);
+  const fits = isName ? offers(to, model) : !gatewayOf(from) && !gatewayOf(to);
+  return fits ? model : (startingModel(vendor, parentId !== null, to)?.model ?? null);
 }
 
 /** The models KerfL offers for each vendor, as [value, name]. A vendor with none runs on its app's own default. */
@@ -82,8 +64,7 @@ export const MODEL_CHOICES: Partial<Record<Vendor, [string, string][]>> = {
  * @throws {Error} naming the valid choices when one is not among them.
  */
 export function checkChoice(vendor: Vendor, wanted: { model?: string; effort?: string }, account?: Account): { model?: string; effort?: Effort } {
-  const mapped = account ? mappedModels(account) : {};
-  const models = (MODEL_CHOICES[vendor] ?? []).map(([value]) => value).filter((value) => offers(mapped, value));
+  const models = (MODEL_CHOICES[vendor] ?? []).map(([value]) => value).filter((value) => !account || offers(account, value));
   if (wanted.model !== undefined && !models.includes(wanted.model)) {
     const valid = models.length > 0 ? `Valid models for ${vendor}: ${models.join(", ")}.` : `KerfL offers no choice of model for ${vendor}, so leave model out.`;
     throw new Error(`Unknown model for ${vendor}: ${wanted.model}. ${valid}`);

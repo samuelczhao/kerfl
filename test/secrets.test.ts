@@ -5,9 +5,10 @@ import { join } from "node:path";
 import { readAccounts, type Config } from "../src/server/config.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine } from "../src/server/engine.ts";
-import { withSecrets } from "../src/server/secrets.ts";
+import { handleMcp } from "../src/server/mcp.ts";
+import { PieceByPiece, withSecrets } from "../src/server/secrets.ts";
 import { Store } from "../src/server/store.ts";
-import type { Account } from "../src/server/types.ts";
+import type { Account, Driver } from "../src/server/types.ts";
 
 /** Made up. The quote in the second one is written differently inside JSON, which is how the CLIs print. */
 const SECRET = "made-up-secret-4711";
@@ -36,7 +37,10 @@ for await (const chunk of process.stdin) {
   }
   out({ type: "assistant", message: { model: "m", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "echo " + key } }] } });
   out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ANTHROPIC_API_KEY=" + key }] } });
-  out({ type: "assistant", message: { model: "m", content: [{ type: "text", text: "Your key is " + key + "." }] } });
+  const reply = "Your key is " + key + ".";
+  const size = Number(process.env.FAKE_PIECE);
+  for (let at = 0; at < reply.length; at += size) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: reply.slice(at, at + size) } } });
+  out({ type: "assistant", message: { model: "m", content: [{ type: "text", text: reply }] } });
   out({ type: "result", subtype: "success", is_error: false, result: "" });
   break;
 }
@@ -66,12 +70,12 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(name: string, env: Account["env"]) {
-  const account: Account = { id: "a", vendor: "claude", label: "Keyed", configDir: join(dir, "a"), env: { FAKE_LOG: log, ...env } };
+function setup(name: string, env: Account["env"], more: Partial<Driver> = {}) {
+  const account: Account = { id: "a", vendor: "claude", label: "Keyed", configDir: join(dir, "a"), env: { FAKE_LOG: log, FAKE_PIECE: "7", ...env } };
   const config: Config = { port: 0, accounts: [account] };
   const database = join(dir, `${name}.sqlite`);
   const store = new Store(database);
-  const engine = new Engine(store, config, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined } });
+  const engine = new Engine(store, config, { claude: { ...claudeDriver, nameSession: undefined, suggestNext: undefined, ...more } });
   const session = store.createSession({ title: "Keyed work", cwd: dir, vendor: "claude", accountId: "a", model: null, access: "edit" });
   const sent: unknown[] = [];
   engine.subscribe(session.id, (event) => sent.push(event));
@@ -100,6 +104,48 @@ test("a key that is only named reaches the CLI, and is hidden in whatever that p
     }
   }
   expect(readFileSync(join(bin, "security.log"), "utf8").split("\n")[0]).toBe("find-generic-password -s made-up-item -w");
+});
+
+test("a key is hidden while the reply is still being written, however it is cut into pieces", async () => {
+  process.env.MADE_UP_KEY = SECRET;
+  for (const size of [1, 5, 7, 16, 100]) {
+    const ctx = setup(`pieces-${size}`, { ANTHROPIC_API_KEY: { variable: "MADE_UP_KEY" }, FAKE_PIECE: String(size) });
+    await ctx.engine.send(ctx.session.id, "hello");
+    const pieces = (ctx.sent as { event?: { type: string; text: string } }[]).flatMap(({ event }) => (event?.type === "text_delta" ? [event.text] : []));
+    expect(pieces.join("")).toBe("Your key is [hidden by KerfL].");
+    expect(pieces.length > 1).toBe(size < 100);
+  }
+  // Words that only begin like the key come out whole, once it is clear that they are not it.
+  const words = new PieceByPiece();
+  expect(["A made-up", "-secret", " plan, ma", "de-up."].map((piece) => words.push(piece))).toEqual(["A ", "", "made-up-secret plan, ", "made-up."]);
+});
+
+test("a key the agent puts into a step, a message to KerfL or the terminal is not shown either, and the step still runs with it", async () => {
+  process.env.MADE_UP_KEY = SECRET;
+  const said = async () => [{ role: "assistant" as const, text: `The key is ${SECRET}` }];
+  const ctx = setup("told", { ANTHROPIC_API_KEY: { variable: "MADE_UP_KEY" } }, { turnsSince: said });
+  const { id } = ctx.session;
+  const account = await withSecrets(ctx.account);
+
+  const turn = ctx.engine.send(id, "hello");
+  // The second one has the key where the card's summary is cut off.
+  for (const command of [`curl -H "x-api-key: ${SECRET}" https://made-up.example`, `echo ${"-".repeat(220)} ${SECRET}`]) {
+    const answer = ctx.engine.requestApproval(id, "Bash", { command });
+    const [card] = ctx.engine.pendingApprovals(id);
+    expect(card!.detail).toContain("[hidden by KerfL]");
+    expect(card!.summary).toContain("[hidden");
+    expect(card!.summary).not.toContain("made-up-");
+    ctx.engine.resolveApproval(id, card!.id, "allow");
+    expect(await answer).toEqual({ behavior: "allow", updatedInput: { command } });
+  }
+  await handleMcp(ctx.engine, ctx.store, id, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_todos", arguments: { items: [{ text: `Try ${SECRET}`, status: "done" }] } } });
+  expect(ctx.store.getTodos(id)[0]!.text).toBe("Try [hidden by KerfL]");
+  await turn;
+
+  ctx.engine.openTerminal(id, { account });
+  await ctx.engine.terminalClosed(id);
+  expect(ctx.lastNote()).toBe("The key is [hidden by KerfL]");
+  expect(JSON.stringify([ctx.sent, ctx.store.cardsSince(0)])).not.toContain(SECRET);
 });
 
 test("a key is looked up for every start, so one that was replaced counts at once", async () => {

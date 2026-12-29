@@ -1184,6 +1184,14 @@ async function gateway({ page, check, has, gone, run, say }: Kit): Promise<void>
   await has("#session-title", "New session");
   const start = [await becomes("#account-select", "a@example.com"), await becomes("#access-select", "Auto"), await becomes("#model-select", "Fable"), await gone("#session-model")];
   check("New starts on a login, with Auto and Claude's own names", start.every((fits) => fits === true), start);
+  await pick("#account-select", "c@example.com");
+  const pinned = await becomes("#account-select", "c@example.com");
+  await until(async () => (await options("#model-select")).includes("made-up-haiku"));
+  check("a login that pins one model keeps the others, and the top bar names only the pinned one", pinned === true && JSON.stringify(await options("#model-select")) === JSON.stringify(["Default model", "Fable", "Opus", "Sonnet", "made-up-haiku", "Other…"]) && (await picked("#model-select")) === "Fable" && (await gone("#session-model")), await options("#model-select"));
+  await pick("#model-select", "made-up-haiku");
+  await has("#session-model", "made-up-haiku");
+  await pick("#model-select", "Fable");
+  await gone("#session-model");
   await pick("#account-select", "Gateway");
   check("a session moved to the gateway shows the model that runs there", (await has("#session-model", "made-up/large · gateway.example")) && (await becomes("#model-select", "made-up/large")) === true, await picked("#model-select"));
   check("and asks first in place of Auto, which it says", (await becomes("#access-select", "Ask first")) === true && (await has("#transcript", "Auto is not available on Gateway")));

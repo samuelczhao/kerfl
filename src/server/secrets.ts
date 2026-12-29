@@ -78,3 +78,33 @@ export function wasLookedUp(value: unknown): boolean {
 export function hideSecrets(printed: string): string {
   return known.reduce((text, secret) => text.replaceAll(secret, HIDDEN), printed);
 }
+
+/** The same for every text inside a value that can be written as JSON, for what an agent tells KerfL past its CLI's output. */
+export function hideSecretsIn<T>(value: T): T {
+  if (known.length === 0 || value === undefined) return value;
+  const written = JSON.stringify(value);
+  const hidden = hideSecrets(written);
+  return hidden === written ? value : (JSON.parse(hidden) as T);
+}
+
+/**
+ * The same for a text that comes in pieces, where a secret can begin in one piece and end in another. An end that could
+ * be the start of a secret is held back until the next piece shows whether it is.
+ */
+export class PieceByPiece {
+  private held = "";
+
+  /** Takes the next piece and returns what can be shown by now, which may be nothing. */
+  push(piece: string): string {
+    const text = hideSecrets(this.held + piece);
+    let from = Math.max(0, text.length - (known[0]?.length ?? 0));
+    while (from < text.length && !known.some((secret) => secret.startsWith(text.slice(from)))) from++;
+    this.held = text.slice(from);
+    return text.slice(0, from);
+  }
+
+  /** Forgets what is held back, when a new text begins or the whole of this one has come. */
+  reset(): void {
+    this.held = "";
+  }
+}

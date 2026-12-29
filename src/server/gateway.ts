@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { mappedModels, MODEL_CHOICES, offers, startingModel } from "./defaults.ts";
-import type { Account, Session, TurnOutcome, Vendor } from "./types.ts";
+import type { Account, TurnOutcome } from "./types.ts";
 
 /**
  * A company between a vendor's CLI and the model, such as OpenRouter, that an account's requests go through instead of
@@ -16,37 +16,44 @@ export interface Gateway {
   model?: string;
 }
 
-/** The variable that sends a vendor's CLI somewhere else, and the vendor's own addresses, which are no gateway. */
-const MOVED_BY: Partial<Record<Vendor, { variable: string; own: RegExp }>> = {
-  claude: { variable: "ANTHROPIC_BASE_URL", own: /(^|\.)anthropic\.com$/ },
-  codex: { variable: "OPENAI_BASE_URL", own: /(^|\.)(openai|chatgpt)\.com$/ },
-};
+/** The vendors' own addresses, which are no gateway. */
+const ANTHROPIC = /(^|\.)anthropic\.com$/;
+const OPENAI = /(^|\.)(openai|chatgpt)\.com$/;
 
 /** What was found for each account of `config.json`, which KerfL reads once, when it starts. */
 const found = new WeakMap<Account, Gateway | null>();
 
+/** The folder Codex keeps an account's login, settings and conversations in. */
+export function codexHome(account: Account, home = homedir()): string {
+  const named = account.env?.CODEX_HOME;
+  return typeof named === "string" && named ? named : (account.configDir ?? join(home, ".codex"));
+}
+
 /**
  * The gateway an account goes through, or null for a login or a key of the vendor itself. Claude Code is sent to one by
- * the account's `env`. Codex can also be by the `config.toml` in the account's own folder.
+ * the account's `env`, and Codex by the `config.toml` in the account's folder; Codex ignores `OPENAI_BASE_URL`. `home` is
+ * where the folder of an account without a `configDir` is.
  */
-export function gatewayOf(account: Account): Gateway | null {
+export function gatewayOf(account: Account, home = homedir()): Gateway | null {
   let gateway = found.get(account);
   if (gateway === undefined) {
-    gateway = byVariable(account) ?? (account.vendor === "codex" && account.configDir ? byCodexConfig(account.configDir) : null);
+    gateway = account.vendor === "claude" ? byVariable(account) : account.vendor === "codex" ? byCodexConfig(codexHome(account, home)) : null;
     found.set(account, gateway);
   }
   return gateway;
 }
 
 function byVariable(account: Account): Gateway | null {
-  const moved = MOVED_BY[account.vendor];
-  const address = moved && account.env?.[moved.variable];
+  const address = account.env?.ANTHROPIC_BASE_URL;
   if (!address) return null;
   const url = typeof address === "string" ? URL.parse(address) : null;
-  return url && moved.own.test(url.hostname) ? null : { host: url?.host || null, url: url?.href ?? null };
+  return url && ANTHROPIC.test(url.hostname) ? null : { host: url?.host || null, url: url?.href ?? null };
 }
 
-/** Reads which provider Codex is set to in its folder. The key is not in there: Codex takes it from a variable or a command. */
+/**
+ * Reads where Codex is sent in its folder: to a provider of the user's own, or with OpenAI's to another address. The key
+ * is not in there: Codex takes it from a variable or a command.
+ */
 function byCodexConfig(folder: string): Gateway | null {
   let config: Record<string, any>;
   try {
@@ -54,10 +61,11 @@ function byCodexConfig(folder: string): Gateway | null {
   } catch {
     return null;
   }
-  const provider = config.model_provider;
-  if (typeof provider !== "string" || provider === "openai") return null;
-  const url = URL.parse(String(config.model_providers?.[provider]?.base_url ?? ""));
-  if (url && MOVED_BY.codex!.own.test(url.hostname)) return null;
+  const provider = typeof config.model_provider === "string" ? config.model_provider : "openai";
+  const address = provider === "openai" ? config.openai_base_url : config.model_providers?.[provider]?.base_url;
+  if (provider === "openai" && !address) return null;
+  const url = URL.parse(String(address ?? ""));
+  if (url && OPENAI.test(url.hostname)) return null;
   return { host: url?.host || null, url: url?.href ?? null, ...(typeof config.model === "string" ? { model: config.model } : {}) };
 }
 
@@ -83,16 +91,40 @@ export function realModels(account: Account): Record<string, string> {
   return configured ? { "": configured } : mappedModels(account);
 }
 
+/** The variables that have Claude Code run another model under one of its own names. */
+const MAPPED_BY: Record<string, string> = {
+  fable: "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  opus: "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  sonnet: "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  haiku: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+};
+/** Claude Code takes this off a model's name before it asks for the model. */
+const WIDE_CONTEXT = /\[1m\]$/i;
+
 /**
- * What a session's model becomes when it moves to another account of its vendor. One of Claude Code's names is kept where
- * the new account runs something under it. A model's full name means nothing across a gateway's door. In the place of one
- * that does not fit comes the starting model.
+ * What an account runs under Claude Code's names for models, where its `env` says that is something else: each name with
+ * the real one. A name that is not in it means what it says. "" is what runs when no model is picked, once any is mapped.
  */
-export function modelAfterMove({ model, vendor, parentId }: Session, from: Account, to: Account): string | null {
-  if (model === null) return null;
-  const isName = (MODEL_CHOICES[vendor] ?? []).some(([value]) => value === model);
-  const fits = isName ? offers(mappedModels(to), model) : !gatewayOf(from) && !gatewayOf(to);
-  return fits ? model : (startingModel(vendor, parentId !== null, to)?.model ?? null);
+export function mappedModels(account: Account): Record<string, string> {
+  if (account.vendor !== "claude") return {};
+  const given = (variable: string) => {
+    const value = account.env?.[variable];
+    return typeof value === "string" ? value.trim().replace(WIDE_CONTEXT, "") : "";
+  };
+  const mapped = Object.fromEntries(Object.entries(MAPPED_BY).flatMap(([name, variable]) => (given(variable) ? [[name, given(variable)]] : [])));
+  const usual = given("ANTHROPIC_MODEL") || "opus";
+  const unpicked = mapped[usual] ?? (usual === "opus" ? undefined : usual);
+  return unpicked ? { ...mapped, "": unpicked } : mapped;
+}
+
+/**
+ * Whether an account is meant to run a model under this name. With the vendor itself every name works, mapped or not. A
+ * gateway may not have the vendor's models, or have them at a price the user did not ask for, so once the account maps any
+ * name only the mapped ones count there.
+ */
+export function offers(account: Account, model: string): boolean {
+  const mapped = mappedModels(account);
+  return gatewayOf(account) === null || model in mapped || !Object.keys(mapped).some((name) => name !== "");
 }
 
 /** What a CLI passes on of a gateway's no. */

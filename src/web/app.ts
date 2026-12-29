@@ -566,14 +566,14 @@ function modelLabel(status: AccountStatus | undefined, vendor: Vendor, model: st
 }
 
 /**
- * The models to pick from on an account. One that maps some of the names to other models offers those, by what they really
- * are, and a model behind two names once.
+ * The models to pick from on an account, by what they really are, and a model behind two names once. A gateway's account
+ * that maps some of the names to other models offers only those.
  */
 function modelOptions(status: AccountStatus | undefined, vendor: Vendor, picked: string): [string, string][] {
   const names = (MODEL_CHOICES[vendor] ?? []).map(([name]) => name);
   const mapped = names.filter((name) => status?.models[name]);
   const offered = new Map<string, string>();
-  for (const name of new Set([...(mapped.length > 0 ? mapped : names), ...(picked ? [picked] : [])])) {
+  for (const name of new Set([...(status?.gateway && mapped.length > 0 ? mapped : names), ...(picked ? [picked] : [])])) {
     const label = modelLabel(status, vendor, name);
     if (!offered.has(label) || name === picked) offered.set(label, name);
   }
@@ -612,7 +612,7 @@ function renderNewAccountNote(): void {
 /** Names in the top bar what a session really runs on, when that is not what its account's vendor would run. */
 function renderModel(): void {
   const status = account(current?.accountId);
-  const shown = current && status && (status.gateway || Object.keys(status.models).length > 0);
+  const shown = current && status && (status.gateway || status.models[current.model ?? ""]);
   modelEl.hidden = !shown;
   if (!shown) return;
   modelEl.textContent = [modelLabel(status, current!.vendor, current!.model ?? ""), status.gateway].filter(Boolean).join(" · ");

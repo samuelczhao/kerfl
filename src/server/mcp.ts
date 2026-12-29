@@ -9,6 +9,7 @@ import { sendableFile } from "./preview.ts";
 import { readMessages } from "./reports.ts";
 import { parseReview } from "./review.ts";
 import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
+import { hideSecretsIn } from "./secrets.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoStatus, type TodoStep } from "./types.ts";
@@ -389,7 +390,11 @@ function resolveTarget(engine: Engine, sessionId: string, target: unknown): stri
   return member.id;
 }
 
-async function callTool(engine: Engine, store: Store, sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal) {
+/** The tools whose arguments KerfL acts on as they are; a card shows them without a key in them. All others put words in the window. */
+const actsOnArguments = (name: string) => name === "approve" || name === "run_in_terminal" || COMPUTER_TOOL_NAMES.has(name);
+
+async function callTool(engine: Engine, store: Store, sessionId: string, name: string, given: Record<string, any>, signal?: AbortSignal) {
+  const args = actsOnArguments(name) ? given : hideSecretsIn(given);
   if (COMPUTER_TOOL_NAMES.has(name)) {
     if (!engine.computer) throw new Error("Computer use is not available in this KerfL.");
     return engine.computer.call(sessionId, name, args, signal);

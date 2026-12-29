@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { codexHome } from "./gateway.ts";
 import { childEnv } from "./spawn.ts";
 import type { Account, AccountIdentity, Vendor } from "./types.ts";
 
@@ -50,7 +51,7 @@ async function claudeIdentity(account: Account): Promise<AccountIdentity> {
 
 /** Codex has no "who am I" command; the login file's ID token names the email and plan. Only those two claims are read. */
 async function codexIdentity(account: Account): Promise<AccountIdentity> {
-  const dir = account.configDir ?? join(homedir(), ".codex");
+  const dir = codexHome(account);
   let auth: Record<string, any>;
   try {
     auth = JSON.parse(await readFile(join(dir, "auth.json"), "utf8"));

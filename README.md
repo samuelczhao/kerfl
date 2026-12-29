@@ -831,7 +831,8 @@ KerfL does not know of it and treats the account as a login.
   refuses, the session stops and says why. Sub-sessions of a session there start there too. `"failover"` on any account changes
   this: `true` puts a gateway in the pool with your logins, and `false` keeps a login out of it.
 - **You see what really runs.** The model menu, the top bar and what a lead is told name the models of the gateway, not
-  "Opus". The top bar also names the gateway.
+  "Opus". The top bar also names the gateway. A login that sets one of the model variables shows that model by its name too, and
+  keeps the others.
 - **There is no Auto on a Claude gateway account.** In Auto a Claude model judges each step. Behind a gateway that judge is
   whatever the account runs as Sonnet, and Claude Code says it will stop judging there on February 16, 2027. So the menu
   does not offer Auto, and a session that arrives in Auto goes to **Ask first**, with a line in the chat. A plan you approve goes on in
@@ -861,15 +862,19 @@ A value in an account's `env` can name where it comes from instead of holding it
 - `{ "variable": "OPENROUTER_API_KEY" }` is a variable of the engine's own environment. The Mac app's engine gets what your login shell
   sets.
 
-KerfL reads the value each time it starts the CLI, so a new key counts from the next turn on. It never writes it down, and in chat
-turns it takes it out of whatever the CLI prints. Claude Code's agent does not find the key in the environment of its commands. This keeps the
-key from turning up by accident; it does not stop an agent that goes looking, which can ask the Keychain as you can. The terminal view shows what the app
-prints, as it is. Give the key a spending limit at the gateway.
+KerfL reads the value each time it starts the CLI, so a new key counts from the next turn on. It never writes it down. It takes
+it out of whatever the CLI prints in a chat turn, also while a reply is still being written, and out of cards, of what the agent
+tells KerfL's own tools, and of a terminal's conversation when that is copied into the chat. A key that is written in the file
+itself is not taken out. Claude Code's agent does not find the key in the environment of its commands. All this keeps the key from
+turning up by accident; it does not stop an agent that goes looking, which can ask the Keychain as you can. The terminal view
+shows what the app prints, as it is. Give the key a spending limit at the gateway.
 
 ### Codex
 
-Codex takes a gateway from the `config.toml` in its own folder, which KerfL passes on as `CODEX_HOME` and does not change. Make a
-folder, such as `~/.codex-openrouter`, with this `config.toml`:
+Codex takes a gateway from the `config.toml` in its own folder, which KerfL passes on as `CODEX_HOME` and does not change. This also
+holds for `~/.codex`, the folder of an account without a `configDir`: with a gateway set there, that account is out of the pool like
+any other on a gateway. The variable `OPENAI_BASE_URL` does nothing, since Codex takes no notice of it. To keep your login beside the
+gateway, make a folder, such as `~/.codex-openrouter`, with this `config.toml`:
 
 ```toml
 model_provider = "openrouter"
