@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import type { CardEnding, CardRecord } from "./cards.ts";
+import type { RemovedWorktree } from "./git.ts";
 import type { SignInNotice } from "./sign-ins.ts";
 import { readTodos, withSince } from "./todos.ts";
 import type {
@@ -86,6 +87,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS always_allowed (
         session_id TEXT NOT NULL, tool TEXT NOT NULL, allowed_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, tool)
+      );
+      CREATE TABLE IF NOT EXISTS worktrees (
+        path TEXT PRIMARY KEY, state TEXT NOT NULL, repo TEXT, branch TEXT, head TEXT, base_name TEXT, base_commit TEXT
       );
     `);
     const columns = (this.db.query("PRAGMA table_info(sessions)").all() as { name: string }[]).map((column) => column.name);
@@ -458,6 +462,26 @@ export class Store {
     for (const id of ids) at === null ? bringBack.run(Date.now(), id) : archive.run(at, id);
   }
 
+  /** Saves how far the removal or the return of a worktree folder is, and what it takes to make the folder again. */
+  saveWorktree(path: string, state: WorktreeRow["state"], removed: RemovedWorktree | null): void {
+    this.db
+      .query("INSERT OR REPLACE INTO worktrees (path, state, repo, branch, head, base_name, base_commit) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(path, state, removed?.repo ?? null, removed?.branch ?? null, removed?.head ?? null, removed?.base?.name ?? null, removed?.base?.commit ?? null);
+  }
+
+  getWorktree(path: string): WorktreeRow | null {
+    const row = this.db.query("SELECT * FROM worktrees WHERE path = ?").get(path) as Record<string, any> | null;
+    return row ? toWorktree(row) : null;
+  }
+
+  listWorktrees(): WorktreeRow[] {
+    return (this.db.query("SELECT * FROM worktrees ORDER BY path").all() as Record<string, any>[]).map(toWorktree);
+  }
+
+  forgetWorktree(path: string): void {
+    this.db.query("DELETE FROM worktrees WHERE path = ?").run(path);
+  }
+
   /**
    * Deletes the sessions with every row that belongs to them, all or nothing. A row belongs to a session when its
    * table has a `session_id`, so a table added later is covered too. The conversations in another app that the
@@ -793,6 +817,19 @@ export interface Notice {
   title: string;
   text: string;
   at: number;
+}
+
+/** A worktree folder KerfL is removing, has removed or is making again; one that is simply there has no row. */
+export interface WorktreeRow {
+  path: string;
+  state: "leaving" | "removed" | "returning";
+  /** What it takes to make the folder again; null for one that is to go and was not looked at yet. */
+  removed: RemovedWorktree | null;
+}
+
+function toWorktree(row: Record<string, any>): WorktreeRow {
+  const base = row.base_name && row.base_commit ? { name: row.base_name, commit: row.base_commit } : null;
+  return { path: row.path, state: row.state, removed: row.head ? { repo: row.repo, branch: row.branch, head: row.head, base } : null };
 }
 
 /** A list per session that saves each change as it is made, so what it holds is back after a restart. */

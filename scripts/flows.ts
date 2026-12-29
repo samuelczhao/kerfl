@@ -349,6 +349,25 @@ async function manage(kit: Kit): Promise<void> {
     store.appendMessage(id, { role: "assistant", vendor: "claude", accountId: "a", text: `The old part is built. end-of-${title}`, createdAt: twoDaysAgo });
     store.appendMessage(oldLead, { role: "note", vendor: null, accountId: null, text: `[Sub-session "${title}" (${id}) ${end}. Its report:]\nThe old part is built.`, createdAt: twoDaysAgo });
   }
+  const { worktreeRoot } = (await (await fetch(`${base}/api/state`)).json()) as { worktreeRoot: string };
+  const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=Perf", "-c", "user.email=perf@example.com", "-C", cwd, ...args]).stdout.toString().trim();
+  const repo = join(worktreeRoot, "..", "worktree-repo");
+  git(folder, "init", "-q", "-b", "main", repo);
+  git(repo, "commit", "-q", "--allow-empty", "-m", "start");
+  /** A session in a worktree as KerfL makes them, with one commit in it. */
+  const inWorktree = (title: string, name: string) => {
+    const cwd = join(worktreeRoot, name);
+    git(repo, "worktree", "add", "-q", "-b", `kerfl/${name}`, cwd);
+    writeFileSync(join(cwd, "made.txt"), "made in the worktree\n");
+    git(cwd, "add", "made.txt");
+    git(cwd, "commit", "-q", "-m", "made");
+    const { id } = store.createSession({ title, cwd, branch: `kerfl/${name}`, vendor: "claude", accountId: "a", model: "opus", effort: "high", access: "auto" });
+    store.appendMessage(id, { role: "assistant", vendor: "claude", accountId: "a", text: `Made. end-of-${title}` });
+    return { id, cwd };
+  };
+  const apart = inWorktree("Worktree", "apart");
+  const longAgo = inWorktree("Put away", "long-ago");
+  store.setArchived([longAgo.id], twoDaysAgo);
   const before = { top: await place(), nodes: await nodes() };
   await run(() => document.querySelector("#transcript")!.firstElementChild!.setAttribute("data-old", ""));
   await kit.restart();
@@ -391,6 +410,23 @@ async function manage(kit: Kit): Promise<void> {
   await page.click(".archived-toggle");
   await kit.say("short again");
   check("a message to it brings it back to the list and is answered", (await has(".msg.assistant", "A short answer.")) && (await archived(false)) && (await has(".session-item", "Old finished")));
+
+  await open("Worktree");
+  await page.click("#archive");
+  const went = await has(".folder-removed", "KerfL removed this worktree folder");
+  check("archiving a session removes its worktree folder, says so and keeps the branch", went && !existsSync(apart.cwd) && git(repo, "branch", "--list", "kerfl/apart") !== "");
+  await page.click(".env-line .changes");
+  await page.locator(".diff-views button", { hasText: "Branch" }).click();
+  check("the branch's diff still shows", await has("#panel", "made in the worktree"));
+  await kit.say("short in the worktree");
+  check("a message brings the folder back before it is answered", (await has(".msg.assistant", "A short answer.")) && existsSync(join(apart.cwd, "made.txt")) && (await has("#transcript", "made this session's worktree folder again")));
+  check("the page no longer says that it was removed", (await gone(".folder-removed")) && (await archived(false)));
+
+  const list = async () => (await (await fetch(`${base}/api/archived-worktrees`)).json()) as { removable: { path: string }[]; bytes: number };
+  const older = await list();
+  check("a worktree archived before a restart is listed and still there", older.removable.length === 1 && older.removable[0]!.path.endsWith("/long-ago") && older.bytes > 0 && existsSync(longAgo.cwd), older);
+  const swept = (await (await fetch(`${base}/api/archived-worktrees`, { method: "DELETE", headers: { "content-type": "application/json" } })).json()) as { removed: string[]; kept: unknown[] };
+  check("asked to, KerfL removes it", swept.removed.length === 1 && swept.kept.length === 0 && !existsSync(longAgo.cwd) && existsSync(apart.cwd) && (await list()).removable.length === 0, swept);
 }
 
 /** What the user does in the first moment after opening a session, before the page has had time to settle. */

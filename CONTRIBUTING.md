@@ -45,6 +45,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
 | The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
 | Archiving finished sub-sessions: when one's work is over, and what keeps it in the list | `src/server/tidy.ts` |
+| Removing the worktree folder of an archived session, what keeps it, and making it again | `src/server/worktrees.ts` |
 | Keeping a reviewer from writing to the work, with macOS's sandbox | `src/server/read-only.ts` |
 | Real paths for commands that read through an account folder's links, and for the memory folder | `src/server/real-paths.ts` |
 | HTTP and server-sent events | `src/server/index.ts` |

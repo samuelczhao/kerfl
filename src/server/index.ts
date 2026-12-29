@@ -29,6 +29,7 @@ import { Store } from "./store.ts";
 import { clampSize, terminalText, Terminals, type TerminalSize } from "./terminal.ts";
 import { TIDY_EVERY_MS, tidySubSessions } from "./tidy.ts";
 import { ACCESS_LEVELS, ATTACHMENT_TYPES, EFFORTS, VENDORS, type Access, type Account, type Attachment, type AttachmentType, type Effort, type Vendor } from "./types.ts";
+import { FOLDER_REMOVED } from "./worktrees.ts";
 
 // In the app the engine is one compiled file, so it is also what passes a session's browser calls on and
 // what reads one web page. Neither returns.
@@ -208,6 +209,7 @@ async function moveTerminalIfAccountIsOut(sessionId: string): Promise<void> {
     await engine.terminalClosed(sessionId);
     if (await engine.leaveAccount(sessionId, trouble)) {
       await engine.lookForChrome(sessionId);
+      await engine.enterFolder(sessionId);
       startTerminal(sessionId, size, { continueLastRequest: true, account: await engine.readyAccount(sessionId) });
     } else terminals.release(sessionId, 0);
   } catch (error) {
@@ -295,6 +297,10 @@ function asEffort(value: unknown): Effort | null {
 function asAccess(value: unknown): Access {
   if (typeof value === "string" && (ACCESS_LEVELS as readonly string[]).includes(value)) return value as Access;
   throw new HttpError(400, "Unknown access level.");
+}
+
+function isInside(folder: string, path: string): boolean {
+  return path.startsWith(`${folder.replace(/\/$/, "")}/`);
 }
 
 function expandHome(path: string): string {
@@ -385,6 +391,19 @@ const server = Bun.serve({
     "/api/report": {
       GET: handle((request) => {
         return json(morningReport(store, engine, Math.min(sinceOf(request), Date.now())));
+      }),
+    },
+
+    /**
+     * The worktree folders of archived sessions. GET lists which could be removed without losing anything git tracks, what
+     * they take up, and why the others stay; it changes nothing. DELETE removes the removable ones. Both can take minutes.
+     */
+    "/api/archived-worktrees": {
+      GET: handle(async () => json(await engine.archivedWorktrees())),
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        const removals = await engine.sweepArchivedWorktrees();
+        return json({ removed: removals.filter(({ reason }) => reason === null).map(({ path }) => path), kept: removals.filter(({ reason }) => reason !== null) });
       }),
     },
 
@@ -595,7 +614,7 @@ const server = Bun.serve({
       GET: handle(async (request) => {
         const session = store.getSession(request.params.id);
         if (!session) throw new HttpError(404, "No such session.");
-        const changes = await folderChanges(session.cwd, new URL(request.url).searchParams.get("view"));
+        const changes = await folderChanges(session.cwd, new URL(request.url).searchParams.get("view"), engine.removedFolder(session.id));
         if (!changes) throw new HttpError(404, "This folder is not a git repository with that commit.");
         return json(changes);
       }),
@@ -604,7 +623,7 @@ const server = Bun.serve({
     /** Apart from the session itself, because git can take a second or more in a large repository. */
     "/api/sessions/:id/folder": {
       GET: handle(async (request) => {
-        const folder = await folderStatus(store.requireSession(request.params.id).cwd);
+        const folder = await folderStatus(store.requireSession(request.params.id).cwd, engine.removedFolder(request.params.id));
         return json({ folder, terminal: engine.hasTerminal(request.params.id) });
       }),
     },
@@ -618,6 +637,7 @@ const server = Bun.serve({
         const sent = store.listItems(session.id).flatMap((item) => (item.kind === "files" ? item.files.map((file) => file.path) : []));
         const summaries = [...store.listToolCalls(session.id).map((call) => call.summary), ...sent];
         const file = previewFile(path, session.cwd, summaries);
+        if (!file && isInside(session.cwd, path) && engine.removedFolder(session.id)) throw new HttpError(404, FOLDER_REMOVED);
         if (!file) throw new HttpError(404, "KerfL shows only text files, web pages, images, PDFs, videos and sound, from this session's folder or made by its agent.");
         return new Response(Bun.file(file.path), { headers: previewHeaders(file.contentType) });
       }),
@@ -645,7 +665,7 @@ const server = Bun.serve({
     },
 
     "/api/sessions/:id/files": {
-      GET: handle(async (request) => json(await mentionableFiles(store.requireSession(request.params.id).cwd))),
+      GET: handle(async (request) => json(await mentionableFiles(store.requireSession(request.params.id).cwd, engine.removedFolder(request.params.id)))),
     },
 
     "/api/sessions/:id/side-question": {
@@ -817,6 +837,7 @@ const server = Bun.serve({
       const { sessionId, size } = socket.data;
       if (socket.data.kind === "shell") {
         try {
+          if (!shells.isOpen(sessionId)) await engine.enterFolderForShell(sessionId);
           if (shells.isOpen(sessionId)) shells.resize(sessionId, size);
           else openShell(sessionId, size);
           const attached = shells.attach(sessionId, {
@@ -840,6 +861,7 @@ const server = Bun.serve({
         else if (!movingTerminals.has(sessionId)) {
           if (!(await engine.leaveAccount(sessionId))) throw new Error("This account cannot be used right now, and no other one is available.");
           await engine.lookForChrome(sessionId);
+          await engine.enterFolder(sessionId);
           const account = await engine.readyAccount(sessionId);
           if (!terminals.isOpen(sessionId)) startTerminal(sessionId, size, { account });
         }

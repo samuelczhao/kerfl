@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Work } from "./awake.ts";
 import type { CardEnding } from "./cards.ts";
 import { foundNoBrowser, NO_TOOL_SERVER, outOfReach, type ChromeFinder } from "./chrome.ts";
@@ -8,7 +9,7 @@ import type { Computer } from "./computer.ts";
 import { SUB_SESSIONS_AT_ONCE, type Config } from "./config.ts";
 import { checkChoice, modelAfterMove, smallModel, startingModel } from "./defaults.ts";
 import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatus, finishLineTerms, judgedTranscript, nextRoundText, saysBlocked } from "./finish-line.ts";
-import type { WorkFolder } from "./git.ts";
+import { removedTip, type RemovedWorktree, type WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
 import { gatewayOf, hasAuto, inPool, realModels } from "./gateway.ts";
 import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
@@ -25,6 +26,7 @@ import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { carriedOver } from "./todos.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
+import { FOLDER_IS_BACK, FOLDER_REMOVED, worktreeBranch, Worktrees, type ArchivedWorktrees, type Removal } from "./worktrees.ts";
 import type {
   Access,
   Account,
@@ -320,6 +322,8 @@ export type UiEvent = (
   | { kind: "item"; item: SessionItem }
   /** The session's shell was opened or used by its agent, so the side panel should show it. */
   | { kind: "shell" }
+  /** The session's worktree folder was removed or made again, so what the page knows of the folder is out of date. */
+  | { kind: "folder" }
   | { kind: "accounts"; accounts: AccountStatus[] }
 ) & { n?: number };
 
@@ -360,11 +364,12 @@ export interface EngineOptions {
   notifyUrl?: (sessionId: string) => string;
   /** The notifications agents and their scripts send the user. */
   notices?: Notices;
-  createWorktree?: (cwd: string, path: string, branch: string) => Promise<void>;
+  createWorktree?: (cwd: string, path: string, branch: string, start?: string) => Promise<void>;
   /** Removes a worktree and its branch unless that would lose work; returns why it was kept, or null when it is gone. */
   removeWorktree?: (path: string, branch: string) => Promise<string | null>;
   /** Reports who an account is logged in as. */
   identify?: (account: Account) => Promise<AccountIdentity>;
+  /** Where KerfL makes worktrees, and removes those of archived sessions. */
   worktreeRoot?: string;
   /** Reads what a review needs to know of a working folder's git repository, or null outside one. */
   workFolder?: (cwd: string) => Promise<WorkFolder | null>;
@@ -428,11 +433,13 @@ export class SessionBusyError extends Error {
 export interface DeletedSessions {
   deleted: string[];
   kept: { path: string; reason: string }[];
+  /** Branches git does not count as merged whose folders were removed when the sessions were archived. */
+  keptBranches?: string[];
 }
 
-/** The branch KerfL makes for the worktree folder it makes at `folder`. */
-function worktreeBranch(folder: string): string {
-  return `kerfl/${basename(folder)}`;
+/** What someone reads when a session cannot start because its folder is gone, and not by KerfL's doing. */
+function folderMissing(cwd: string): string {
+  return `The folder this session works in, ${cwd}, does not exist any more, so no agent can start there.`;
 }
 
 /** Whether a review has its outcome, so that only new work calls for another. */
@@ -569,6 +576,10 @@ export class Engine {
   private readonly kerflAsks = new Set<string>();
   /** Each pending approval's tool input, handed back to the agent when it is allowed. */
   private readonly approvalInputs = new Map<string, unknown>();
+  /** The worktree folders of archived sessions; null when KerfL makes no worktrees. */
+  private readonly worktrees: Worktrees | null;
+  /** Sessions whose worktree folder was made again and whose agent has not heard of it yet. */
+  private readonly folderIsBack = new Set<string>();
   /** What a session's agent was last told of a Chrome that it may not reach, until it hears that it can. */
   private readonly toldOfNoChrome = new Map<string, string>();
   private readonly identities = new Map<string, AccountIdentity>();
@@ -582,6 +593,7 @@ export class Engine {
     private readonly drivers: Partial<Record<Vendor, Driver | AdoptingDriver>>,
     private readonly options: EngineOptions = {},
   ) {
+    this.worktrees = options.worktreeRoot ? new Worktrees(options.worktreeRoot, store, (session) => this.hasOpen(session), (folder) => this.folderChanged(folder)) : null;
     this.inbox = store.waitingLists("inbox");
     this.queued = store.waitingLists("queued");
     this.queuedFiles = store.waitingLists("queued_files");
@@ -858,9 +870,11 @@ export class Engine {
    * with the continue prompt when it was at work: not waiting on the user's answer, and not already carried on after
    * an earlier restart. Any other is left for the user, marked failed with a note saying why, and Retry carries it
    * on. A review goes on too, and one that a second restart cuts off is given up, so the report goes out without it.
-   * Then what waited to go to a session goes out as it would have when its turn ended.
+   * Then what waited to go to a session goes out as it would have when its turn ended. The removal of a worktree folder
+   * that was cut off goes on too.
    */
   recoverAfterRestart(): void {
+    this.worktrees?.resume();
     this.store.cutOffCards();
     // No card waits any more, so a lead that did not read of one yet need not.
     for (const id of this.inbox.keys()) this.dropFromInbox(id, (text) => text.endsWith(LEAVE_IT_RUNNING));
@@ -1364,8 +1378,10 @@ export class Engine {
   /**
    * Hands the session to its vendor's own interactive app and returns how to start it. No turn runs in
    * the session until `terminalClosed` is called. Anything the app has not seen of the transcript is
-   * given to it as its first prompt. `account` is what `readyAccount` returned, for an account whose `env` names a key.
-   * @throws {Error} when a turn is running, a terminal is already open, or the vendor has no interactive app.
+   * given to it as its first prompt. An archived session comes back to the list; `enterFolder` is to be awaited before.
+   * `account` is what `readyAccount` returned, for an account whose `env` names a key.
+   * @throws {Error} when a turn is running, a terminal is already open, the folder is missing, or the vendor has no
+   * interactive app.
    */
   openTerminal(sessionId: string, options: { continueLastRequest?: boolean; account?: Account } = {}): TerminalCommand & { cwd: string } {
     if (this.isRunning(sessionId)) throw new Error("Stop the running turn before opening the terminal.");
@@ -1374,6 +1390,8 @@ export class Engine {
     if (session.reviewOf) throw new Error("A reviewer cannot be opened in the terminal, where KerfL could not keep it from changing the work.");
     const driver = this.drivers[session.vendor];
     if (!driver?.terminalCommand) throw new Error(`${session.vendor} has no terminal app set up.`);
+    if (!existsSync(session.cwd)) throw new Error(folderMissing(session.cwd));
+    this.store.setArchived([sessionId], null);
     stopEarly();
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
@@ -1522,7 +1540,7 @@ export class Engine {
   async slashCommands(sessionId: string): Promise<SlashCommand[]> {
     const session = this.store.requireSession(sessionId);
     const driver = this.drivers[session.vendor];
-    if (!driver?.listCommands) return [];
+    if (!driver?.listCommands || this.removedFolder(sessionId)) return [];
     const account = this.account(session.accountId);
     const key = `${account.id}\n${session.cwd}`;
     const kept = this.commandLists.get(key);
@@ -1540,6 +1558,8 @@ export class Engine {
     const session = this.store.requireSession(sessionId);
     const driver = this.drivers[session.vendor];
     if (!driver) throw new Error(`${session.vendor} is not set up yet.`);
+    if (this.worktrees?.isBusy(session.cwd)) await this.worktrees.settled(session.cwd);
+    if (this.removedFolder(sessionId)) throw new Error(FOLDER_REMOVED);
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const fork = Boolean(cursor.nativeSessionId && driver.forksNativeSessions);
     const unseen = this.store.listMessages(sessionId).filter((message) => !fork || message.seq > cursor.seenSeq);
@@ -1672,8 +1692,12 @@ export class Engine {
     const reviewVendor = request.review?.vendor ? this.knownVendor(request.review.vendor) : null;
 
     let cwd = request.cwd ?? parent.cwd;
+    // A folder that was removed is not needed to cut a worktree from what was checked out there.
+    if (this.worktrees?.isBusy(cwd)) await this.worktrees.settled(cwd);
+    const removed = this.worktrees?.removed(cwd) ?? null;
+    const tip = removed && (await removedTip(removed));
     // A worktree is cut from the commit checked out here, so this is where the work starts in either case.
-    const base = request.review ? ((await this.options.workFolder?.(cwd))?.head ?? null) : null;
+    const base = request.review ? (tip?.commit ?? (await this.options.workFolder?.(cwd))?.head ?? null) : null;
     let branch: string | null = null;
     if (request.worktree) {
       if (!this.options.createWorktree || !this.options.worktreeRoot) throw new Error("Worktrees are not available.");
@@ -1681,7 +1705,8 @@ export class Engine {
       const slug = request.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "task";
       const path = join(this.options.worktreeRoot, `${slug}-${tag}`);
       branch = worktreeBranch(path);
-      await this.options.createWorktree(cwd, path, branch);
+      if (removed) await this.options.createWorktree(removed.repo, path, branch, tip!.ref ?? tip!.commit);
+      else await this.options.createWorktree(cwd, path, branch);
       if (!this.store.getSession(parentId)) {
         await this.options.removeWorktree?.(path, branch);
         throw new Error("The session that asked for this sub-session was deleted.");
@@ -1737,8 +1762,8 @@ export class Engine {
   }
 
   /**
-   * Archives a session with all its sub-sessions for the user. This takes them out of the list and nothing else: their
-   * conversations, folders and branches stay.
+   * Archives a session with all its sub-sessions for the user. This takes them out of the list and removes their worktree
+   * folders where nothing git tracks is lost by it; see `removeFolders`. Their conversations and unmerged branches stay.
    * @throws {SessionBusyError} when one of them is working or has a terminal open.
    */
   archiveSession(sessionId: string): void {
@@ -1751,12 +1776,93 @@ export class Engine {
       sessions.map((session) => session.id),
       Date.now(),
     );
+    // What was archived before this may be from a KerfL that kept the folders, and those go only when the user asks.
+    void this.removeFolders(sessions.filter((session) => session.archivedAt === null));
     this.changed();
   }
 
   /**
+   * Removes the worktree folders of sessions that were just archived, in the background and one after the other. A folder
+   * stays when it has something git does not, when it is in use, or when no branch has its commit. Its branch goes only
+   * once it is merged.
+   */
+  removeFolders(sessions: Session[]): Promise<Removal[]> {
+    return this.worktrees?.remove(sessions.map((session) => session.cwd)) ?? Promise.resolve([]);
+  }
+
+  /** Lists which worktree folders of archived sessions could be removed, and changes nothing. It can take minutes. */
+  archivedWorktrees(): Promise<ArchivedWorktrees> {
+    return this.worktrees?.list() ?? Promise.resolve({ removable: [], bytes: 0, kept: [] });
+  }
+
+  /** Removes the folders `archivedWorktrees` calls removable, those of sessions archived long ago included. For the user to ask for. */
+  sweepArchivedWorktrees(): Promise<Removal[]> {
+    return this.worktrees?.sweep() ?? Promise.resolve([]);
+  }
+
+  /** What is known of the session's worktree when KerfL removed the folder and it is not back yet, else null. */
+  removedFolder(sessionId: string): RemovedWorktree | null {
+    return this.worktrees?.removed(this.store.requireSession(sessionId).cwd) ?? null;
+  }
+
+  /** Tells the open pages of the sessions in a worktree folder that it was removed or made again. */
+  private folderChanged(folder: string): void {
+    for (const { id } of this.worktrees!.sessionsIn(folder)) this.emit(id, { kind: "folder" });
+    this.changed();
+  }
+
+  /** What an archived session has open that its folder is needed for. */
+  private hasOpen(session: Session): string | null {
+    if (this.isRunning(session.id) || this.terminals.has(session.id)) return `"${session.title}" works in it`;
+    return (this.options.shell?.read(session.id, 1) ?? null) === null ? null : `the shell of "${session.title}" is open in it`;
+  }
+
+  /** Whether the session's folder is there and stays there, so that something can start in it right away. */
+  private hasFolder(sessionId: string): boolean {
+    const { cwd } = this.store.requireSession(sessionId);
+    return existsSync(cwd) && !this.worktrees?.isBusy(cwd) && !this.worktrees?.removed(cwd);
+  }
+
+  /**
+   * Has the session's folder there before anything starts in it: makes a worktree folder again that was removed when the
+   * session was archived, and says so in the conversation. Returns whether it did.
+   * @throws {Error} in words for the user, when there is no folder to start in.
+   */
+  async enterFolder(sessionId: string): Promise<boolean> {
+    const { cwd } = this.store.requireSession(sessionId);
+    const isBack = await this.worktrees?.giveBack(cwd).catch((error) => {
+      const why = error instanceof Error ? error.message : String(error);
+      throw new Error(`KerfL removed this session's worktree folder when it was archived and cannot make it again: ${why}. Once that is put right, a message starts the session.`);
+    });
+    if (!isBack) {
+      if (!existsSync(cwd)) throw new Error(folderMissing(cwd));
+      return false;
+    }
+    for (const session of this.worktrees!.sessionsIn(this.worktrees!.folderOf(cwd)!)) {
+      if (this.store.getCursor(session.id, session.vendor).nativeSessionId) this.folderIsBack.add(session.id);
+    }
+    this.system(sessionId, "KerfL made this session's worktree folder again, which it had removed when the session was archived. Files git ignores, such as installed packages, are not in it any more.");
+    return true;
+  }
+
+  /**
+   * Has the session's folder there for its shell in the side panel. An archived session's removed folder is left alone:
+   * nobody works there until the session comes back.
+   * @throws {Error} in words for the user, when a removed worktree folder is not there for the shell.
+   */
+  async enterFolderForShell(sessionId: string): Promise<void> {
+    const { cwd, archivedAt } = this.store.requireSession(sessionId);
+    if (archivedAt === null && !this.worktrees?.isBusy(cwd) && !this.removedFolder(sessionId)) return;
+    await this.worktrees?.settled(cwd);
+    if (!this.removedFolder(sessionId)) return;
+    if (this.store.requireSession(sessionId).archivedAt !== null) throw new Error(FOLDER_REMOVED);
+    await this.enterFolder(sessionId);
+  }
+
+  /**
    * Brings an archived session back to the list with the sub-sessions that were archived together with it. One that was
-   * archived before it stays where it is, and so does a reviewer, whose review is over.
+   * archived before it stays where it is, and so does a reviewer, whose review is over. The session's own worktree folder
+   * is made again in the background; its sub-sessions get theirs when they are next used, since a lead can have many.
    */
   bringBack(sessionId: string): void {
     const { archivedAt } = this.store.requireSession(sessionId);
@@ -1764,6 +1870,10 @@ export class Engine {
     const together = this.store.listDescendants(sessionId).filter((member) => member.archivedAt === archivedAt && !member.reviewOf);
     this.store.setArchived([sessionId, ...together.map((member) => member.id)], null);
     this.changed();
+    if (!this.worktrees?.isBusy(this.store.requireSession(sessionId).cwd) && !this.removedFolder(sessionId)) return;
+    this.enterFolder(sessionId).catch((error) => {
+      if (this.store.getSession(sessionId)) this.system(sessionId, error instanceof Error ? error.message : String(error), true);
+    });
   }
 
   /**
@@ -1792,11 +1902,21 @@ export class Engine {
 
     await Promise.all(deleted.map((id) => this.options.shell?.close(id)));
     const kept: DeletedSessions["kept"] = [];
-    for (const folder of new Set(family.map((member) => this.worktreeOf(member.cwd)))) {
-      const reason = folder && (await this.clearWorktree(folder));
+    const keptBranches: string[] = [];
+    for (const folder of new Set(family.map((member) => this.worktrees?.folderOf(member.cwd)))) {
+      if (!folder) continue;
+      const user = this.worktrees!.sessionsIn(folder)[0];
+      if (user) {
+        await this.worktrees!.settled(folder);
+        if (!this.worktrees!.removed(folder)) kept.push({ path: folder, reason: `"${user.title}" works in it` });
+        continue;
+      }
+      const { wasRemoved, keptBranch } = await this.worktrees!.forget(folder);
+      if (keptBranch) keptBranches.push(keptBranch);
+      const reason = wasRemoved ? null : ((await this.options.removeWorktree?.(folder, worktreeBranch(folder))) ?? null);
       if (reason) kept.push({ path: folder, reason });
     }
-    return { deleted, kept };
+    return { deleted, kept, ...(keptBranches.length > 0 ? { keptBranches } : {}) };
   }
 
   /** Drops what is held in memory for a deleted session. It was idle, so it has no turn, approval or terminal to end. */
@@ -1805,26 +1925,11 @@ export class Engine {
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.toldOfNoChrome.delete(sessionId);
+    this.folderIsBack.delete(sessionId);
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
     this.options.signIns?.forget(sessionId);
-  }
-
-  /** The folder directly under the worktree root that `cwd` is or lies in, or null when its real path is elsewhere. */
-  private worktreeOf(cwd: string): string | null {
-    if (!this.options.worktreeRoot) return null;
-    const root = realPath(this.options.worktreeRoot);
-    const inside = relative(root, realPath(cwd));
-    const name = inside.split(sep)[0];
-    return !name || name === ".." || isAbsolute(inside) ? null : join(root, name);
-  }
-
-  /** Removes a deleted session's worktree; returns why it was kept, or null when it is gone. */
-  private async clearWorktree(folder: string): Promise<string | null> {
-    const user = this.store.listSessions().find((session) => this.worktreeOf(session.cwd) === folder);
-    if (user) return `"${user.title}" works in it`;
-    return (await this.options.removeWorktree?.(folder, worktreeBranch(folder))) ?? null;
   }
 
   private requireChild(fromId: string, childId: string): void {
@@ -1880,7 +1985,7 @@ export class Engine {
       return doing ? `working; ${doing}` : "working";
     }
     if (this.terminals.has(session.id)) return "open in the terminal";
-    if (session.archivedAt) return "idle, archived";
+    if (session.archivedAt) return this.removedFolder(session.id) ? "idle, archived; its worktree folder was removed, and comes back when a message brings the session back" : "idle, archived";
     const [wakeUp] = this.wakeUps(session.id);
     return wakeUp ? `idle; wakes itself at ${clock(wakeUp.at)}` : "idle";
   }
@@ -2133,8 +2238,10 @@ export class Engine {
     this.changed();
     let end: AttemptEnd = "failed";
     let stoppedWaiting = false;
+    let madeFolder = false;
     const replies: string[] = waited?.replies ?? (before && !newMessage ? this.repliesAfter(sessionId, before.fromSeq) : []);
     try {
+      if (!this.hasFolder(sessionId)) madeFolder = (await Promise.race([this.enterFolder(sessionId), aborted(controller.signal)])) === true;
       let cutOff: CutOff | null = waited;
       let wait = waited;
       const maxAttempts = this.config.accounts.length + 1;
@@ -2258,6 +2365,8 @@ export class Engine {
         this.sendQueued(sessionId, end);
         this.drain(sessionId);
       }
+      // Only a reviewer stays archived while it answers, so the folder it was given goes again.
+      if (madeFolder && session.archivedAt !== null) void this.removeFolders([session]);
     }
     return end;
   }
@@ -2640,6 +2749,7 @@ export class Engine {
 
   private canPrepare(sessionId: string): boolean {
     const session = this.store.requireSession(sessionId);
+    if (!this.hasFolder(sessionId)) return false;
     return !(this.isRunning(sessionId) || this.terminals.has(sessionId) || session.reviewOf || this.isUnavailable(session.accountId));
   }
 
@@ -2715,9 +2825,10 @@ export class Engine {
     // What follows a command is taken as its arguments.
     // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
     const news = prompt.startsWith("/") || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
+    const folderNews = !prompt.startsWith("/") && this.folderIsBack.has(sessionId) ? FOLDER_IS_BACK : null;
     const result = await driver.runTurn({
       ...setup,
-      prompt: [withCatchUp(prompt, unseen), news, reminder].filter((part) => part !== null).join("\n\n"),
+      prompt: [withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
@@ -2819,6 +2930,7 @@ export class Engine {
     this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
 
     const outcome = result.outcome;
+    if (folderNews && outcome.status === "ok") this.folderIsBack.delete(sessionId);
     if (news && outcome.status === "ok") {
       if (noChrome) this.toldOfNoChrome.set(sessionId, noChrome);
       else this.toldOfNoChrome.delete(sessionId);

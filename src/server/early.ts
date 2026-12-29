@@ -1,4 +1,6 @@
 import { statSync } from "node:fs";
+import { sep } from "node:path";
+import { realPath } from "./real-paths.ts";
 
 export interface Command {
   cmd: string[];
@@ -79,6 +81,11 @@ export function startOrTake(command: Command): Process {
   }
   if (command.conversation && early?.command.conversation === command.conversation) stopEarly();
   return start(command);
+}
+
+/** Stops the process started early if it was started in `folder` or in one inside it, which is about to go. */
+export function stopEarlyIn(folder: string): void {
+  if (early && `${realPath(early.command.cwd)}${sep}`.startsWith(`${realPath(folder)}${sep}`)) stopEarly();
 }
 
 /** Stops the process started early, if it was not taken. */
