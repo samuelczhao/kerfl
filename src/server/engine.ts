@@ -17,6 +17,7 @@ import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
 import { chromeNews, chromeNote, sessionGuidance } from "./roles.ts";
+import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
 import { carriedOver } from "./todos.ts";
@@ -357,6 +358,8 @@ export interface EngineOptions {
   computer?: Computer;
   /** Finds the Claude login that the user's Chrome is signed in to. Without it every session has only its own way there. */
   chrome?: ChromeFinder;
+  /** Tells the user, and the sessions that ran into it, of a command-line sign-in that has run out. */
+  signIns?: SignIns;
   /** Whether the Mac has no room for work that may turn out not to be needed. */
   isMacBusy?: () => Promise<boolean>;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
@@ -911,11 +914,16 @@ export class Engine {
     await this.runTurn(sessionId, PICK_UP_PROMPT, null, this.store.requireSession(sessionId).parentId ? "session" : "user");
   }
 
-  /** Stops the running turn, or the wait for usage it is in, and clears the wake-ups the session has set. */
+  /**
+   * Stops the running turn, or the wait for usage it is in, and clears what would start the next one: the wake-ups the
+   * session has set, and the news of a sign-in, both what waits for this turn to end and what is still to come.
+   */
   stop(sessionId: string): void {
     this.interrupt(sessionId);
     const wakeUps = this.wakeUps(sessionId);
     for (const wakeUp of wakeUps) this.store.deleteWakeUp(wakeUp.id);
+    this.options.signIns?.forget(sessionId);
+    this.dropFromInbox(sessionId, isSignInNote);
     if (wakeUps.length > 0) this.changed();
   }
 
@@ -1670,6 +1678,7 @@ export class Engine {
     this.eventCounts.delete(sessionId);
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
+    this.options.signIns?.forget(sessionId);
   }
 
   /** The folder directly under the worktree root that `cwd` is or lies in, or null when its real path is elsewhere. */
@@ -1924,6 +1933,12 @@ export class Engine {
     this.store.requireSession(sessionId);
     this.store.askAgainFor(sessionId, tool);
     this.emit(sessionId, { kind: "always_allowed", tools: this.store.alwaysAllowedTools(sessionId) });
+  }
+
+  /** Gives a session's agent a line from KerfL: in the middle of its turn when it can take one there, else as `deliver` does. */
+  tell(sessionId: string, text: string): void {
+    if (this.store.getSession(sessionId)?.archivedAt) return;
+    if (!this.steer(sessionId, "note", text)) this.deliver(sessionId, text);
   }
 
   /**
@@ -2590,6 +2605,12 @@ export class Engine {
           this.options.chrome?.notStarted();
           if (!toldOfChrome) this.system(sessionId, `Chrome is out of reach: ${NO_TOOL_SERVER}`);
           toldOfChrome = true;
+          return;
+        }
+        if (event.type === "signed_out") {
+          // A reviewer has its whole job in its request, and hears of nothing else.
+          const told = session.reviewOf ? null : sessionId;
+          this.options.signIns?.failed(told, event, signal).catch((error) => console.error(`[${sessionId}] sign-in`, error));
           return;
         }
         if (event.type === "usage") {

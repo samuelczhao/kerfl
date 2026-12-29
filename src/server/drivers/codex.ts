@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ASK_FIRST } from "../roles.ts";
+import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, truncate } from "../spawn.ts";
 import { EFFORTS, type Access, type Account, type AgentEvent, type CommandRun, type Driver, type Effort, type TerminalCommand, type TerminalRequest, type TurnOutcome, type TurnRequest, type TurnResult } from "../types.ts";
 
@@ -210,6 +211,8 @@ export class CodexStream {
     }
     const failed = item.status === "failed" || (typeof item.exit_code === "number" && item.exit_code !== 0);
     this.onEvent({ type: "tool_result", id, ok: !failed, summary: truncate(String(item.aggregated_output ?? item.status ?? ""), 400) });
+    const ranOut = signedOut(toolName(item), { command: codexCommand(String(item.command ?? "")) }, String(item.aggregated_output ?? ""));
+    if (ranOut) this.onEvent({ type: "signed_out", ...ranOut });
   }
 
   outcome(exit: { exitCode: number; stderrTail: string; aborted: boolean }): TurnOutcome {

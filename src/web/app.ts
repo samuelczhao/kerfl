@@ -6,6 +6,7 @@ import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../server/morning-report.ts";
 import type { Refusal } from "../server/notices.ts";
+import type { SignInView } from "../server/sign-ins.ts";
 import type { Notice } from "../server/store.ts";
 import { waitWords } from "../server/todos.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type ToolCall, type Vendor } from "../server/types.ts";
@@ -45,6 +46,8 @@ interface AppState {
   worktreeRoot: string;
   /** What macOS says when it does not let KerfL notify, null when it does, and left out until KerfL has heard. */
   notificationsBlocked?: string | null;
+  /** The command-line sign-ins on this Mac that have run out, the oldest first. */
+  signIns: SignInView[];
   /** Why KerfL keeps the Mac awake and what closing the lid does, or null when there is nothing to say. */
   awake: AwakeLine | null;
 }
@@ -164,6 +167,7 @@ const deleteCancel = $<HTMLButtonElement>("delete-cancel");
 const deleteConfirm = $<HTMLButtonElement>("delete-confirm");
 const deleteError = $("delete-error");
 const awayBanner = $("away-banner");
+const signInBanner = $("sign-in-banner");
 const reportView = $("report-view");
 const reportToggle = $<HTMLButtonElement>("report-toggle");
 const reportStart = $<HTMLInputElement>("report-start");
@@ -171,7 +175,7 @@ const reportSinceLeft = $<HTMLButtonElement>("report-away");
 const reportProblem = $("report-problem");
 const reportList = $("report-list");
 
-let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", awake: null };
+let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", signIns: [], awake: null };
 let current: Session | null = null;
 /** What git says about the open session's folder: null when it is not a repository, undefined until that is read. */
 let folder: FolderStatus | null | undefined;
@@ -2976,6 +2980,63 @@ function renderNotifyBanner(): void {
   notifyBanner.replaceChildren(text, close);
 }
 
+const CLOSED_SIGN_INS_KEY = "kerfl.closed-sign-ins";
+const closedSignIns = storedSet(CLOSED_SIGN_INS_KEY);
+/** One that runs out again is another one, so closing it once does not hide it then. */
+const signInKey = ({ id, since }: SignInView) => `${id} ${since}`;
+
+/** Says above every session, and only here, which sign-ins on this Mac have run out. One the user closes stays in the morning report. */
+function renderSignIns(): void {
+  const keys = new Set(app.signIns.map(signInKey));
+  for (const key of [...closedSignIns]) if (!keys.has(key)) toggleStored(closedSignIns, CLOSED_SIGN_INS_KEY, key);
+  const open = app.signIns.filter((signIn) => !closedSignIns.has(signInKey(signIn)));
+  showRows(
+    signInBanner,
+    open.map((signIn) => {
+      const close = iconButton("close", "Close. It stays in the morning report until the sign-in works again.");
+      close.addEventListener("click", () => {
+        toggleStored(closedSignIns, CLOSED_SIGN_INS_KEY, signInKey(signIn));
+        renderSignIns();
+      });
+      const row = signInRow(signIn);
+      row.append(close);
+      return row;
+    }),
+  );
+  signInBanner.hidden = open.length === 0;
+}
+
+function signInRow(signIn: SignInView): HTMLElement {
+  const row = el("div", "notice usage");
+  const text = el("span", "usage-text");
+  text.append(
+    el("strong", undefined, `Your ${signIn.name} sign-in has run out.`),
+    `KerfL noticed at ${clock(signIn.since)}. The button types `,
+    el("code", undefined, signIn.command),
+    " into your shell here, and you finish in the browser that opens.",
+  );
+  const again = el("button", "button primary", "Sign in again");
+  again.type = "button";
+  again.addEventListener("click", async () => {
+    again.disabled = true;
+    await signInAgain(signIn);
+    again.disabled = false;
+  });
+  row.append(icon("alert"), text, again);
+  return row;
+}
+
+/** Has the sign-in's command typed into the open session's shell, which then shows in the side panel. */
+async function signInAgain({ id }: SignInView): Promise<void> {
+  if (!current) return;
+  if (!reportView.hidden) toggleReport();
+  try {
+    await api(`/api/sessions/${current.id}/sign-in`, "POST", { signIn: id });
+  } catch (error) {
+    note(errorText(error));
+  }
+}
+
 /** What changed in a top-level session that the user would want to hear about when KerfL is not in front. */
 function newsFor(before: SessionRow, after: SessionRow): string | null {
   if (after.parentId || after.archivedAt || before.activity === after.activity) return null;
@@ -3305,6 +3366,7 @@ async function refresh(): Promise<void> {
   renderControls();
   renderTodos();
   renderNotifyBanner();
+  renderSignIns();
   renderAwake();
   readReportSoon();
 }
@@ -4724,6 +4786,11 @@ function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
   return [el("h2", undefined, "Waiting since before that"), ...earlier.map(({ id, title, state, at, forUser }) => reportLink(id, title, `${state} ${forUser.length > 0 ? `${forUserWords(forUser.map((item) => item.text))}. ` : ""}Since ${when(at)}.`))];
 }
 
+/** The sign-ins that have run out, with the same button as above the sessions. */
+function signInRows(signIns: MorningReport["signIns"]): HTMLElement[] {
+  return signIns.length === 0 ? [] : [el("h2", undefined, signIns.length === 1 ? "A sign-in ran out" : "Sign-ins that ran out"), ...signIns.map(signInRow)];
+}
+
 /** The cards that held a session up, each as a row that opens it. The engine's `/api/cards` lists every card. */
 function cardRows(cards: MorningReport["cards"]): HTMLElement[] {
   if (cards.length === 0) return [];
@@ -4743,7 +4810,7 @@ function renderReport(): void {
     return inGroup.length > 0 ? [el("h2", undefined, GROUP_TITLES[group]), ...inGroup.map((entry) => reportEntry(entry, cards))] : [];
   });
   const nothing = el("p", "empty", "No session did anything in that time. Pick an earlier start to see more.");
-  showRows(reportList, [...(entries.length > 0 ? groups : [nothing]), ...cardRows(report.cards), ...earlierRows(earlier)]);
+  showRows(reportList, [...signInRows(report.signIns), ...(entries.length > 0 ? groups : [nothing]), ...cardRows(report.cards), ...earlierRows(earlier)]);
   reportCards = cards;
   // A card that is kept moves into the entry drawn anew, which takes the focus from it.
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });

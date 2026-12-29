@@ -74,6 +74,15 @@ export class Terminals {
     return this.live.has(key);
   }
 
+  /** Whether the shell under `key` runs a command, which then has the terminal to itself: what is typed goes to that. */
+  async isBusy(key: string): Promise<boolean> {
+    const entry = this.live.get(key);
+    if (!entry) return false;
+    const probe = Bun.spawn(["/bin/ps", "-o", "pgid=,tpgid=", "-p", String(entry.proc.pid)], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    const [own, inFront] = (await new Response(probe.stdout).text()).trim().split(/\s+/);
+    return inFront !== undefined && inFront !== own;
+  }
+
   /** What the program under `key` has printed, as far back as the scrollback reaches, or null when none is running. */
   output(key: string): Uint8Array[] | null {
     const entry = this.live.get(key);

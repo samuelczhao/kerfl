@@ -8,6 +8,7 @@ import { noteLeaving, startEarly, type Command } from "../early.ts";
 import { readOnlyCommand } from "../read-only.ts";
 import { realMemoryFolder } from "../real-paths.ts";
 import { ASK_FIRST } from "../roles.ts";
+import { signedOut } from "../sign-ins.ts";
 import { childEnv, runLines, summarizeInput, toolDetail, truncate, type StdinPipe } from "../spawn.ts";
 import type {
   Access,
@@ -285,8 +286,8 @@ export class ClaudeStream {
   private inputEnded = false;
   private synthetic = "";
   private said = false;
-  /** Tool calls whose own result has not come yet. */
-  private readonly openCalls = new Set<string>();
+  /** Tool calls whose own result has not come yet, by id. */
+  private readonly openCalls = new Map<string, { name: string; input?: Record<string, unknown> }>();
   private context: { used: number; model: string } | null = null;
   private toldOverloaded = false;
   /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
@@ -386,7 +387,7 @@ export class ClaudeStream {
           }
           this.onEvent({ type: "text", text: block.text, ...parent });
         } else if (block.type === "tool_use") {
-          this.openCalls.add(block.id);
+          this.openCalls.set(block.id, block);
           this.onEvent({ type: "tool", id: block.id, name: block.name, summary: summarizeInput(block.input), ...toolDetail(block.name, block.input), ...parent });
           if (block.name === "Bash" && !parent.parent) this.onCommand({ id: block.id, command: String(block.input?.command ?? "") });
         }
@@ -404,16 +405,20 @@ export class ClaudeStream {
       const results = Array.isArray(content) ? content.filter((block) => block.type === "tool_result").length : 0;
       for (const block of Array.isArray(content) ? content : []) {
         if (block.type === "tool_result") {
+          const call = this.openCalls.get(block.tool_use_id);
           this.openCalls.delete(block.tool_use_id);
           const passed = bashPassed(block, results === 1 ? event.tool_use_result : null);
           if (passed !== null) this.onCommand({ id: block.tool_use_id, passed });
+          const output = flattenContent(block.content);
           this.onEvent({
             type: "tool_result",
             id: block.tool_use_id,
             ok: !block.is_error,
-            summary: truncate(flattenContent(block.content), 400),
+            summary: truncate(output, 400),
             ...parent,
           });
+          const ranOut = call && signedOut(call.name, call.input ?? {}, output);
+          if (ranOut) this.onEvent({ type: "signed_out", ...ranOut });
         }
       }
     } else if (event.type === "control_response" && event.response?.request_id === CONTEXT_REQUEST_ID) {

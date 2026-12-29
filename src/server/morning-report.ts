@@ -4,6 +4,7 @@ import { EDIT_TOOLS, PROPOSAL_LIFETIME_MS, STOPPED, type ApprovalRequest, type E
 import { finishLineStatus, saysBlocked } from "./finish-line.ts";
 import { keepEnd } from "./reports.ts";
 import { reviewStatus } from "./review.ts";
+import { signInViews, type SignInView } from "./sign-ins.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
 import { waitWords } from "./todos.ts";
@@ -86,6 +87,8 @@ export interface MorningReport {
   until: number;
   /** When the user last sent a message to any session after `since`, in ms, or null when they did not. */
   lastSentAt: number | null;
+  /** The command-line sign-ins that have run out, whenever that was, for the user to renew. */
+  signIns: SignInView[];
   /** In the order of `REPORT_GROUPS`, and within a group the one to look at first on top. */
   entries: ReportEntry[];
   /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. `forUser` is of the whole family. */
@@ -370,6 +373,7 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     since,
     until: now,
     lastSentAt: lastSentAt >= since ? lastSentAt : null,
+    signIns: signInViews(store),
     entries: found.map(({ entry }) => entry),
     earlier: earlier.sort((a, b) => b.at - a.at),
     cards: store.cardsSince(since).filter(heldUp).reverse(),

@@ -28,7 +28,9 @@ const ASKING_GUIDANCE =
   "A question to the user never stops the rest of the work: carry on with everything that does not depend on the answer, and ask once. Do not repeat a question that is still waiting. " +
   "Before you ask whether the user has done something, such as sent a message or clicked an approval, look for yourself. " +
   "When something you started emails the user a link they would only have to click, such as a sign-in or confirmation link, and you can read their mail, open that link in their Chrome yourself instead of asking them to; " +
-  "do this only for the email your own action just caused, after checking that its sender and the link's site are the ones you expect.";
+  "do this only for the email your own action just caused, after checking that its sender and the link's site are the ones you expect.\n\n" +
+  "When a command says that a sign-in on this Mac has run out, as the AWS CLI does, KerfL checks it, tells the user once for all sessions, and tells you so in a line from KerfL. From then on do not ask the user to sign in again: " +
+  "carry on with what does not need the sign-in, and say in your report what waits for it. A line from KerfL tells you when it works again. The same holds when a sub-session reports that it waits for such a sign-in. If no such line comes, ask once as usual.";
 
 /** How to read files under an account's folder, where Claude Code takes `cp` and most of `sed` for edits and asks the user. */
 const SAVED_OUTPUT_GUIDANCE =

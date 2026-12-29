@@ -9,6 +9,10 @@ test("leads and sub-sessions alike are told what goes on the to-do list and in w
   }
 });
 
+test("leads and sub-sessions alike are told that KerfL tells the user of a sign-in that ran out", () => {
+  for (const parentId of [null, "lead"]) expect(sessionGuidance({ parentId })).toContain("From then on do not ask the user to sign in again: carry on with what does not need the sign-in");
+});
+
 test("leads and sub-sessions alike are told how to read saved output without a card", () => {
   for (const parentId of [null, "lead"]) {
     const guidance = sessionGuidance({ parentId });

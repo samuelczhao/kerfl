@@ -1,5 +1,5 @@
 /**
- * What `perf.ts` and `flows.ts` run KerfL against: made-up sessions, a stand-in `claude` and `codex`, and an engine on a
+ * What `perf.ts` and `flows.ts` run KerfL against: made-up sessions, a stand-in `claude`, `codex` and `aws`, and an engine on a
  * spare port with a data folder of its own in the temp folder. Nothing real is read or used.
  */
 import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -100,6 +100,7 @@ export function seed(): void {
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
  * asks for approval first, "ask to edit" does so for an edit, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
+ * "needs aws" runs a command that finds that the AWS sign-in has run out.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
  */
@@ -162,6 +163,13 @@ const answer = async (line) => {
     const input = { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Green", description: "Like the logo" }, { label: "Blue" }] }] };
     const answer = await callTool("approve", { tool_name: "AskUserQuestion", input, tool_use_id: "ask2" });
     text = "the colour is " + (answer.match(/Green|Blue/g) ?? ["none"]).at(-1);
+  } else if (said.includes("needs aws")) {
+    out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "aws" + process.pid, name: "Bash", input: { command: "aws s3 ls", description: "List the buckets" } }] } });
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "aws" + process.pid, is_error: true, content: "aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'." }] } });
+    await Bun.sleep(1000);
+    text = "The upload waits for AWS.";
+  } else if (said.includes("the AWS sign-in")) {
+    text = said.includes("works again") ? "The upload is done." : "The rest is done.";
   } else if (said.includes("burst")) {
     for (let i = 0; i < 1500; i++) {
       out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "t" + i + process.pid, name: "Bash", input: { command: "echo " + i, description: "Step " + i } }] } });
@@ -202,6 +210,30 @@ out({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "co
 out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 `;
 
+/**
+ * Its sign-in has run out while the file `aws` in the data folder says "expired". `aws login` waits, as for the user in the
+ * browser, until that file says something else. Each call is noted in `aws.log`.
+ */
+const fakeAws = (home: string) => `#!/bin/sh
+echo "$*" >> "${home}/aws.log"
+expired() { [ "$(cat "${home}/aws" 2>/dev/null)" = expired ]; }
+case "$1" in
+  login) echo "Sign in in your browser."; while expired; do sleep 0.2; done; echo "Signed in." ;;
+  sts) expired || exit 0; echo "aws: [ERROR]: Your session has expired. Please reauthenticate using 'aws login'." >&2; exit 255 ;;
+  *) exit 1 ;;
+esac
+`;
+
+/**
+ * The user's shell in the side panel. It reads none of the user's own settings, which could put the real programs before
+ * the stand-ins: a check must never reach a real sign-in.
+ */
+const FAKE_SHELL = `#!/bin/sh
+unset ENV
+export BASH_SILENCE_DEPRECATION_WARNING=1 PS1='$ '
+exec /bin/sh -i
+`;
+
 /** Compiles the engine of a checkout, with its page, into `folder`. */
 export async function buildEngine(root: string, folder: string): Promise<string> {
   mkdirSync(folder, { recursive: true });
@@ -233,7 +265,7 @@ export async function startEngine(binary: string, home: string) {
   const accounts = [...["a", "b", "c"].map((id) => ({ id, vendor: "claude" })), { id: "x", vendor: "codex" }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
-  for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX]] as const) {
+  for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL]] as const) {
     writeFileSync(join(home, "bin", name), script);
     chmodSync(join(home, "bin", name), 0o755);
   }
@@ -242,7 +274,7 @@ export async function startEngine(binary: string, home: string) {
   const base = `http://127.0.0.1:${port}`;
   const run = async () => {
     const engine = Bun.spawn([binary], {
-      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
+      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
       stdout: "ignore",
       stderr: "inherit",
     });
