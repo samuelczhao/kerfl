@@ -241,8 +241,11 @@ the checks, the conventions, and how to send a change.
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
   never writes to them. A brought-over session resumes as a fork of the app's conversation, so the app's copy stays
   as it was. Notices the app sends its agent on its own are left out. Press it again later to bring over what was
-  said in the app since, for sessions that have not run a turn in KerfL yet. Use it before an account runs out: the sessions are then here, and KerfL moves them to the
-  next account with usage left.
+  said in the app since, for sessions that have not run a turn in KerfL yet. Use it before an account runs out: the sessions
+  are then here, and KerfL moves them to the next account with usage left. KerfL looks in the folder of every Claude login in
+  `config.json`, also one with `"failover": false`; a session found only there stays on that login. It leaves out what is only in
+  the folder of an account on [a gateway](#models-through-a-gateway), since the conversation would go on through the gateway.
+  The button says how many it skipped, and why when you point at it.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
   the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex, which gets

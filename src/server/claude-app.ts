@@ -3,7 +3,7 @@ import { copyFile, mkdir, readdir, readFile, realpath, stat } from "node:fs/prom
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { claudeConfigDir, claudeSessionFile, parseClaudeTurns } from "./drivers/claude.ts";
-import { inPool } from "./gateway.ts";
+import { gatewayOf, inPool } from "./gateway.ts";
 import type { Store } from "./store.ts";
 import { EFFORTS, type Access, type Account, type Effort, type NativeStep } from "./types.ts";
 
@@ -104,6 +104,9 @@ export function survivingFolder(cwd: string): string {
  * conversation as a fork, so the app's own copy is never written to. Running it again rebuilds the transcript
  * from the app's conversation, bringing over turns said there since, for copies that have not yet run a turn
  * of their own in KerfL; KerfL's own notes in them are kept. A session the user deleted in KerfL is not opened again.
+ *
+ * Every Claude login's folder is looked through, also one that is kept out of the pool, since the user asks for this. A
+ * gateway's is not: the conversation would go on through it, at a cost and to other companies.
  */
 export async function importClaudeAppSessions(
   store: Store,
@@ -113,11 +116,19 @@ export async function importClaudeAppSessions(
 ): Promise<ClaudeAppImport> {
   const result: ClaudeAppImport = { opened: 0, updated: 0, skipped: [] };
   const kerflIds = new Map<string, string>();
+  const claudes = accounts.filter(({ vendor }) => vendor === "claude");
+  // Logins may share one folder. A session then goes to one in the pool.
+  const logins = claudes.filter((account) => !gatewayOf(account)).sort((a, b) => Number(inPool(b)) - Number(inPool(a)));
+  const gateways = claudes.filter((account) => gatewayOf(account));
   for (const app of sessions) {
-    const found = await findConversation(accounts, app.nativeSessionId);
+    const found = await findConversation(logins, app.nativeSessionId);
     if (store.importWasDeleted(app.appId)) continue;
     if (!found) {
-      result.skipped.push({ title: app.title, reason: "its conversation file is not in any Claude account folder" });
+      const left = (await findConversation(gateways, app.nativeSessionId))?.account;
+      const reason = left
+        ? `its conversation file is only in the folder of ${left.label ?? left.id}, which goes through a gateway, and KerfL brings none over from there`
+        : "its conversation file is not in any Claude account folder";
+      result.skipped.push({ title: app.title, reason });
       continue;
     }
     const existing = store.findImported(app.appId);
@@ -161,13 +172,10 @@ interface FoundConversation {
   raw: string;
 }
 
-/**
- * The newest copy of a conversation file across the Claude accounts, since an account switch leaves older copies behind.
- * Accounts kept out of the pool are left out: a session brought over would carry on there without the user choosing it.
- */
+/** The newest copy of a conversation file across these Claude accounts, since an account switch leaves older copies behind. */
 async function findConversation(accounts: Account[], nativeSessionId: string): Promise<FoundConversation | null> {
   let newest: { account: Account; path: string; modified: number } | null = null;
-  for (const account of accounts.filter((candidate) => candidate.vendor === "claude" && inPool(candidate))) {
+  for (const account of accounts) {
     const path = await claudeSessionFile(account, nativeSessionId);
     const modified = path ? ((await stat(path).catch(() => null))?.mtimeMs ?? -1) : -1;
     if (path && modified >= 0 && (!newest || modified > newest.modified)) newest = { account, path, modified };
