@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { WebLinkApps } from "../src/server/browsers.ts";
+import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
 import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort } from "../src/server/computer.ts";
 import type { ApprovalAnswer, KerflAsk } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
@@ -13,6 +13,17 @@ const APPS = [
 ];
 
 const NEW_BROWSER = { name: "Brand New", bundleId: "com.example.brand-new", pid: 15, front: false, hidden: false };
+
+const SITE = "abcdefghijklmnopabcdefghijklmnop";
+/** Websites saved as apps: from a browser KerfL knows, from a Chromium browser it does not, and from Safari. */
+const SAVED_WEBSITES = [
+  { name: "Docs Online", bundleId: `com.google.Chrome.app.${SITE}`, pid: 31, front: false, hidden: false },
+  { name: "Notes Online", bundleId: `com.example.brand-new.app.${SITE}`, pid: 32, front: false, hidden: false },
+  { name: "Mail Online", bundleId: "com.apple.Safari.WebApp.00000000-0000-4000-8000-000000000000", pid: 33, front: false, hidden: false },
+];
+const PLAIN: AppFacts = { schemes: [], savedWebsite: false };
+const SAVED: AppFacts = { schemes: [], savedWebsite: true };
+const UNPLACED = "macOS did not say whether it is a web browser or a website saved as an app";
 
 class FakeScreen implements ScreenPort {
   calls: { op: string; args: Record<string, unknown> }[] = [];
@@ -47,10 +58,12 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
   const asked: KerflAsk[] = [];
   /** What macOS has registered for web links; a test changes it, or empties it for a macOS that does not answer. */
   const registered = ["com.apple.Safari"];
+  /** What apps say of themselves, by id, where a test wants more than a plain app; null is one that cannot be read. */
+  const facts: Record<string, AppFacts | null> = {};
   let lookups = 0;
-  const webLinkApps = new WebLinkApps(async () => {
+  const browserCheck = new BrowserCheck(async (apps) => {
     lookups++;
-    return [...registered];
+    return { offered: [...registered], facts: apps.map(({ bundleId }) => (bundleId in facts ? facts[bundleId]! : PLAIN)) };
   });
   const computer = new Computer(
     screen,
@@ -60,28 +73,37 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
       return answer;
     },
     () => access,
-    webLinkApps,
+    browserCheck,
   );
-  return { screen, store, asked, computer, registered, lookups: () => lookups };
+  return { screen, store, asked, computer, registered, facts, lookups: () => lookups };
 }
 
 const said = (reply: { content: { type: string; text?: string }[] }) => reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
 
 test("apps are view only, click only, full control or never allowed by kind", () => {
-  expect(appTier("com.google.Chrome", false)).toBe("read");
-  expect(appTier("com.apple.systempreferences", false)).toBe("read");
-  expect(appTier("com.apple.Terminal", false)).toBe("click");
-  expect(appTier("com.jetbrains.intellij", false)).toBe("click");
-  expect(appTier("org.whispersystems.signal-desktop", false)).toBe("full");
-  expect(appTier("app.kerfl.KerfL", false)).toEqual({ blocked: expect.stringContaining("KerfL") });
-  expect(appTier("com.1password.1password", false)).toEqual({ blocked: "it holds passwords" });
+  expect(appTier("com.google.Chrome", "other")).toBe("read");
+  expect(appTier("com.apple.systempreferences", "other")).toBe("read");
+  expect(appTier("com.apple.Terminal", "other")).toBe("click");
+  expect(appTier("com.jetbrains.intellij", "other")).toBe("click");
+  expect(appTier("org.whispersystems.signal-desktop", "other")).toBe("full");
+  expect(appTier("app.kerfl.KerfL", "other")).toEqual({ blocked: expect.stringContaining("KerfL") });
+  expect(appTier("com.1password.1password", "other")).toEqual({ blocked: "it holds passwords" });
 });
 
-test("an app KerfL does not know is view only when it is registered for web links, and one it knows keeps its level", () => {
-  expect(appTier("com.example.brand-new", true)).toBe("read");
-  expect(appTier("com.googlecode.iterm2", true)).toBe("click");
-  expect(appTier("org.videolan.vlc", true)).toBe("full");
-  expect(appTier("com.1password.1password", true)).toEqual({ blocked: "it holds passwords" });
+test("an app KerfL does not know is view only when it is a browser, has no level while that is unknown, and one it knows keeps its level", () => {
+  expect(appTier("com.example.brand-new", "browser")).toBe("read");
+  expect(appTier("com.example.brand-new", "unknown")).toBeNull();
+  for (const kind of ["browser", "other", "unknown"] as const) {
+    expect(appTier("com.googlecode.iterm2", kind)).toBe("click");
+    expect(appTier("org.videolan.vlc", kind)).toBe("full");
+    expect(appTier("com.1password.1password", kind)).toEqual({ blocked: "it holds passwords" });
+  }
+});
+
+test("a website saved as an app from a browser KerfL knows is view only by its id, whatever macOS says", () => {
+  const ids = ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "com.vivaldi.Vivaldi"].map((browser) => `${browser}.app.${SITE}`);
+  for (const id of [...ids, `com.google.Chrome.app.Profile-1-${SITE}`, SAVED_WEBSITES[2]!.bundleId]) expect(appTier(id, "unknown")).toBe("read");
+  expect(appTier("com.google.ChromeRemoteDesktop", "other")).toBe("full");
 });
 
 test("an app is found by bundle id, by name, or by the start of its name", () => {
@@ -192,6 +214,49 @@ test("a browser KerfL has never heard of is view only, from the question to the 
   expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
 });
 
+test("a website saved as an app is view only like the browser it is from, and one KerfL knows by id needs no word from macOS", async () => {
+  for (const site of SAVED_WEBSITES) {
+    const { computer, screen, asked, facts, lookups } = setup();
+    screen.apps.push(site);
+    facts[site.bundleId] = SAVED;
+    expect(said(await computer.call("s1", "computer_apps", {}))).toContain(`${site.name} (${site.bundleId}): view only`);
+    const before = lookups();
+    await computer.call("s1", "computer_request_access", { apps: [site.name], reason: "" });
+    expect(asked[0]?.detail).toBe(`${site.name}: view only: screenshots and reading`);
+    for (const [tool, args] of [["computer_click", { element: "e1" }], ["computer_type", { text: "x" }], ["computer_key", { keys: "return" }], ["computer_scroll", { element: "e1", direction: "down" }]] as const) {
+      expect(said(await computer.call("s1", tool, { app: site.name, ...args }))).toBe(
+        `${site.name} is view only: screenshots and reading, so this is not allowed there. Use Claude in Chrome to act in a browser.`,
+      );
+    }
+    expect(screen.ops()).toEqual([]);
+    expect((await computer.call("s1", "computer_read", { app: site.name })).isError).toBeUndefined();
+    if (site !== SAVED_WEBSITES[1]) expect(lookups()).toBe(before);
+  }
+});
+
+test("a saved website that was allowed for good with full control by an earlier KerfL is view only", async () => {
+  const { computer, screen, store, facts } = setup();
+  for (const site of SAVED_WEBSITES) {
+    store.allowAppAlways(site.bundleId, site.name);
+    screen.apps.push(site);
+    facts[site.bundleId] = SAVED;
+    expect(said(await computer.call("s1", "computer_type", { app: site.name, text: "x" }))).toContain(`${site.name} is view only`);
+    expect(said(await computer.call("s1", "computer_request_access", { apps: [site.name], reason: "" }))).toContain(`Already allowed: ${site.name} (view only`);
+  }
+});
+
+test("apps built on Electron stay at their level", async () => {
+  const { computer, screen, asked } = setup();
+  const electron = [["Slack", "com.tinyspeck.slackmacgap"], ["Discord", "com.hnc.Discord"], ["Notion", "notion.id"], ["Linear", "com.linear"], ["Figma", "com.figma.Desktop"]] as const;
+  screen.apps.push(...electron.map(([name, bundleId], index) => ({ name, bundleId, pid: 40 + index, front: false, hidden: false })));
+  for (const name of ["Signal", ...electron.map(([name]) => name)]) {
+    await computer.call("s1", "computer_request_access", { apps: [name], reason: "" });
+    expect(asked.at(-1)?.detail).toBe(`${name}: full control: view, click and type`);
+    expect((await computer.call("s1", "computer_type", { app: name, text: "x" })).isError).toBeUndefined();
+  }
+  expect(appTier("com.microsoft.VSCode", "other")).toBe("click");
+});
+
 test("an app allowed with full control is view only once it counts as a browser, allowed for the session or for good", async () => {
   for (const always of [false, true]) {
     const { computer, screen, asked, registered } = setup({ behavior: "allow", always });
@@ -220,17 +285,67 @@ test("a grant for good that an earlier KerfL saved for a browser it did not know
   expect((await computer.call("s1", "computer_read", { app: "Brand New" })).isError).toBeUndefined();
 });
 
+test("an app that is no browser any more takes no more than the user agreed to, until they are asked again", async () => {
+  const { computer, screen, asked, registered } = setup();
+  screen.apps.push(NEW_BROWSER);
+  registered.push(NEW_BROWSER.bundleId);
+  await computer.call("s1", "computer_request_access", { apps: ["Brand New"], reason: "" });
+
+  registered.pop();
+  screen.apps = [...APPS, { ...NEW_BROWSER, pid: 16 }];
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain(
+    "Brand New (com.example.brand-new): view only: screenshots and reading, until you ask again for full control: view, click and type; allowed in this session",
+  );
+  const refused = said(await computer.call("s1", "computer_type", { app: "Brand New", text: "x" }));
+  expect(refused).toBe("What the user allowed in Brand New is view only: screenshots and reading. Ask for more with computer_request_access.");
+
+  expect(said(await computer.call("s1", "computer_request_access", { apps: ["Brand New"], reason: "" }))).toContain("Allowed for this session: Brand New (full control");
+  expect(asked.at(-1)?.detail).toBe("Brand New: full control: view, click and type");
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain("Brand New (com.example.brand-new): full control: view, click and type; allowed in this session");
+  expect((await computer.call("s1", "computer_type", { app: "Brand New", text: "x" })).isError).toBeUndefined();
+});
+
 test("while macOS does not say which apps are browsers, an unknown app can be looked at but not clicked, typed in or asked for", async () => {
   const { computer, screen, asked, store, registered } = setup();
   store.allowAppAlways("org.whispersystems.signal-desktop", "Signal");
   registered.length = 0;
-  expect(said(await computer.call("s1", "computer_click", { app: "Signal", element: "e1" }))).toContain("could not ask macOS which apps are web browsers");
-  expect((await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "" })).isError).toBe(true);
+  expect(said(await computer.call("s1", "computer_click", { app: "Signal", element: "e1" }))).toBe(`KerfL does not click or type in Signal yet, because ${UNPLACED}. Try again in a moment.`);
+  expect(said(await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "" }))).toBe(`Already allowed: Signal (view only for now, because ${UNPLACED}).`);
+  const notes = await computer.call("s1", "computer_request_access", { apps: ["Notes"], reason: "" });
+  expect(notes.isError).toBe(true);
+  expect(said(notes)).toBe(`Not allowed: Notes: its level is not known yet, because ${UNPLACED}; ask again in a moment.`);
   expect(asked).toHaveLength(0);
-  expect(screen.ops()).toEqual([]);
+  expect(screen.ops()).toEqual(["installed"]);
   expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
   registered.push("com.apple.Safari");
   expect((await computer.call("s1", "computer_click", { app: "Signal", element: "e1" })).isError).toBeUndefined();
+});
+
+test("while macOS does not say which apps are browsers, the apps KerfL knows are still listed and can be asked for", async () => {
+  const { computer, asked, registered } = setup();
+  registered.length = 0;
+  const listed = said(await computer.call("s1", "computer_apps", {}));
+  expect(listed).toContain(`Signal (org.whispersystems.signal-desktop): level not known yet, because ${UNPLACED}; not allowed yet`);
+  expect(listed).toContain("Terminal (com.apple.Terminal): view and click, no typing; not allowed yet");
+  expect(listed).toContain("Google Chrome (com.google.Chrome): view only");
+  expect(listed).toContain("KerfL (app.kerfl.KerfL): never allowed");
+  const reply = await computer.call("s1", "computer_request_access", { apps: ["Signal", "Terminal"], reason: "" });
+  expect(reply.isError).toBeUndefined();
+  expect(asked.map((ask) => ask.detail)).toEqual(["Terminal: view and click, no typing"]);
+  expect(said(reply)).toContain("Allowed for this session: Terminal");
+  expect(said(reply)).toContain("Not allowed: Signal: its level is not known yet");
+  expect((await computer.call("s1", "computer_click", { app: "Terminal", element: "e1" })).isError).toBeUndefined();
+});
+
+test("an app that cannot be read holds up only itself, and is placed once it can", async () => {
+  const { computer, screen, facts } = setup();
+  screen.apps.push(NEW_BROWSER);
+  facts[NEW_BROWSER.bundleId] = null;
+  const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Brand New", "Signal"], reason: "" }));
+  expect(reply).toContain("Allowed for this session: Signal (full control");
+  expect(reply).toContain("Not allowed: Brand New: its level is not known yet");
+  facts[NEW_BROWSER.bundleId] = SAVED;
+  expect(said(await computer.call("s1", "computer_apps", {}))).toContain("Brand New (com.example.brand-new): view only");
 });
 
 test("macOS is asked once for each running app KerfL does not know, and not at all for one it knows", async () => {

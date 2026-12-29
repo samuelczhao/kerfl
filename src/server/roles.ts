@@ -20,7 +20,7 @@ const BROWSER_GUIDANCE =
   "For desktop apps on the user's Mac, such as Signal, Notes or Finder, use KerfL's computer_ tools (kerfl server). " +
   "First ask with computer_request_access, naming the apps and why; the user answers in KerfL. Then read with computer_read, which returns the app's text and works while it is behind other windows, " +
   "or look with computer_screenshot; act with computer_click, computer_type, computer_key and computer_scroll. Prefer reading and element ids over screenshots and pixels. " +
-  "Browsers are view only there, so act on websites with Claude in Chrome; terminals and code editors are click only, so use the shell tools for commands.\n\n" +
+  "Browsers, and websites saved as apps, are view only there, so act on websites with Claude in Chrome; terminals and code editors are click only, so use the shell tools for commands.\n\n" +
   ACTING_RULES;
 
 /** When a session's agent should ask the user, and how, so that a question costs the user as little as possible. */

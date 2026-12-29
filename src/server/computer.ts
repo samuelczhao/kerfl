@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { WebLinkApps } from "./browsers.ts";
+import { type AppKind, BrowserCheck } from "./browsers.ts";
 import type { ApprovalAnswer, KerflAsk } from "./engine.ts";
 import type { Store } from "./store.ts";
 import type { Access } from "./types.ts";
@@ -16,6 +16,9 @@ const TIER_WORDS: Record<AppTier, string> = {
   click: "view and click, no typing",
   full: "full control: view, click and type",
 };
+
+/** What KerfL says of an app it cannot place yet. */
+const UNPLACED = "macOS did not say whether it is a web browser or a website saved as an app";
 
 /** Browsers known by name. One that is missing here is recognised by the web links it opens; see `browsers.ts`. */
 const BROWSERS = new Set([
@@ -111,20 +114,37 @@ const BLOCKED = new Map<string, string>([
 export type AppLevel = AppTier | { blocked: string };
 
 /**
- * The level of an app, from what KerfL knows of it by id and from whether macOS has it registered for web links. An app
- * KerfL does not know that is registered counts as a browser. A terminal stays one: iTerm2 is registered too.
+ * Whether the id is that of a browser in the list, or goes on from one, as the ids of the websites saved as apps from it do:
+ * `com.google.Chrome.app.…` and `com.apple.Safari.WebApp.…`.
  */
-export function appTier(bundleId: string, opensWebLinks: boolean): AppLevel {
-  const reason = BLOCKED.get(bundleId);
-  if (reason) return { blocked: reason };
-  if (BROWSERS.has(bundleId) || VIEW_ONLY_APPS.has(bundleId)) return "read";
-  if (TERMINALS_AND_EDITORS.has(bundleId) || bundleId.startsWith("com.jetbrains.")) return "click";
-  return opensWebLinks && !NOT_BROWSERS.has(bundleId) ? "read" : "full";
+function isOfKnownBrowser(bundleId: string): boolean {
+  return [...BROWSERS].some((browser) => bundleId === browser || bundleId.startsWith(`${browser}.`));
 }
 
-/** Whether an app's level hangs on what macOS says about it, because KerfL does not know it by id. */
-function isUnknown(bundleId: string): boolean {
-  return appTier(bundleId, false) === "full" && !NOT_BROWSERS.has(bundleId);
+/**
+ * The level of an app, from what KerfL knows of it by id and from what it is by `browsers.ts`, or null while neither places
+ * it. A website saved as an app has the level of a browser, because it holds the user's sign-ins too. A terminal stays one:
+ * iTerm2 is registered for web links.
+ */
+export function appTier(bundleId: string, kind: AppKind): AppLevel | null {
+  const reason = BLOCKED.get(bundleId);
+  if (reason) return { blocked: reason };
+  if (isOfKnownBrowser(bundleId) || VIEW_ONLY_APPS.has(bundleId)) return "read";
+  if (TERMINALS_AND_EDITORS.has(bundleId) || bundleId.startsWith("com.jetbrains.")) return "click";
+  if (NOT_BROWSERS.has(bundleId)) return "full";
+  if (kind === "unknown") return null;
+  return kind === "browser" ? "read" : "full";
+}
+
+function isBlocked(level: AppLevel | null): level is { blocked: string } {
+  return level !== null && typeof level !== "string";
+}
+
+/** What a session may do now in an app the user allowed it: no more than they agreed to, and no more than the app's level. */
+function reachWords(granted: AppTier, level: AppTier | null): string {
+  if (level === null) return `view only for now, because ${UNPLACED}`;
+  if (TIER_RANK[level] <= TIER_RANK[granted]) return TIER_WORDS[level];
+  return `${TIER_WORDS[granted]}, until you ask again for ${TIER_WORDS[level]}`;
 }
 
 /** Where a screenshot came from, to turn its pixels back into screen points. */
@@ -254,8 +274,8 @@ interface RunningApp {
   hidden: boolean;
 }
 
-/** An app that was looked up by name; `pid` is there when it runs. */
-type FoundApp = Pick<RunningApp, "name" | "bundleId"> & { pid?: number };
+/** An app that was looked up by name; `pid` is there when it runs, `path` when it does not. */
+type FoundApp = Pick<RunningApp, "name" | "bundleId"> & { pid?: number; path?: string };
 
 type Ask = (sessionId: string, tool: string, ask: KerflAsk, signal?: AbortSignal) => Promise<ApprovalAnswer>;
 
@@ -280,8 +300,8 @@ export const COMPUTER_TOOLS = [
     name: "computer_request_access",
     description:
       "Ask the user to let this session use desktop apps on their Mac. Call it before any other computer_ tool touches an app. " +
-      "The user answers in KerfL; they may allow the apps for this session or for good. Browsers and System Settings are view only, " +
-      "terminals and code editors are view and click, and other apps are full control. Password managers, KerfL and the Claude app are never allowed.",
+      "The user answers in KerfL; they may allow the apps for this session or for good. Browsers, websites saved as apps and System Settings are " +
+      "view only, terminals and code editors are view and click, and other apps are full control. Password managers, KerfL and the Claude app are never allowed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -394,7 +414,7 @@ export class Computer {
     private readonly store: Store,
     private readonly ask: Ask,
     private readonly accessOf: (sessionId: string) => Access,
-    private readonly webLinkApps = new WebLinkApps(),
+    private readonly browserCheck = new BrowserCheck(),
   ) {}
 
   async call(sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
@@ -510,10 +530,12 @@ export class Computer {
     const apps = (await this.screen.call("apps")).apps as RunningApp[];
     const levels = await this.levelsOf(apps);
     const lines = apps.map((running, index) => {
-      const kind = levels[index]!;
-      if (typeof kind !== "string") return `- ${running.name} (${running.bundleId}): never allowed, because ${kind.blocked}`;
-      const allowed = this.grantFor(sessionId, running.bundleId) ? "allowed in this session" : "not allowed yet";
-      return `- ${running.name} (${running.bundleId}): ${TIER_WORDS[kind]}; ${allowed}${running.front ? "; in front" : ""}`;
+      const level = levels[index] ?? null;
+      const front = running.front ? "; in front" : "";
+      if (isBlocked(level)) return `- ${running.name} (${running.bundleId}): never allowed, because ${level.blocked}`;
+      const granted = this.grantFor(sessionId, running.bundleId);
+      if (granted) return `- ${running.name} (${running.bundleId}): ${reachWords(granted, level)}; allowed in this session${front}`;
+      return `- ${running.name} (${running.bundleId}): ${level ? TIER_WORDS[level] : `level not known yet, because ${UNPLACED}`}; not allowed yet${front}`;
     });
     return text(lines.join("\n") || "No apps are running.");
   }
@@ -533,10 +555,16 @@ export class Computer {
     }
     const levels = await this.levelsOf(apps);
     for (const [index, found] of apps.entries()) {
-      const kind = levels[index]!;
-      if (typeof kind !== "string") refused.push(`${found.name}: never allowed, because ${kind.blocked}`);
-      else if (this.grantFor(sessionId, found.bundleId)) already.push(`${found.name} (${TIER_WORDS[kind]})`);
-      else if (!toAsk.some((entry) => entry.bundleId === found.bundleId)) toAsk.push({ name: found.name, bundleId: found.bundleId, tier: kind });
+      const level = levels[index] ?? null;
+      if (isBlocked(level)) {
+        refused.push(`${found.name}: never allowed, because ${level.blocked}`);
+        continue;
+      }
+      const granted = this.grantFor(sessionId, found.bundleId);
+      // An app whose level has risen is asked about again, since the user agreed to less.
+      if (granted && (level === null || TIER_RANK[level] <= TIER_RANK[granted])) already.push(`${found.name} (${reachWords(granted, level)})`);
+      else if (level === null) refused.push(`${found.name}: its level is not known yet, because ${UNPLACED}; ask again in a moment`);
+      else if (!toAsk.some((entry) => entry.bundleId === found.bundleId)) toAsk.push({ name: found.name, bundleId: found.bundleId, tier: level });
     }
     const lines: string[] = [];
     if (toAsk.length > 0) {
@@ -552,7 +580,7 @@ export class Computer {
         this.grants.set(sessionId, granted);
         lines.push(`Allowed${answer.always ? " for good" : " for this session"}: ${toAsk.map((entry) => `${entry.name} (${TIER_WORDS[entry.tier]})`).join(", ")}.`);
       } else {
-        lines.push(`The user did not allow: ${toAsk.map((entry) => entry.name).join(", ")}. Do not try these apps another way.`);
+        lines.push(`The user did not allow: ${toAsk.map((entry) => `${entry.name} (${TIER_WORDS[entry.tier]})`).join(", ")}. Do not try these apps another way.`);
       }
     }
     if (already.length > 0) lines.push(`Already allowed: ${already.join(", ")}.`);
@@ -580,18 +608,17 @@ export class Computer {
     if (running) return running;
     try {
       const installed = await this.screen.call("installed", { app: wanted.trim() });
-      return installed.bundleId ? { name: String(installed.name), bundleId: String(installed.bundleId) } : null;
+      return installed.bundleId ? { name: String(installed.name), bundleId: String(installed.bundleId), path: String(installed.path) } : null;
     } catch (error) {
       if (error instanceof ComputerError && error.message.startsWith("No installed app")) return null;
       throw error;
     }
   }
 
-  /** What computer use may do now in each of these apps, in their order. macOS is asked once, and only if one is unknown. */
-  private async levelsOf(apps: FoundApp[]): Promise<AppLevel[]> {
-    const unknown = apps.filter((entry) => isUnknown(entry.bundleId));
-    const registered = unknown.length > 0 ? await this.webLinkApps.among(unknown) : new Set<string>();
-    return apps.map((entry) => appTier(entry.bundleId, registered.has(entry.bundleId)));
+  /** What computer use may do now in each of these apps, in their order. macOS is asked once, and only if KerfL does not know one by id. */
+  private async levelsOf(apps: FoundApp[]): Promise<(AppLevel | null)[]> {
+    const kinds = await this.browserCheck.kindsOf(apps.filter((entry) => appTier(entry.bundleId, "unknown") === null));
+    return apps.map((entry) => appTier(entry.bundleId, kinds.get(entry) ?? "unknown"));
   }
 
   /**
@@ -607,18 +634,20 @@ export class Computer {
 
   /** Checks the session may do this much in the app; `acts` marks a click or keystroke, which read-only and plan sessions may not make. */
   private async need(sessionId: string, target: FoundApp, wanted: AppTier, acts = false): Promise<void> {
-    const reason = BLOCKED.get(target.bundleId);
-    if (reason) throw new ComputerError(`${target.name} is never allowed, because ${reason}.`);
+    // Every app that may be used at all may be looked at, so only more than that is worth asking macOS about.
+    const level = wanted === "read" ? appTier(target.bundleId, "unknown") : ((await this.levelsOf([target]))[0] ?? null);
+    if (isBlocked(level)) throw new ComputerError(`${target.name} is never allowed, because ${level.blocked}.`);
     const granted = this.grantFor(sessionId, target.bundleId);
     if (!granted) throw new ComputerError(`This session may not use ${target.name} yet. Ask with computer_request_access first.`);
-    // Every app that may be used at all may be looked at, so only more than that is worth asking macOS about.
     if (wanted !== "read") {
-      const [level] = await this.levelsOf([target]);
-      const tier = typeof level === "string" && TIER_RANK[level] < TIER_RANK[granted] ? level : granted;
-      if (TIER_RANK[tier] < TIER_RANK[wanted]) {
-        const isBrowser = tier === "read" && !VIEW_ONLY_APPS.has(target.bundleId);
+      if (level === null) throw new ComputerError(`KerfL does not click or type in ${target.name} yet, because ${UNPLACED}. Try again in a moment.`);
+      if (TIER_RANK[level] < TIER_RANK[wanted]) {
+        const isBrowser = level === "read" && !VIEW_ONLY_APPS.has(target.bundleId);
         const instead = isBrowser ? " Use Claude in Chrome to act in a browser." : "";
-        throw new ComputerError(`${target.name} is ${TIER_WORDS[tier]}, so this is not allowed there.${instead}`);
+        throw new ComputerError(`${target.name} is ${TIER_WORDS[level]}, so this is not allowed there.${instead}`);
+      }
+      if (TIER_RANK[granted] < TIER_RANK[wanted]) {
+        throw new ComputerError(`What the user allowed in ${target.name} is ${TIER_WORDS[granted]}. Ask for more with computer_request_access.`);
       }
     }
     if (acts) {

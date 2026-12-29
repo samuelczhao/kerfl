@@ -765,7 +765,7 @@ you allow it for the session or for good. How far that goes depends on the app, 
 
 | App | What an agent may do there |
 |---|---|
-| Browsers and System Settings | Look only: read the window and take screenshots. A browser holds your sign-ins, so agents act on websites through [the browser tools](#your-chrome). |
+| Browsers, websites saved as apps, and System Settings | Look only: read the window and take screenshots. A browser holds your sign-ins, so agents act on websites through [the browser tools](#your-chrome). |
 | Terminals and code editors | Look and click, but not type. |
 | Password managers, KerfL and the Claude app | Nothing. |
 | Any other app | Look, click and type. |
@@ -775,11 +775,16 @@ A session in **Read only** or **Plan first** only looks, in every app.
 - **What counts as a browser:** any app that opens both `http` and `https` links, by what macOS has registered and what a running
   app says of itself, so a browser KerfL has never heard of counts too. A list of known browsers is a second check. Chat and mail
   apps show web pages but do not register for such links, so they are not browsers.
+- **A website saved as an app** is look only too, like the browser it is from. That goes for **Install page as app** in Chrome,
+  Edge, Brave, Vivaldi and any other browser built on Chromium, also one KerfL has never heard of, and for **Add to Dock** in
+  Safari. Such an app says in its own files that a browser made it. Apps that only use web technology inside, such as Slack,
+  Discord, Notion and Signal, say no such thing and keep their level.
 - **An app that registers for web links and is no browser** is look only too, such as one that passes links on. KerfL knows VLC
   and the common terminals, iTerm2 among them, and leaves those as they are.
 - **What you allowed follows the rule.** An app that comes to count as a browser is look only from then on, also when you allowed
-  it before with full control.
-- **When macOS gives no answer,** agents cannot click or type in an app KerfL does not know until it does.
+  it before with full control. The other way round, an app you allowed for the session as look only stays so until you agree to more.
+- **When macOS gives no answer,** or an app cannot be read, agents cannot click or type in an app KerfL does not know, nor ask
+  you for it, until that changes. Apps KerfL knows are not held up.
 
 ## Your Chrome
 
