@@ -420,7 +420,6 @@ test("allowing a program without a bundle id allows no other such program, for t
     const { computer, screen, store } = setup({ behavior: "allow", always });
     screen.apps.push(TOOL, GAME);
     const reply = said(await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" }));
-    expect(reply).toBe(`Allowed for this session, until it quits: ${TOOL_LABEL} (full control: view, click and type).`);
     for (const [tool, args] of USES) {
       expect((await computer.call("s1", tool, { app: "Tool", ...args })).isError).toBeUndefined();
       const refused = await computer.call("s1", tool, { app: "Game", ...args });
@@ -428,6 +427,7 @@ test("allowing a program without a bundle id allows no other such program, for t
       expect(said(refused)).toBe(`This session may not use ${GAME_LABEL} yet. Ask with computer_request_access first.`);
     }
     expect(screen.calls.filter((call) => "pid" in call.args).map((call) => call.args.pid)).not.toContain(GAME.pid);
+    expect(reply).toBe(`Allowed for this session, until it quits: ${TOOL_LABEL} (full control: view, click and type).`);
     const listed = said(await computer.call("s1", "computer_apps", {}));
     expect(listed).toContain(`- ${TOOL_LABEL}: full control: view, click and type; allowed in this session`);
     expect(listed).toContain(`- ${GAME_LABEL}: full control: view, click and type; not allowed yet`);
