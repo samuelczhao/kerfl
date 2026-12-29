@@ -270,8 +270,9 @@ not ship a copy. Without the Claude app the page uses the system font.
 ## Side panel
 
 - **Needs attention** lists what waits on you in any session: an action to approve, a session out of usage
-  waiting for another model, a failed turn, and replies you have not opened yet. Click one to open it. A session
-  that waits for a usage reset comes last, with a ring instead of a dot: it carries on without you.
+  waiting for another model, a failed turn, what a [to-do list](#to-do-list) has for you to do, and replies you have
+  not opened yet. Click one to open it. A session that waits for a usage reset comes last, with a ring instead of a dot:
+  it carries on without you.
 - The top line shows the session's folder and branch, how many files have uncommitted changes, and how far the branch
   is ahead, such as "3 commits ahead of main". Click either to read the diff in the panel's Changes tab.
 - **Changes** has up to three views. **Uncommitted** is what is not committed yet. **Branch** is everything done on the
@@ -284,8 +285,24 @@ not ship a copy. Without the Claude app the page uses the system font.
 - **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
   step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
-- **To-do** is the open session's step list. The agent keeps it with KerfL's `update_todos` tool, because
-  Claude Code gives its newer models no to-do tool of their own.
+
+## To-do list
+
+Under the latest message stands the list of steps the agent keeps for your current request. Its first line says what there
+is, such as "1 needs you · 2 in progress · 1 waiting". Below it, from top to bottom:
+
+1. **Needs you**: what only you can do. The session also gets an amber dot in the sidebar while it is idle, and shows
+   under Needs attention and in the [morning report](#morning-report) until its agent takes the item off.
+2. **The steps of the work**: those in progress, then those still to do. A step looks in progress only while the session, or
+   a sub-session of it, is at work. In a session that is not, it says "started, not running".
+3. **Waiting**: what waits for someone else or for a time, with what for.
+4. **For later** and **done**, a line each. Click one to unfold it.
+
+- An open item that has not changed for more than a day says for how many days. KerfL goes by the item's words, so one the
+  agent words anew starts again. An item from before KerfL kept these times counts from when its session last did something.
+- With all steps done the list says so and folds. Your next message then clears it, apart from what is for later.
+- The agent keeps the list with KerfL's `update_todos` tool, because Claude Code gives its newer models no to-do tool of
+  their own. So it is only as good as what the agent writes: an item stays open when the agent does not mark it.
 
 ## Morning report
 
@@ -299,7 +316,8 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
 - **Another start time**: pick one at the top of the report, or **12 hours**, **24 hours** or **3 days**. **Since you left**
   goes back to your last absence. Before KerfL has seen one, the report starts 12 hours ago.
 - **One entry per lead session**, with its sub-sessions folded under it. The entry stands where its most urgent session does:
-  1. **Needs you**: an approval, a question, a plan, a choice of model, or a proposed task.
+  1. **Needs you**: an approval, a question, a plan, a choice of model, something on its [to-do list](#to-do-list) for you to
+     do, or a proposed task.
   2. **Stuck**: a failed turn, a finish line not met, a sub-session that is blocked, a session out of usage, with the time it
      goes on, one that has shown nothing for 30 minutes (60 in the middle of a step), or one you stopped and left at that.
   3. **Finished**: what is now true and what was not done or checked, in the agent's own words from the box under its last
@@ -312,8 +330,8 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
 - **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its
   folder.
 - **Waiting since before that**, at the end, names what already waited on you or was stuck before the start time, up to a
-  week back. A session you stopped before the start time is not listed there: you know about it, and otherwise every session
-  you stopped and dropped would show for a week.
+  week back. What a to-do list has for you to do is named there however old it is. A session you stopped before the start
+  time is not listed there: you know about it, and otherwise every session you stopped and dropped would show for a week.
 
 - **Held up by a card**, below the entries, names the cards that ended after waiting 10 minutes or more, or without an
   answer from you: KerfL restarted, the session was stopped, the time limit you set ran out, or its agent no longer
@@ -453,7 +471,8 @@ stay. The lead can still read it, and a message brings it back to work. It stays
 
 - it works, or waits for an approval, usage or another model, or a message or wake-up is still to reach it;
 - its last turn failed or was stopped, it says it is blocked, or it did not reach its finish line or pass its review;
-- it asks something, has proposed a task you have not answered, or you wrote in it after its report;
+- it asks something, its [to-do list](#to-do-list) has something for you to do, it has proposed a task you have not
+  answered, or you wrote in it after its report;
 - its terminal or its shell in the side panel is open;
 - one of its own sub-sessions is still open for one of these reasons;
 - you brought it back from the archive and it has not worked since.

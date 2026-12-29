@@ -6,7 +6,8 @@ import { keepEnd } from "./reports.ts";
 import { reviewStatus } from "./review.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import type { Message, Session, SessionItem, TodoItem } from "./types.ts";
+import { waitWords } from "./todos.ts";
+import type { Message, Session, SessionItem, TodoItem, TodoStatus } from "./types.ts";
 
 /** What the report sorts sessions by: what the user has to do about them, in the order it shows them. */
 export const REPORT_GROUPS = ["needs_you", "stuck", "finished", "working"] as const;
@@ -23,7 +24,7 @@ export const LONGEST_STEP_MS = 60 * 60 * 1000;
 const STOP_TAKES_MS = 60 * 1000;
 const LAST_WORDS_CHARS = 500;
 const REASON_CHARS = 300;
-const UNDONE_NAMED = 3;
+const NAMED = 3;
 
 type Proposal = Extract<SessionItem, { kind: "proposal" }>;
 type NextStep = Extract<SessionItem, { kind: "next_step" }>;
@@ -46,6 +47,8 @@ export interface ReportSession {
   /** The question a lead ended on, with the answers it offers; `text` is null when the question is in its last words. */
   ask: { text: string | null; actions: string[] } | null;
   proposals: Proposal[];
+  /** What its to-do list has for the user to do. */
+  forUser: TodoItem[];
   /** Whether its last turn failed and can be tried again. */
   canRetry: boolean;
   /** Whether its last turn was stopped, by the user or by its lead, and nothing was said since. */
@@ -85,8 +88,8 @@ export interface MorningReport {
   lastSentAt: number | null;
   /** In the order of `REPORT_GROUPS`, and within a group the one to look at first on top. */
   entries: ReportEntry[];
-  /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. */
-  earlier: Pick<ReportSession, "id" | "title" | "state" | "at">[];
+  /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. `forUser` is of the whole family. */
+  earlier: Pick<ReportSession, "id" | "title" | "state" | "at" | "forUser">[];
   /** Cards that held a session up and are over since the report's start, the newest first. One that still waits is in its entry. */
   cards: CardRecord[];
 }
@@ -163,10 +166,20 @@ function covered(spans: Span[]): number {
   return total;
 }
 
-function undone(todos: TodoItem[]): string {
-  const left = todos.filter((item) => item.status !== "done");
-  const named = left.slice(0, UNDONE_NAMED).map((item) => item.text);
-  return `${left.length} of ${todos.length} steps not done: ${named.join("; ")}${left.length > named.length ? "; …" : "."}`;
+/** The first few of some items in a line, with a mark when there are more. */
+function named(items: string[]): string {
+  return `${items.slice(0, NAMED).join("; ")}${items.length > NAMED ? "; …" : "."}`;
+}
+
+/** What an idle session's list has open, in lines. What was put off for later is not open, and what is for the user stands apart. */
+function openSteps(todos: TodoItem[]): string[] {
+  const texts = (...statuses: TodoStatus[]) => todos.filter((item) => statuses.includes(item.status)).map((item) => item.text);
+  const left = texts("pending", "in_progress");
+  const waiting = todos.filter((item) => item.status === "waiting").map((item) => `${item.text}, ${waitWords(item)}`);
+  return [
+    ...(left.length > 0 ? [`${left.length} of ${left.length + texts("done").length} steps not done: ${named(left)}`] : []),
+    ...(waiting.length > 0 ? [`Waiting: ${named(waiting)}`] : []),
+  ];
 }
 
 /**
@@ -191,6 +204,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   const messages = store.messagesSince(id, since);
   const steps = store.stepsSince(id, since);
   const todos = store.getTodos(id);
+  const forUser = todos.filter((item) => item.status === "needs_user");
   const last = store.lastMessage(id);
   const reply = store.lastMessage(id, "assistant");
   const askedByUser = store.lastMessage(id, "user")?.seq ?? 0;
@@ -229,9 +243,10 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   if (engine.activity(id) === "waiting_for_model_choice") stands("needs_you", 1, "Out of usage. Pick another model for it to carry on.", lastAt, true);
   if (ask?.text) stands("needs_you", 2, "Has a question for you.", step!.createdAt);
   else if (ask) stands("needs_you", 3, "Its last reply ends with a question.", reply!.createdAt);
+  if (forUser.length > 0) stands("needs_you", 4, `Has ${forUser.length === 1 ? "something" : `${forUser.length} things`} for you to do.`, Math.min(...forUser.map((item) => item.since)));
   if (proposals.length > 0) {
     const what = proposals.length === 1 ? "a task" : `${proposals.length} tasks`;
-    stands("needs_you", 4, `Proposed ${what} for you to start or dismiss.`, proposals.at(-1)!.createdAt);
+    stands("needs_you", 5, `Proposed ${what} for you to start or dismiss.`, proposals.at(-1)!.createdAt);
   }
 
   if (failed) stands("stuck", 0, `Its last turn failed.${last?.error ? ` ${truncate(last.text, REASON_CHARS)}` : ""}`, engine.failedAt(id) ?? lastAt);
@@ -263,7 +278,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
   const line = session.finishLine;
   if (line && (idle || line.state !== "open")) checks.push({ text: finishLineStatus(line), ok: line.state === "met" });
   if (session.review && idle) checks.push({ text: reviewStatus(session.review), ok: session.review.state === "passed" });
-  if (idle && todos.some((item) => item.status !== "done")) checks.push({ text: undone(todos), ok: false });
+  if (idle) checks.push(...openSteps(todos).map((text) => ({ text, ok: false })));
 
   const spans = workSpans(messages, steps, since, working ? now : null);
   const files = new Set(steps.filter((taken) => EDIT_TOOLS.has(taken.name)).map((taken) => taken.summary));
@@ -279,6 +294,7 @@ function lookAt(store: Store, engine: ReportEngine, session: Session, isLead: bo
     approvals,
     ask,
     proposals,
+    forUser,
     canRetry: failed,
     stopped: stop !== null,
     checks,
@@ -314,7 +330,8 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
   const childrenOf = Map.groupBy(sessions, (session) => (session.parentId && known.has(session.parentId) ? session.parentId : null));
   const under = (id: string): Session[] => (childrenOf.get(id) ?? []).flatMap((child) => [child, ...under(child.id)]);
   const oldest = Math.min(since, now - EARLIER_MS);
-  const mayMatter = (session: Session) => session.updatedAt >= oldest || engine.activity(session.id) !== "idle" || engine.hasTerminal(session.id) || engine.wakeUps(session.id).length > 0;
+  const forUser = store.todosForUser();
+  const mayMatter = (session: Session) => session.updatedAt >= oldest || forUser.has(session.id) || engine.activity(session.id) !== "idle" || engine.hasTerminal(session.id) || engine.wakeUps(session.id).length > 0;
 
   const found: { entry: ReportEntry; top: Standing }[] = [];
   const earlier: MorningReport["earlier"] = [];
@@ -333,7 +350,9 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     if (![lead, ...subs].some((look) => look.active)) {
       // Whoever stopped a session and left it at that for a whole absence does not wait for it.
       const waits = top.group === "needs_you" || (top.group === "stuck" && !first.report.stopped);
-      if (waits && now - top.at < EARLIER_MS) earlier.push({ id: first.session.id, title: session.title, state: first.report.state, at: top.at });
+      const todo = [lead, ...subs].flatMap((look) => (look.session.archivedAt ? [] : look.report.forUser));
+      // What an agent wrote down for the user to do stays until the agent takes it off, however long that is.
+      if (waits && (now - top.at < EARLIER_MS || todo.length > 0)) earlier.push({ id: first.session.id, title: session.title, state: first.report.state, at: top.at, forUser: todo });
       continue;
     }
     const shown = subs.filter((sub) => sub.active || countsAs(sub, true)?.group === "needs_you" || countsAs(sub, true)?.group === "stuck");

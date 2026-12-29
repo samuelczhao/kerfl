@@ -1660,6 +1660,11 @@ button.panel-row:hover {
 
 .todos li {
   position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  margin: 0;
   padding: 3px 0 3px 24px;
 }
 
@@ -1674,17 +1679,62 @@ button.panel-row:hover {
   border-radius: 50%;
 }
 
+.todos li > svg {
+  position: absolute;
+  top: 6px;
+  left: 0;
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+
+.todos .text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.todos .why,
+.todos .age {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.todos .why {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.todos .age {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.todos li.waiting::before {
+  content: none;
+}
+
+.todos li.needs_user::before {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+
 .todos li.in_progress::before {
   border-color: var(--blue);
   background: radial-gradient(circle, var(--blue) 0 3px, transparent 3.5px);
+  animation: pulse 1.2s ease-in-out infinite;
 }
 
-.todos li.in_progress {
+.todos li.in_progress,
+.todos li.needs_user {
   font-weight: 500;
 }
 
 .todos li.done {
   color: var(--muted);
+}
+
+.todos li.done .text {
   text-decoration: line-through;
 }
 
@@ -3138,7 +3188,7 @@ button.commit-row {
   font-size: 14px;
 }
 
-.todo-card summary {
+.todo-card > summary {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3152,14 +3202,63 @@ button.commit-row {
   display: none;
 }
 
-.todo-card summary .count {
+.todo-card > summary .count {
   color: var(--muted);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-.todo-card[open] summary {
+.todo-card > summary .for-user {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.todo-card[open] > summary {
   margin-bottom: 4px;
+}
+
+.todo-card > :is(.todos, .todo-group) + * {
+  margin-top: 6px;
+}
+
+.todo-group .label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.todo-group.for-user {
+  margin: 4px -6px 0;
+  padding: 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+
+.todo-group.for-user .label {
+  color: var(--amber);
+  font-weight: 500;
+}
+
+.todo-fold {
+  color: var(--muted);
+}
+
+.todo-fold > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.todo-fold > summary svg {
+  width: 14px;
+  height: 14px;
+}
+
+.todo-fold[open] > summary svg {
+  transform: rotate(90deg);
 }
 
 .finish-line p {

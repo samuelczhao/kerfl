@@ -328,6 +328,52 @@ test("what is not done or not checked is named with a finished session", () => {
   ]);
 });
 
+test("what a list has for the user to do puts its session under Needs you, with each item", () => {
+  const { store, answered, report } = night();
+  answered("Finished", "Done.");
+  const lead = answered("Recipes", "The list sorts now.");
+  store.setTodos(lead, [
+    { text: "Sort the list", status: "done" },
+    { text: "Pick a colour", status: "needs_user" },
+    { text: "Send the cover photo", status: "needs_user" },
+    { text: "Order the samples", status: "waiting", waitsFor: "the printer's price" },
+    { text: "Tidy up", status: "later" },
+  ], LEFT + HOUR);
+  expect(groups(report())).toEqual(["needs_you: Recipes", "finished: Finished"]);
+  const [entry] = report().entries;
+  expect(entry!.lead).toMatchObject({ state: "Has 2 things for you to do.", at: LEFT + HOUR });
+  expect(entry!.lead.forUser.map((item) => item.text)).toEqual(["Pick a colour", "Send the cover photo"]);
+  // What is for later is not left undone, and what is for the user is not said twice.
+  expect(entry!.lead.checks).toEqual([{ ok: false, text: "Waiting: Order the samples, for the printer's price." }]);
+});
+
+test("what a sub-session has for the user counts for its lead's entry, unless the sub-session was archived", () => {
+  const { store, answered, report } = night();
+  const lead = answered("Lead", "Done.");
+  const sub = answered("Part", "Done.", LEFT + HOUR, lead);
+  store.setTodos(sub, [{ text: "Pick a colour", status: "needs_user" }], LEFT);
+  expect(groups(report())).toEqual(["needs_you: Lead"]);
+  expect(report().entries[0]!.subs[0]).toMatchObject({ title: "Part", state: "Has something for you to do." });
+  store.setArchived([sub], NOW);
+  expect(groups(report())).toEqual(["finished: Lead"]);
+});
+
+test("what was for the user to do before the start is still named after a week, for the whole family", () => {
+  const { store, answered, report } = night();
+  const at = NOW - EARLIER_MS - 24 * HOUR;
+  const lead = answered("Long ago", "Ready.", at);
+  const sub = answered("Its part", "Ready.", at, lead);
+  store["db"].run("UPDATE messages SET created_at = ?", [at]);
+  store["db"].run("UPDATE sessions SET created_at = ?, updated_at = ?", [at, at]);
+  expect(report()).toMatchObject({ entries: [], earlier: [] });
+  store.setTodos(lead, [{ text: "Pick a colour", status: "needs_user" }], at);
+  store.setTodos(sub, [{ text: "Send the photo", status: "needs_user" }], at);
+  const { entries, earlier } = report();
+  expect(entries).toEqual([]);
+  expect(earlier).toMatchObject([{ id: lead, title: "Long ago", state: "Has something for you to do.", at }]);
+  expect(earlier[0]!.forUser.map((item) => item.text)).toEqual(["Pick a colour", "Send the photo"]);
+});
+
 test("a working session says which step of its list it is on, and an idle one with a wake-up when it goes on", () => {
   const { store, live, session, answered, report } = night();
   const id = session("At it");

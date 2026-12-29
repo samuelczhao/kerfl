@@ -30,6 +30,7 @@ function isDone(store: Store, { id, parentId, finishLine, review, broughtBackAt 
   if ((finishLine && finishLine.state !== "met") || (review && review.state !== "passed")) return false;
   const said = store.lastSaid(id);
   if (said?.role !== "assistant" || saysBlocked(said.text) || endsWithQuestion(said.text)) return false;
+  if (store.getTodos(id).some((item) => item.status === "needs_user")) return false;
 
   // The report is in the lead's conversation once it was given to its agent. What was said here since was not reported.
   const report = store.lastNoteAbout(parentId!, id);

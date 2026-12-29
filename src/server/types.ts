@@ -388,13 +388,22 @@ export interface Session {
   updatedAt: number;
 }
 
-export const TODO_STATUSES = ["pending", "in_progress", "done"] as const;
+/** The first three are steps of the work itself; the others are what the work leaves to the user, to someone else or for some day. */
+export const TODO_STATUSES = ["pending", "in_progress", "done", "needs_user", "waiting", "later"] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 
-/** One step of the to-do list an agent keeps for its session, shown beside the conversation. */
-export interface TodoItem {
+/** One item of the to-do list an agent keeps for its session, as the agent sends it. */
+export interface TodoStep {
   text: string;
   status: TodoStatus;
+  /** What a waiting item waits for, or until when, in the agent's words. Other items have none. */
+  waitsFor?: string;
+}
+
+/** One item of the list as KerfL keeps it and shows it under the conversation. */
+export interface TodoItem extends TodoStep {
+  /** When its status last changed, in ms, as far as KerfL knows: it may have stood longer than that, never shorter. */
+  since: number;
 }
 
 /** A file an agent showed the user, by its real path on this computer. */

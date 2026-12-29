@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|away]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|away]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -779,6 +779,84 @@ async function news(kit: Kit): Promise<void> {
   check("a click on a notification that starts KerfL opens the session", opened && (await run(() => document.querySelector("#session-title")!.textContent)) === "Small");
 }
 
+/** The to-do list: what it shows by what each item means, lists from before it had that, and where else it shows what needs the user. */
+async function tasks({ page, base, store, idOf, check, has, gone, run, open, say }: Kit): Promise<void> {
+  const DAY = 86_400_000;
+  /** Sends a list as an agent does. */
+  const update = (title: string, items: object[]) =>
+    fetch(`${base}/mcp/${idOf(title)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_todos", arguments: { items } } }),
+    });
+  /** Keeps a list as it is, with its own times or, as in one from before KerfL noted them, without. */
+  const keep = (title: string, items: object[]) => store["db"].run("UPDATE sessions SET todos = ? WHERE id = ?", [JSON.stringify(items), idOf(title)]);
+  const header = () => run(() => document.querySelector(".todo-card.tasks > summary .count")?.textContent ?? "");
+  const says = (words: string) => until(async () => (await header()) === words);
+  /** The lines of the open card from top to bottom, without what is folded away. */
+  const lines = () => run(() => [...document.querySelectorAll<HTMLElement>(".todo-card.tasks :is(.label, li, .todo-fold > summary)")].filter((node) => node.offsetParent !== null && node.getClientRects().length > 0 && !node.closest(".todo-fold:not([open]) > :not(summary)")).map((node) => [...node.children].map((part) => part.textContent).filter(Boolean).join(" | ") || node.textContent!));
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+  const item = { text: "Pick a colour", status: "needs_user" };
+  keep("Small", [{ text: "Read the times", status: "done" }, { text: "Check the import", status: "in_progress" }, { text: "Write the help page", status: "pending" }]);
+  keep("Medium", [{ ...item, since: Date.now() - 3.5 * DAY }]);
+  store["db"].run("UPDATE sessions SET updated_at = ? WHERE id = ?", [Date.now() - 2.5 * DAY, idOf("Small")]);
+  await has("#transcript", "end-of-Medium");
+  await open("Small");
+  check("a list from before shows, and what it had in progress does not look as if it ran", (await says("2 to do")) && same(await lines(), ["Check the import | started, not running | 2 days", "Write the help page | 2 days", "1 done"]) && (await gone(".todos li.in_progress")), [await header(), await lines()]);
+
+  const steps = [{ text: "Read the times", status: "done" }, { text: "Fill in the missing times", status: "in_progress" }];
+  const all = [...steps, { text: "Order the samples", status: "waiting", waits_for: "the printer's price" }, { text: "Tidy the notes", status: "later" }, { text: "Write the help page", status: "pending" }, item];
+  await update("Small", all);
+  const shown = ["Needs you", "Pick a colour", "Fill in the missing times | started, not running", "Write the help page | 2 days", "Waiting", "Order the samples | for the printer's price", "1 for later", "1 done"];
+  check("the card has what needs the user first, then the steps, then what waits, with the rest folded", (await says("1 needs you · 2 to do · 1 waiting")) && same(await lines(), shown), [await header(), await lines()]);
+  await page.locator(".todo-fold > summary", { hasText: "1 for later" }).click();
+  await update("Small", all.map((step) => (step === item ? { text: "Pick another colour", status: "needs_user" } : step)));
+  check("a fold the user opened stays open when the agent sends the list again", (await has(".todos li", "Pick another colour")) && (await has(".todos li.later", "Tidy the notes")) && !(await lines()).includes("Read the times"), await lines());
+  await update("Small", all);
+
+  check("the sidebar marks the session and says what it needs", await until(() => run(() => [...document.querySelectorAll<HTMLElement>(".session-item")].find((row) => row.querySelector(".title")?.textContent === "Small")?.querySelector<HTMLElement>(".dot.amber")?.title === "Needs you: Pick a colour")));
+  check("the side panel lists it among what needs attention", await has(".attention-row", "Needs you: Pick a colour"));
+
+  await say("stream it");
+  check("a step in progress looks so while the session works", (await says("1 needs you · 1 in progress · 1 to do · 1 waiting")) && (await has(".todos li.in_progress", "Fill in the missing times")), await header());
+  await page.click("#stop");
+  check("and no longer once it stopped", (await says("1 needs you · 2 to do · 1 waiting")) && (await gone(".todos li.in_progress")), await header());
+  await say("ask me");
+  await has(".approval", "touch approved.txt");
+  check("nor while it waits for a yes", await says("1 needs you · 2 to do · 1 waiting"), await header());
+  await page.locator(".approval button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
+
+  const lead = store.listSessions().find(({ id, parentId }) => !parentId && store.listChildren(id).length > 0)!;
+  const [sub] = store.listChildren(lead.id);
+  await page.locator(".session-item", { hasText: lead.title }).first().click();
+  await has("#session-title", lead.title);
+  await update(lead.title, steps);
+  const before = await says("1 to do");
+  await fetch(`${base}/api/sessions/${sub!.id}/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "stream it", attachments: [] }) });
+  check("a lead's step is in progress while its sub-session works on it", before && (await says("1 in progress")), await header());
+  await fetch(`${base}/api/sessions/${sub!.id}/stop`, { method: "POST" });
+  const stopped = await says("1 to do");
+  const { sessions } = (await (await fetch(`${base}/api/state`)).json()) as { sessions: { id: string; title: string; activity: string }[] };
+  check("and not after that", stopped, [await header(), ...sessions.filter(({ activity }) => activity !== "idle").map(({ title, activity }) => `${title}: ${activity}`)]);
+
+  await open("Small");
+  await page.keyboard.press("Meta+j");
+  const entry = page.locator(".report-entry", { has: page.locator(".report-row .title", { hasText: "Small" }) });
+  await entry.waitFor();
+  const inReport = await entry.innerText();
+  check("the morning report has it under the session's name", (await entry.getAttribute("data-group")) === "needs_you" && inReport.includes("Has something for you to do.") && inReport.includes("Pick a colour") && inReport.includes("Waiting: Order the samples, for the printer's price."), inReport);
+  check("and one from before the report's start after the entries", await has("#report-list > .attention-row", "MediumHas something for you to do. Pick a colour. Since "), await page.locator("#report-list").innerText());
+  await page.keyboard.press("Escape");
+
+  await update("Small", [{ text: "Read the times", status: "done" }, { text: "Tidy the notes", status: "later" }]);
+  check("with all steps done it says so, and folds", (await says("All steps done · 1 for later")) && !(await page.locator(".todo-card.tasks").evaluate((card) => (card as HTMLDetailsElement).open)), await header());
+  await say("short thanks");
+  check("the next request clears the done steps and keeps what is for later", await says("1 for later"), await header());
+  await gone(".working");
+}
+
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
 async function away({ page, base, store, idOf, check, has, gone, run, open, reload }: Kit): Promise<void> {
   const HOUR = 3_600_000;
@@ -931,7 +1009,7 @@ async function away({ page, base, store, idOf, check, has, gone, run, open, relo
   check("who sent a message from another window meanwhile was not away", await gone(banner));
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, away };
+const PARTS = { talk, look, manage, early, ahead, news, tasks, away };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

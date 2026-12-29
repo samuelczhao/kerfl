@@ -11,7 +11,7 @@ import { parseReview } from "./review.ts";
 import { TOOL_SERVER_INSTRUCTIONS } from "./roles.ts";
 import { truncate } from "./spawn.ts";
 import type { Store } from "./store.ts";
-import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoItem, type TodoStatus } from "./types.ts";
+import { EFFORTS, REVIEW_ROUNDS, TODO_STATUSES, type SentFile, type SessionItemBody, type TodoStatus, type TodoStep } from "./types.ts";
 
 interface RpcRequest {
   jsonrpc: "2.0";
@@ -209,8 +209,11 @@ const TOOLS = [
   {
     name: "update_todos",
     description:
-      "Keep the to-do list the user sees under your latest message. For any task with more than one step, send the whole list " +
-      "when you start, then send it again each time a step starts or finishes. Keep each step to a few words.",
+      "Keep the to-do list the user sees under your latest message: the steps of their current request. For any task with more than one step, send the whole list " +
+      "when you start, then send it again each time a step starts or finishes. Keep each step to a few words. " +
+      "What waits for the user is needs_user, worded as what they have to do; ask the question itself in the chat, since an item that only says \"ask the user\" asks nobody. " +
+      "What waits for someone else or for a time is waiting, with waits_for. Work for some day is later, or offer it with propose_session. " +
+      "When your turn ends, leave nothing in_progress unless something still runs for it, such as a sub-session or a background job.",
     inputSchema: {
       type: "object",
       properties: {
@@ -221,6 +224,7 @@ const TOOLS = [
             properties: {
               text: { type: "string", description: "The step, in a few words." },
               status: { type: "string", enum: [...TODO_STATUSES] },
+              waits_for: { type: "string", description: "For a waiting step only: what or whom it waits for, or until when, such as \"for the printer's price\" or \"until Tuesday 10:00\"." },
             },
             required: ["text", "status"],
           },
@@ -339,13 +343,17 @@ export function waitingReply(request: unknown, reply: Promise<object | null>, ab
 }
 
 /** Reads an agent's to-do list, keeping at most 30 steps of 200 characters each. */
-export function parseTodos(value: unknown): TodoItem[] {
+export function parseTodos(value: unknown): TodoStep[] {
   if (!Array.isArray(value)) throw new Error("items must be a list of steps.");
   return value.slice(0, 30).map((item) => {
-    const step = item as { text?: unknown; status?: unknown };
+    const step = item as { text?: unknown; status?: unknown; waits_for?: unknown };
     if (typeof step.text !== "string" || !step.text.trim()) throw new Error("Each step needs text.");
     if (!(TODO_STATUSES as readonly unknown[]).includes(step.status)) throw new Error(`Each step's status is one of ${TODO_STATUSES.join(", ")}.`);
-    return { text: truncate(step.text.trim(), 200), status: step.status as TodoStatus };
+    const text = truncate(step.text.trim(), 200);
+    const status = step.status as TodoStatus;
+    if (status !== "waiting") return { text, status };
+    if (typeof step.waits_for !== "string" || !step.waits_for.trim()) throw new Error(`“${text}” is waiting, so it needs waits_for: what or whom it waits for, or until when.`);
+    return { text, status, waitsFor: truncate(step.waits_for.trim(), 120) };
   });
 }
 

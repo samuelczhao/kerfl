@@ -570,6 +570,24 @@ test("an agent's to-do list is kept with its session and sent to the page", asyn
   expect(refused.result.isError).toBe(true);
 });
 
+test("the user's next message clears a finished to-do list but for what is for later, and leaves an open one alone", async () => {
+  const ctx = setup(() => reply("ok", "native"));
+  const left = () => ctx.store.getTodos(ctx.session.id).map((item) => item.text);
+  ctx.engine.setTodos(ctx.session.id, [{ text: "Build", status: "done" }, { text: "Tidy up", status: "later" }]);
+  await ctx.engine.send(ctx.session.id, "and now the docs");
+  expect(left()).toEqual(["Tidy up"]);
+  ctx.engine.setTodos(ctx.session.id, [{ text: "Build", status: "done" }, { text: "Pick a colour", status: "needs_user" }]);
+  await ctx.engine.send(ctx.session.id, "go on");
+  expect(left()).toEqual(["Build", "Pick a colour"]);
+});
+
+test("the to-do tool's own description says what each state is for, since a running conversation keeps its old guidance", async () => {
+  const ctx = setup(() => reply("ok", "native"));
+  const { result } = (await handleMcp(ctx.engine, ctx.store, ctx.session.id, { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: { name: string; description: string }[] } };
+  const { description } = result.tools.find((tool) => tool.name === "update_todos")!;
+  for (const word of ["needs_user", "waiting, with waits_for", "later", "leave nothing in_progress"]) expect(description).toContain(word);
+});
+
 test("a failed turn marks the session failed until its next turn starts", async () => {
   let fail = true;
   const ctx = setup(() => (fail ? { outcome: { status: "error", detail: "boom" }, nativeSessionId: null, text: "" } : reply("ok", "native")));
