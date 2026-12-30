@@ -92,6 +92,12 @@ test("an app is a browser when macOS offers it for web links, when it says it op
   expect([...(await check.kindsOf(apps)).values()]).toEqual(["browser", "browser", "browser", "other", "other"]);
 });
 
+test("a browser that macOS knows is one also when it was given another bundle id, by the id it was signed under", async () => {
+  const check = new BrowserCheck(macOS(["com.example.offered"]));
+  expect(await kindOf(check, { bundleId: "com.example.notes", pid: 1, signedAs: "com.example.offered" })).toBe("browser");
+  expect(await kindOf(check, { bundleId: "com.example.notes", pid: 2, signedAs: "com.example.notes" })).toBe("other");
+});
+
 test("a failed answer, or one that offers no browser at all, leaves an app unknown, and the next question asks again", async () => {
   const answers = [async () => Promise.reject(new Error("no")), async () => ({ offered: [], facts: [PLAIN] }), macOS([])];
   const check = new BrowserCheck((apps) => answers.shift()!(apps));

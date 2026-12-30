@@ -122,6 +122,8 @@ export class Store {
     if (!turnColumns.includes("usage_wait")) this.db.exec("ALTER TABLE open_turns ADD COLUMN usage_wait TEXT");
     const wakeUpColumns = (this.db.query("PRAGMA table_info(wake_ups)").all() as { name: string }[]).map((column) => column.name);
     if (!wakeUpColumns.includes("label")) this.db.exec("ALTER TABLE wake_ups ADD COLUMN label TEXT");
+    const appColumns = (this.db.query("PRAGMA table_info(computer_apps)").all() as { name: string }[]).map((column) => column.name);
+    if (!appColumns.includes("signer")) this.db.exec("ALTER TABLE computer_apps ADD COLUMN signer TEXT");
     // An earlier KerfL filed every program without a bundle id under "", so such a row allowed all of them.
     this.db.exec("DELETE FROM computer_apps WHERE bundle_id = ''");
   }
@@ -539,18 +541,19 @@ export class Store {
     return new Map(rows.map((row) => [row.id, row.imported_until]));
   }
 
-  /** Apps the user let every session use with computer use, by bundle id. */
-  alwaysAllowedApps(): { bundleId: string; name: string }[] {
-    return (this.db.query("SELECT bundle_id, name FROM computer_apps ORDER BY name").all() as { bundle_id: string; name: string }[]).map((row) => ({
+  /** Apps the user let every session use with computer use, by bundle id and who signed them; an earlier KerfL did not note the latter. */
+  alwaysAllowedApps(): { bundleId: string; name: string; signer: string | null }[] {
+    return (this.db.query("SELECT bundle_id, name, signer FROM computer_apps ORDER BY name").all() as { bundle_id: string; name: string; signer: string | null }[]).map((row) => ({
       bundleId: row.bundle_id,
       name: row.name,
+      signer: row.signer,
     }));
   }
 
   /** @throws {Error} for a program without a bundle id, since the row would stand for every other one too. */
-  allowAppAlways(bundleId: string, name: string): void {
+  allowAppAlways(bundleId: string, name: string, signer: string | null = null): void {
     if (!bundleId) throw new Error(`${name} has no bundle id, so it cannot be allowed for good.`);
-    this.db.query("INSERT OR REPLACE INTO computer_apps (bundle_id, name, allowed_at) VALUES (?, ?, ?)").run(bundleId, name, Date.now());
+    this.db.query("INSERT OR REPLACE INTO computer_apps (bundle_id, name, signer, allowed_at) VALUES (?, ?, ?, ?)").run(bundleId, name, signer, Date.now());
   }
 
   /** One kind of list of what waits to go to each session, as it was last saved; it saves itself on every change. */

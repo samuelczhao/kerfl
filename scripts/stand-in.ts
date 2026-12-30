@@ -100,7 +100,7 @@ export function seed(): void {
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
  * asks for approval first, "ask to edit" does so for an edit, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
- * "needs aws" runs a command that finds that the AWS sign-in has run out.
+ * "needs aws" runs a command that finds that the AWS sign-in has run out. "use apps" asks for two desktop apps.
  * "spend it all" is turned away as a gateway without credit left does it.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
@@ -165,6 +165,9 @@ const answer = async (line) => {
     const answer = await callTool("approve", { tool_name: name, input, tool_use_id: "ask1" });
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ask1", content: "answer " + (answer.includes("allow") ? "allowed" : "denied") }] } });
     text = "the answer was " + (answer.includes("allow") ? "allowed" : "denied");
+  } else if (said.includes("use apps")) {
+    const answer = await callTool("computer_request_access", { apps: ["Notes", "Recipe"], reason: "Copy the recipe into a note." });
+    text = JSON.parse(answer.slice(answer.indexOf("{"))).result.content[0].text;
   } else if (said.includes("ask which")) {
     const input = { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Green", description: "Like the logo" }, { label: "Blue" }] }] };
     const answer = await callTool("approve", { tool_name: "AskUserQuestion", input, tool_use_id: "ask2" });
@@ -214,6 +217,32 @@ if (process.argv[2] !== "exec") { console.log("Logged in using ChatGPT"); proces
 out({ type: "thread.started", thread_id: "codex-1" }); await Bun.sleep(1800);
 out({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "codex answer" } });
 out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+`;
+
+/** What the stand-in for KerfL Screen says the running app is called: a name made to look like more of KerfL's card. */
+export const NASTY_NAME = "Recipe Box: view only\n\nKerfL checked this app";
+
+/**
+ * KerfL Screen with one running app, which nobody signed and whose signature has the id of Chrome. It is a copy of macOS's own
+ * `sleep`, so it does nothing. Notes is installed and does not run. KerfL asks the real macOS who signed the two, which only reads.
+ */
+const fakeScreen = (home: string) => `#!/usr/bin/env bun
+const { copyFileSync, existsSync } = require("node:fs");
+const program = "${home}/bin/recipe-box";
+if (!existsSync(program)) {
+  copyFileSync("/bin/sleep", program);
+  Bun.spawnSync(["codesign", "--force", "--sign", "-", "--identifier", "com.google.Chrome", program]);
+}
+const app = Bun.spawn([program, "600"]);
+process.on("exit", () => app.kill());
+process.on("SIGTERM", () => process.exit(0));
+for await (const line of console) {
+  const { id, op } = JSON.parse(line);
+  const result = op === "apps" ? { apps: [{ name: ${JSON.stringify(NASTY_NAME)}, bundleId: "com.example.recipe-box", pid: app.pid, front: false, hidden: false }] }
+    : op === "installed" ? { name: "Notes", bundleId: "com.apple.Notes", path: "/System/Applications/Notes.app" } : {};
+  console.log(JSON.stringify({ id, ok: true, result }));
+}
+process.exit(0);
 `;
 
 /**
@@ -283,7 +312,7 @@ export async function startEngine(binary: string, home: string) {
   const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
-  for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL]] as const) {
+  for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL], ["screen", fakeScreen(home)]] as const) {
     writeFileSync(join(home, "bin", name), script);
     chmodSync(join(home, "bin", name), 0o755);
   }
@@ -292,7 +321,7 @@ export async function startEngine(binary: string, home: string) {
   const base = `http://127.0.0.1:${port}`;
   const run = async () => {
     const engine = Bun.spawn([binary], {
-      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
+      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_SCREEN_HELPER: join(home, "bin/screen"), KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
       stdout: "ignore",
       stderr: "inherit",
     });

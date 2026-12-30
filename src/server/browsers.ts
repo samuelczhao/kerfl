@@ -3,6 +3,8 @@ export interface CheckedApp {
   bundleId: string;
   pid?: number;
   path?: string;
+  /** The id it was signed under, which stays when somebody gives a browser another bundle id. */
+  signedAs?: string;
 }
 
 /** A browser, which a website saved as an app counts as too, any other app, or one that macOS has not told KerfL enough about. */
@@ -111,7 +113,7 @@ export class BrowserCheck {
     const offered = new Set(answer.offered.map((id) => id.toLowerCase()));
     for (const [index, app] of open.entries()) {
       const facts = answer.facts[index];
-      if ((app.bundleId && offered.has(app.bundleId.toLowerCase())) || (facts && isBrowser(facts))) kinds.set(app, "browser");
+      if ([app.bundleId, app.signedAs].some((id) => id && offered.has(id.toLowerCase())) || (facts && isBrowser(facts))) kinds.set(app, "browser");
       else if (facts) {
         kinds.set(app, "other");
         if (app.pid !== undefined && app.bundleId) this.cleared.add(processKey(app));

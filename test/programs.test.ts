@@ -1,9 +1,9 @@
 /** Runs a small program of its own, compiled into the temp folder, and asks macOS which program each process runs. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { programOf } from "../src/server/programs.ts";
+import { APPLE, programOf } from "../src/server/programs.ts";
 
 const canRun = process.platform === "darwin" && Bun.which("cc") !== null;
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "kerfl-programs-")));
@@ -93,4 +93,33 @@ test.if(canRun)("a process that has quit, or never was, runs no program", async 
   await proc.quit();
   expect(programOf(proc.pid)).toBeNull();
   expect(programOf(2 ** 30)).toBeNull();
+});
+
+test.if(canRun)("macOS says who signed what runs: Apple, or nobody it knows, whatever id the signature has", async () => {
+  const sleeping = Bun.spawn(["/bin/sleep", "30"]);
+  running.push(sleeping);
+  expect(programOf(sleeping.pid)).toMatchObject({ signer: APPLE, signedAs: "com.apple.sleep" });
+
+  const pretender = join(folder, "pretender");
+  copyFileSync(tool, pretender);
+  const signing = Bun.spawnSync(["codesign", "--force", "--sign", "-", "--identifier", "com.apple.Terminal", pretender]);
+  if (!signing.success) throw new Error(String(signing.stderr));
+  const [original, copy] = [programOf((await start(tool)).pid)!, programOf((await start(pretender)).pid)!];
+  expect(copy).toMatchObject({ signer: null, signedAs: "com.apple.Terminal" });
+  expect(original.signer).toBeNull();
+  expect(original.build).toMatch(/^[0-9a-f]{32}$/);
+  expect(copy.build).toBe(original.build);
+});
+
+test.if(canRun)("the kernel says where a program was started, by a link too, and where it was told to be", async () => {
+  const started = join(folder, "started");
+  symlinkSync(tool, started);
+  expect(programOf((await start(tool)).pid)).toMatchObject({ path: tool, places: [tool] });
+  expect(programOf((await start(started)).pid)).toMatchObject({ path: tool, places: [started] });
+  const app = join(folder, "Told.app");
+  mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+  const told = (path: string) => start("/usr/bin/env", `CFProcessPath=${path}`, tool);
+  expect(programOf((await told(join(app, "Contents", "MacOS", "told"))).pid)).toMatchObject({ path: tool, places: [tool, app] });
+  // Nobody can say where these lead: nothing is there, or it depends on the folder it was started from.
+  for (const path of [join(folder, "gone"), "tool"]) expect(programOf((await told(path)).pid)).toMatchObject({ places: [tool, ""] });
 });

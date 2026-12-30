@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { heldUp, LONG_WAIT_MS, type CardRecord } from "../src/server/cards.ts";
 import { readApprovalWaitMinutes, type Config } from "../src/server/config.ts";
-import { Engine, type EngineOptions } from "../src/server/engine.ts";
+import { Engine, type EngineOptions, KERFL_ASK_CHARS } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access, Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
@@ -83,6 +83,13 @@ test("each answer of the user is told apart, for steps, questions and requests t
     ["AskUserQuestion", "Which colour?", "allowed"],
     ["Computer use", "Notes: full control", "always_allowed"],
   ]);
+});
+
+test("the longest question about apps is shown whole", async () => {
+  const { engine, id } = await atWork();
+  const detail = `${"x".repeat(KERFL_ASK_CHARS - 5)} end`;
+  void engine.requestApproval(id, "Computer use", {}, undefined, { ask: { detail, allowLabel: "Allow" } });
+  expect(engine.pendingApprovals(id)[0]!.detail).toBe(detail);
 });
 
 test("a request to use apps that cannot be allowed for good offers no such choice, and that answer allows it this once", async () => {
