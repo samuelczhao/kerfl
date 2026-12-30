@@ -21,10 +21,15 @@ export interface PermissionNotice {
   permission: Permission;
   standing: Standing;
   since: number;
-  /** When the user last had macOS ask again, or null when they have not yet. */
+  /** When the user last clicked the button that repairs it, or null when they have not yet. */
   askedAt: number | null;
-  /** Whether macOS did not let KerfL remove the old entry then, so that the user has to. */
-  isStuck: boolean;
+  /**
+   * KerfL Screen's row in the list, as macOS had it on record when KerfL last looked after that click. Null when macOS does not
+   * say, and missing when KerfL has not looked.
+   */
+  row?: OnRecord | null;
+  /** Whether KerfL showed KerfL Screen in Finder at that click, for the user to drag into the list. */
+  isInFinder?: boolean;
   /** Whether the list also has a row "KerfL" that is on, from when KerfL Screen was inside KerfL.app. It does nothing for it. */
   hasOldRow: boolean;
   /** The sessions that ran into it. One that `waits` is told when it works; one that the user stopped is not. */
@@ -76,34 +81,44 @@ export function listName(permission: Permission, system = release()): string {
 
 /** Why it does not work, and what the button does about it, before the user has clicked. */
 const REASONS: Record<Standing, (switchName: string) => string> = {
-  never_asked: (name) => `macOS has not given ${ROW} the permission ${name} yet. Click Ask macOS.`,
-  refused: (name) => `${name} is switched off for ${ROW} in macOS. Click Repair.`,
+  never_asked: (name) => `macOS has not given ${ROW} the permission ${name} yet. Click Add to the list: KerfL has macOS add ${ROW}, looks whether it is there,`,
+  refused: (name) => `${name} is switched off for ${ROW} in macOS. Click Repair: KerfL removes that entry, has macOS add a new one, looks whether it is there,`,
   stale: (name) =>
     `${name} is switched on for ${ROW}, but macOS gave it to an older build and refuses this one. Switching it off and on does not help. ` +
-    "Click Repair: KerfL removes the old entry and has macOS ask again.",
-  unclear: (name) => `macOS refuses ${ROW} the permission ${name} and does not say why. Click Repair: KerfL removes what macOS has on record for ${ROW} and has it ask again.`,
+    "Click Repair: KerfL removes the old entry, has macOS add a new one, looks whether it is there,",
+  unclear: (name) =>
+    `macOS refuses ${ROW} the permission ${name} and does not say why. Click Repair: KerfL removes what macOS has on record for ${ROW}, has macOS add it anew,`,
 };
 
-/** A notice in the words the user reads. */
-export function permissionWords({ permission, standing, askedAt, isStuck, hasOldRow }: PermissionNotice, system = release()): Pick<PermissionView, "text" | "detail" | "buttons"> {
-  const { switchName, title } = KNOWN[permission];
-  const list = `“${listName(permission, system)}”`;
-  const oldRow = hasOldRow ? " The row KerfL there is from an older build and does not count." : "";
-  if (askedAt === null) {
-    const label = standing === "never_asked" ? "Ask macOS" : "Repair";
-    return { text: title, detail: `${REASONS[standing](switchName)} System Settings then opens at ${list}: switch on ${ROW} there.${oldRow}`, buttons: [{ label, action: "repair" }] };
+/**
+ * What to do after the click. It names the row only as far as KerfL knows of it: a user who is sent to a row that is not there
+ * looks for it in vain.
+ */
+function nextStep({ row, isInFinder }: PermissionNotice, list: string): string {
+  const drag = `Drag it there from the Finder window that KerfL opened, or click + under the list and pick it.`;
+  if (row === "off") return `${ROW} is in the list ${list} in System Settings, switched off. Switch it on there.`;
+  if (row === "on") {
+    return `${ROW} is switched on in the list ${list} in System Settings, but macOS gave that to an older build and refuses this one. Select it there, remove it with the minus button and click Try again here.`;
   }
-  const detail = isStuck
-    ? `macOS did not let KerfL remove the old entry. In System Settings at ${list}, select ${ROW}, remove it with the minus button and click Ask again here.${oldRow}`
-    : `System Settings opens at ${list}: switch on ${ROW} there.${oldRow} macOS also shows a window that asks the same, and its button Open System Settings leads to that list too. ` +
-      `KerfL notices by itself when ${ROW} is on.`;
+  if (row === "nothing") return `${ROW} is not in the list ${list} in System Settings. ${isInFinder ? `macOS did not add it. ${drag} Then switch it on.` : "Click Try again, and KerfL has macOS add it."}`;
+  if (row === undefined) return `KerfL has not looked yet whether ${ROW} is in the list ${list} in System Settings.`;
+  return `This macOS does not tell KerfL whether ${ROW} is in the list ${list} in System Settings. If it is there, switch it on, and if it is on already, remove it with the minus button and click Try again. If it is not there, ${isInFinder ? drag.replace("Drag", "drag") : "click Try again."}`;
+}
+
+/** A notice in the words the user reads. */
+export function permissionWords(notice: PermissionNotice, system = release()): Pick<PermissionView, "text" | "detail" | "buttons"> {
+  const { switchName, title } = KNOWN[notice.permission];
+  const list = `“${listName(notice.permission, system)}”`;
+  const oldRow = notice.hasOldRow ? " The row KerfL there is from an older build and does not count." : "";
+  if (notice.askedAt === null) {
+    const label = notice.standing === "never_asked" ? "Add to the list" : "Repair";
+    return { text: title, detail: `${REASONS[notice.standing](switchName)} and opens the list ${list} in System Settings. What to do there then stands here.${oldRow}`, buttons: [{ label, action: "repair" }] };
+  }
+  const again = { label: "Try again", action: "repair" } as const;
   return {
     text: title,
-    detail,
-    buttons: [
-      { label: "Open System Settings", action: "settings" },
-      { label: "Ask again", action: "repair" },
-    ],
+    detail: `${nextStep(notice, list)} KerfL notices by itself when ${ROW} may ${KNOWN[notice.permission].may}.${oldRow}`,
+    buttons: notice.row === "nothing" && !notice.isInFinder ? [again] : [{ label: "Open System Settings", action: "settings" }, again],
   };
 }
 
@@ -121,7 +136,8 @@ export function permissionViews(store: Pick<Store, "listPermissionNotices" | "ge
 function missingNote(permission: Permission): string {
   return (
     `macOS does not let ${ROW} ${KNOWN[permission].may} yet. KerfL has already shown the user why, with a button that repairs it, under "Needs you" on this session's task list. ` +
-    `So do not ask them for it, and do not send them to System Settings: if they ask, the row that counts there is "${ROW}" under "${listName(permission)}", and the button leads to it. ` +
+    `So do not ask them for it, and do not send them to System Settings yourself, as ${ROW} may not be in the list there yet: if they ask, point them to that item. ` +
+    "Its button has macOS add it, and the item then says what to do. " +
     "Carry on with whatever does not need it, and say in your report what waits for it. KerfL tells you here once it works."
   );
 }
@@ -143,6 +159,9 @@ export type Answer = "granted" | "refused" | "unknown";
 /** What macOS has on record for an app and a permission, whatever build it was for: a switch that is on or off, or nothing. */
 export type OnRecord = "on" | "off" | "nothing";
 
+/** Whether macOS says that the app has a row in the list. */
+const hasRow = (row: OnRecord | null) => row === "on" || row === "off";
+
 /** What KerfL asks and has macOS do about KerfL Screen's permissions. */
 export interface PrivacyPort {
   /** How macOS answers now. It asks nothing of the user. */
@@ -151,22 +170,25 @@ export interface PrivacyPort {
   onRecord(permission: Permission, bundleId: string): Promise<OnRecord | null>;
   /** Removes what macOS has on record for KerfL Screen and this permission, and nothing else. False when macOS did not let it. */
   forget(permission: Permission): Promise<boolean>;
-  /** Has macOS ask the user, in a window of its own. */
-  ask(permission: Permission): Promise<void>;
-  /** Lets go of what `ask` left running. */
+  /** Has macOS put KerfL Screen in the list with the switch when it is not there, and says what macOS then has on record for it. */
+  enlist(permission: Permission): Promise<OnRecord | null>;
+  /** Lets go of what `enlist` left running. */
   endAsking(): void;
   /** Opens System Settings at the list with the switch. */
   openSettings(permission: Permission): Promise<void>;
+  /** Shows KerfL Screen in Finder, selected. False when Finder did not. */
+  showInFinder(): Promise<boolean>;
 }
 
-/** Why a permission is missing, by what is on record, when macOS itself does not say that it refuses. */
+/** Why a permission is missing, by what is on record. */
 const STANDINGS: Record<OnRecord, Standing> = { on: "stale", off: "refused", nothing: "never_asked" };
 
 const LAUNCH_SERVICES = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const TOOLS = { tccutil: "/usr/bin/tccutil", open: "/usr/bin/open", lsregister: LAUNCH_SERVICES };
 const TOOL_TIMEOUT_MS = 10_000;
-/** How long KerfL waits for the call that has macOS ask. macOS shows its window meanwhile, and the user may leave it open. */
-const ASK_MS = 1_500;
+/** How long KerfL waits for macOS to put KerfL Screen in the list. It took up to half a second on macOS 27.2. */
+const LISTED_MS = 1_500;
+const LOOK_AGAIN_MS = 100;
 
 /**
  * The real macOS. `tools` is a folder with stand-ins for its programs, for the checks that run a whole engine: what these
@@ -207,16 +229,31 @@ export class MacPrivacy implements PrivacyPort {
 
   async forget(permission: Permission): Promise<boolean> {
     // tccutil knows only apps that are registered, and macOS registers those in the Applications folders by itself.
-    const app = this.locate()?.replace(/\.app\/Contents\/MacOS\/[^/]+$/, ".app");
+    const app = this.app();
     if (app) await this.run("lsregister", "-f", app);
     return (await this.run("tccutil", "reset", KNOWN[permission].service, SCREEN_ID)).code === 0;
   }
 
-  /** The one that asks stays, so that its window does not go with it. */
-  async ask(permission: Permission): Promise<void> {
+  /**
+   * First without a window. When that added nothing, with macOS's public request, which adds the row only once its window is up:
+   * see `enlist` in mac/screen-helper.swift. The KerfL Screen that asks so stays, so that its window does not go with it.
+   */
+  async enlist(permission: Permission): Promise<OnRecord | null> {
     this.endAsking();
-    this.asker = new ScreenHelper(this.locate, this.isOwn);
-    await Promise.race([this.asker.call("ask", { permission }).catch(() => undefined), Bun.sleep(ASK_MS)]);
+    let row: OnRecord | null = null;
+    for (const op of ["enlist", "ask"]) {
+      this.asker ??= new ScreenHelper(this.locate, this.isOwn);
+      const asked = this.asker.call(op, { permission }, TOOL_TIMEOUT_MS).catch(() => undefined);
+      // The public request may last as long as the user leaves macOS's window open.
+      await (op === "ask" ? Promise.race([asked, Bun.sleep(LISTED_MS)]) : asked);
+      const until = Date.now() + LISTED_MS;
+      while ((row = await this.onRecord(permission, SCREEN_ID)) === "nothing" && Date.now() < until) await Bun.sleep(LOOK_AGAIN_MS);
+      if (hasRow(row)) {
+        if (op === "enlist") this.endAsking();
+        break;
+      }
+    }
+    return row;
   }
 
   endAsking(): void {
@@ -226,6 +263,16 @@ export class MacPrivacy implements PrivacyPort {
 
   async openSettings(permission: Permission): Promise<void> {
     await this.run("open", `x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?${KNOWN[permission].pane}`);
+  }
+
+  async showInFinder(): Promise<boolean> {
+    const app = this.app();
+    return app !== null && (await this.run("open", "-R", app)).code === 0;
+  }
+
+  /** The app that KerfL Screen's program is in. */
+  private app(): string | null {
+    return this.locate()?.replace(/\.app\/Contents\/MacOS\/[^/]+$/, ".app") ?? null;
   }
 
   private async run(tool: keyof typeof TOOLS, ...args: string[]): Promise<{ code: number | null; out: string }> {
@@ -281,7 +328,7 @@ export class Permissions {
       return null;
     }
     const known = this.notice(permission);
-    const about = known ?? { permission, since: this.now(), askedAt: null, isStuck: false, sessions: [], ...(await this.diagnose(permission, answer)) };
+    const about = known ?? { permission, since: this.now(), askedAt: null, sessions: [], ...(await this.diagnose(permission)) };
     // Another session may have run into it, the user clicked, or this session gone, while macOS was asked.
     const notice = this.notice(permission) ?? about;
     const session = this.store.getSession(sessionId);
@@ -291,11 +338,12 @@ export class Permissions {
   }
 
   /**
-   * Removes what macOS has on record for KerfL Screen and this permission, has it ask again and opens the list with the switch.
+   * Sees to it that KerfL Screen has a row for this permission that the user can switch on, and opens the list with it. An entry
+   * that no longer fits is removed first. When macOS adds no row, or does not say, it shows KerfL Screen in Finder as well.
    * @throws {Error} when macOS allows it by now, or KerfL Screen cannot be started.
    */
   async repair(permission: Permission): Promise<void> {
-    const repairing = this.repairing.get(permission) ?? this.askAnew(permission).finally(() => this.repairing.delete(permission));
+    const repairing = this.repairing.get(permission) ?? this.listAnew(permission).finally(() => this.repairing.delete(permission));
     this.repairing.set(permission, repairing);
     return repairing;
   }
@@ -315,9 +363,7 @@ export class Permissions {
       if (this.looking.has(permission) || this.repairing.has(permission)) continue;
       this.looking.add(permission);
       void this.check(permission)
-        .then((answer) => {
-          if (answer === "granted") this.works(permission);
-        })
+        .then((answer) => (answer === "granted" ? this.works(permission) : this.lookAtRows(permission)))
         .catch((error) => console.error(`[permission ${permission}]`, error))
         .finally(() => this.looking.delete(permission));
     }
@@ -331,23 +377,43 @@ export class Permissions {
     }
   }
 
-  private async askAnew(permission: Permission): Promise<void> {
+  private async listAnew(permission: Permission): Promise<void> {
     if (!this.notice(permission)) throw new Error("macOS allows this by now.");
     const answer = await this.check(permission);
     if (answer === "granted") return this.works(permission);
-    const found = await this.diagnose(permission, answer);
-    const isGone = await this.mac.forget(permission);
-    await this.mac.ask(permission);
+    const found = await this.diagnose(permission);
+    // Also one that is off, as it may be for another build: switched on, it would still not count.
+    if (found.standing !== "never_asked") await this.mac.forget(permission);
+    const row = await this.mac.enlist(permission);
     await this.mac.openSettings(permission);
+    // Finder comes last, so that the app to drag is in front.
+    const isInFinder = !hasRow(row) && (await this.mac.showInFinder());
     const notice = this.notice(permission);
-    if (notice) this.keep({ ...notice, ...found, askedAt: this.now(), isStuck: !isGone && found.standing !== "never_asked" });
+    if (notice) this.keep({ ...notice, ...found, askedAt: this.now(), row, isInFinder });
   }
 
-  private async diagnose(permission: Permission, answer: Answer): Promise<Pick<PermissionNotice, "standing" | "hasOldRow">> {
-    const hasOldRow = permission === "screen" && (await this.mac.onRecord(permission, OLD_SCREEN_ID)) === "on";
-    if (answer === "refused") return { standing: "refused", hasOldRow };
+  /** After the click the rows can still come and go: the user drags KerfL Screen into the list, or removes one. */
+  private async lookAtRows(permission: Permission): Promise<void> {
+    if ((this.notice(permission)?.askedAt ?? null) === null) return;
+    const row = await this.mac.onRecord(permission, SCREEN_ID);
+    // The user may have switched it on since macOS was asked.
+    if (row === "on" && (await this.check(permission)) === "granted") return this.works(permission);
+    const hasOldRow = await this.hasOldRow(permission);
+    // The notice may be gone, or the user have clicked again, while macOS was asked.
+    const notice = this.notice(permission);
+    if (!notice || (notice.row === row && notice.hasOldRow === hasOldRow) || this.repairing.has(permission)) return;
+    this.keep({ ...notice, row, hasOldRow, isInFinder: notice.isInFinder && !hasRow(row) });
+  }
+
+  /** By what is on record alone: macOS can answer "refused" for a switch that is on for another build too, as it does for Accessibility. */
+  private async diagnose(permission: Permission): Promise<Pick<PermissionNotice, "standing" | "hasOldRow">> {
+    const hasOldRow = await this.hasOldRow(permission);
     const record = await this.mac.onRecord(permission, SCREEN_ID);
     return { standing: record === null ? "unclear" : STANDINGS[record], hasOldRow };
+  }
+
+  private async hasOldRow(permission: Permission): Promise<boolean> {
+    return permission === "screen" && (await this.mac.onRecord(permission, OLD_SCREEN_ID)) === "on";
   }
 
   private async check(permission: Permission): Promise<Answer> {

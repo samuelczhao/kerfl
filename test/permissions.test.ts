@@ -14,11 +14,16 @@ import { type Answer, CHECK_EVERY_MS, isPermissionNote, listName, MacPrivacy, ty
 import { Store } from "../src/server/store.ts";
 import type { TurnRequest } from "../src/server/types.ts";
 
+const OWN = "app.kerfl.screen";
 const folder = mkdtempSync(join(tmpdir(), "kerfl-permissions-"));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const LIST = "“Screen & System Audio Recording”";
-const SWITCH = `System Settings then opens at ${LIST}: switch on KerfL Screen there.`;
+const OPENS = `and opens the list ${LIST} in System Settings. What to do there then stands here.`;
+const NOTICES = "KerfL notices by itself when KerfL Screen may take screenshots.";
+/** The words after the click, by what macOS has on record for KerfL Screen then. */
+const LISTED = `KerfL Screen is in the list ${LIST} in System Settings, switched off. Switch it on there. ${NOTICES}`;
+const NOT_LISTED = `KerfL Screen is not in the list ${LIST} in System Settings. Click Try again, and KerfL has macOS add it. ${NOTICES}`;
 
 /** A macOS whose answers and records a test sets, and a clock that stands still. */
 function setup(store = new Store(":memory:")) {
@@ -29,15 +34,28 @@ function setup(store = new Store(":memory:")) {
     /** Those whose switch is off. */
     off: [] as string[],
     letsForget: true,
+    /** Whether it adds KerfL Screen to the list, and whether Finder opens. */
+    lists: true,
+    hasFinder: true,
     done: [] as string[],
   };
+  const onRecord = async (_permission: Permission, id: string) => mac.yes && (mac.yes.includes(id) ? "on" : mac.off.includes(id) ? "off" : "nothing");
   const privacy: PrivacyPort = {
     check: async () => mac.answer,
-    onRecord: async (_permission, id) => mac.yes && (mac.yes.includes(id) ? "on" : mac.off.includes(id) ? "off" : "nothing"),
-    forget: async (permission) => (mac.done.push(`forget ${permission}`), mac.letsForget),
-    ask: async (permission) => void mac.done.push(`ask ${permission}`),
+    onRecord,
+    forget: async (permission) => {
+      mac.done.push(`forget ${permission}`);
+      if (mac.letsForget) Object.assign(mac, { yes: mac.yes && mac.yes.filter((id) => id !== OWN), off: mac.off.filter((id) => id !== OWN) });
+      return mac.letsForget;
+    },
+    enlist: async (permission) => {
+      mac.done.push(`enlist ${permission}`);
+      if (mac.lists) mac.off.push(OWN);
+      return onRecord(permission, OWN);
+    },
     endAsking: () => void mac.done.push("end asking"),
     openSettings: async (permission) => void mac.done.push(`settings ${permission}`),
+    showInFinder: async () => (mac.done.push("finder"), mac.hasFinder),
   };
   const clock = { now: 1_000_000 };
   const told: string[] = [];
@@ -52,20 +70,19 @@ function setup(store = new Store(":memory:")) {
   return { store, mac, clock, told, seen, permissions, session, look, views: () => permissionViews(store) };
 }
 
-test("each reason has its own words, which name the row that counts, and one button", async () => {
+test("each reason has its own words, which promise no row, and one button", async () => {
+  const OFF = "Screen Recording is switched off for KerfL Screen in macOS. Click Repair: KerfL removes that entry, has macOS add a new one, looks whether it is there,";
+  const STALE =
+    "Screen Recording is switched on for KerfL Screen, but macOS gave it to an older build and refuses this one. Switching it off and on does not help. " +
+    "Click Repair: KerfL removes the old entry, has macOS add a new one, looks whether it is there,";
   const cases: [Answer, string[] | null, string, string, string[]?][] = [
-    ["unknown", [], "macOS has not given KerfL Screen the permission Screen Recording yet. Click Ask macOS.", "Ask macOS"],
-    // As when macOS has a switch that is off on record and does not say by itself that it refuses.
-    ["unknown", [], "Screen Recording is switched off for KerfL Screen in macOS. Click Repair.", "Repair", ["app.kerfl.screen"]],
-    ["refused", [], "Screen Recording is switched off for KerfL Screen in macOS. Click Repair.", "Repair"],
-    [
-      "unknown",
-      ["app.kerfl.screen"],
-      "Screen Recording is switched on for KerfL Screen, but macOS gave it to an older build and refuses this one. Switching it off and on does not help. " +
-        "Click Repair: KerfL removes the old entry and has macOS ask again.",
-      "Repair",
-    ],
-    ["unknown", null, "macOS refuses KerfL Screen the permission Screen Recording and does not say why. Click Repair: KerfL removes what macOS has on record for KerfL Screen and has it ask again.", "Repair"],
+    ["unknown", [], "macOS has not given KerfL Screen the permission Screen Recording yet. Click Add to the list: KerfL has macOS add KerfL Screen, looks whether it is there,", "Add to the list"],
+    ["unknown", [], OFF, "Repair", [OWN]],
+    ["refused", [], OFF, "Repair", [OWN]],
+    ["unknown", [OWN], STALE, "Repair"],
+    // For Accessibility macOS answers so for a switch that is on for another build as well.
+    ["refused", [OWN], STALE, "Repair"],
+    ["unknown", null, "macOS refuses KerfL Screen the permission Screen Recording and does not say why. Click Repair: KerfL removes what macOS has on record for KerfL Screen, has macOS add it anew,", "Repair"],
   ];
   for (const [answer, yes, reason, label, off = []] of cases) {
     const { mac, permissions, session, views } = setup();
@@ -73,22 +90,25 @@ test("each reason has its own words, which name the row that counts, and one but
     const id = session();
     await permissions.failed(id, "screen");
     expect(views()).toEqual([
-      { permission: "screen", since: 1_000_000, text: "Let KerfL take screenshots of your apps", detail: `${reason} ${SWITCH}`, buttons: [{ label, action: "repair" }], sessions: [id] },
+      { permission: "screen", since: 1_000_000, text: "Let KerfL take screenshots of your apps", detail: `${reason} ${OPENS}`, buttons: [{ label, action: "repair" }], sessions: [id] },
     ]);
-    // Nothing is removed or asked before the user clicks.
+    // Nothing is removed, added or opened before the user clicks.
     expect(mac.done).toEqual([]);
   }
 });
 
-test("a row left from when KerfL Screen was inside KerfL.app is named as one that does not count, and is never removed", async () => {
-  const { mac, permissions, session, views } = setup();
+test("a row left from when KerfL Screen was inside KerfL.app is named as one that does not count while it is there, and is never removed", async () => {
+  const { mac, permissions, session, look, views } = setup();
   mac.yes = ["app.kerfl.KerfL"];
   await permissions.failed(session(), "screen");
   const oldRow = " The row KerfL there is from an older build and does not count.";
-  expect(views()[0]!.detail).toBe(`macOS has not given KerfL Screen the permission Screen Recording yet. Click Ask macOS. ${SWITCH}${oldRow}`);
+  expect(views()[0]!.detail).toEndWith(`${OPENS}${oldRow}`);
   await permissions.repair("screen");
-  expect(views()[0]!.detail).toContain(oldRow);
-  expect(mac.done).toEqual(["forget screen", "ask screen", "settings screen"]);
+  expect(views()[0]!.detail).toBe(`${LISTED}${oldRow}`);
+  expect(mac.done).toEqual(["enlist screen", "settings screen"]);
+  mac.yes = [];
+  await look();
+  expect(views()[0]!.detail).toBe(LISTED);
 });
 
 test("the list for Accessibility goes by the name it has on this macOS", () => {
@@ -102,11 +122,11 @@ test("the list for Accessibility goes by the name it has on this macOS", () => {
   expect(listName("screen", "27.2.0")).toBe("Screen & System Audio Recording");
 });
 
-test("the agent hears that the user was shown the repair, which row counts, and not to ask for it", async () => {
+test("the agent hears that the user was shown the repair, and to name no row and not to ask for it", async () => {
   const { permissions, session } = setup();
   const words = await permissions.failed(session(), "screen");
   expect(words).toStartWith("macOS does not let KerfL Screen take screenshots yet. KerfL has already shown the user why, with a button that repairs it");
-  expect(words).toContain('do not send them to System Settings: if they ask, the row that counts there is "KerfL Screen" under "Screen & System Audio Recording"');
+  expect(words).toContain("do not send them to System Settings yourself, as KerfL Screen may not be in the list there yet: if they ask, point them to that item.");
 });
 
 test("one notice shows on the lists of the sessions that ran into it and of their leads, and on no other", async () => {
@@ -124,34 +144,112 @@ test("one notice shows on the lists of the sessions that ran into it and of thei
   expect(views()).toEqual([]);
 });
 
-test("a click removes the old entry, has macOS ask and opens the list; the words then say what to do there", async () => {
+test("a click removes an entry that no longer fits, has macOS add a new one and opens the list; the words then name the row that is there", async () => {
   const { mac, permissions, session, views } = setup();
-  mac.yes = ["app.kerfl.screen"];
+  mac.yes = [OWN];
   await permissions.failed(session(), "screen");
   await Promise.all([permissions.repair("screen"), permissions.repair("screen")]);
-  expect(mac.done).toEqual(["forget screen", "ask screen", "settings screen"]);
+  expect(mac.done).toEqual(["forget screen", "enlist screen", "settings screen"]);
   expect(views()[0]).toMatchObject({
-    detail:
-      `System Settings opens at ${LIST}: switch on KerfL Screen there. macOS also shows a window that asks the same, and its button Open System Settings leads to that list too. ` +
-      "KerfL notices by itself when KerfL Screen is on.",
+    detail: LISTED,
     buttons: [
       { label: "Open System Settings", action: "settings" },
-      { label: "Ask again", action: "repair" },
+      { label: "Try again", action: "repair" },
     ],
   });
   await permissions.openSettings("screen");
   expect(mac.done.at(-1)).toBe("settings screen");
 });
 
-test("when macOS does not let KerfL remove the old entry, the user is told how to, and only then", async () => {
-  for (const [yes, isStuck] of [[["app.kerfl.screen"], true], [[], false]] as const) {
-    const { mac, permissions, session, views } = setup();
-    Object.assign(mac, { yes, letsForget: false });
-    await permissions.failed(session(), "screen");
-    await permissions.repair("screen");
-    const stuck = `macOS did not let KerfL remove the old entry. In System Settings at ${LIST}, select KerfL Screen, remove it with the minus button and click Ask again here.`;
-    expect(views()[0]!.detail === stuck).toBe(isStuck);
+test("whatever macOS answers, an entry that is there is replaced, as it may be for another build", async () => {
+  for (const answer of ["refused", "unknown"] as const) {
+    for (const entry of [{ off: [OWN] }, { yes: [OWN] }]) {
+      const { mac, permissions, session, views } = setup();
+      Object.assign(mac, { answer, ...entry });
+      await permissions.failed(session(), "screen");
+      await permissions.repair("screen");
+      expect(mac.done).toEqual(["forget screen", "enlist screen", "settings screen"]);
+      expect(views()[0]!.detail).toBe(LISTED);
+    }
   }
+});
+
+test("when macOS adds no row, KerfL Screen is shown in Finder last, and the words name that and no switch", async () => {
+  const { mac, permissions, session, look, views } = setup();
+  mac.lists = false;
+  await permissions.failed(session(), "screen");
+  await permissions.repair("screen");
+  expect(mac.done).toEqual(["enlist screen", "settings screen", "finder"]);
+  const drag =
+    `KerfL Screen is not in the list ${LIST} in System Settings. macOS did not add it. Drag it there from the Finder window that KerfL opened, or click + under the list and pick it. ` +
+    `Then switch it on. ${NOTICES}`;
+  expect(views()[0]!.detail).toBe(drag);
+  await look();
+  expect(views()[0]!.detail).toBe(drag);
+
+  // Without the Finder window the words do not name one either.
+  mac.hasFinder = false;
+  await permissions.repair("screen");
+  expect(views()[0]).toMatchObject({ detail: NOT_LISTED, buttons: [{ label: "Try again", action: "repair" }] });
+});
+
+test("the words follow the row when it comes and goes after the click, and one that is on for another build has to be removed", async () => {
+  const { mac, seen, permissions, session, look, views } = setup();
+  mac.lists = false;
+  await permissions.failed(session(), "screen");
+  await permissions.repair("screen");
+  const changes = seen.changes;
+  mac.off = [OWN];
+  await look();
+  await look();
+  expect([views()[0]!.detail, seen.changes]).toEqual([LISTED, changes + 1]);
+  mac.off = [];
+  await look();
+  expect(views()[0]!.detail).toBe(NOT_LISTED);
+  mac.yes = [OWN];
+  await look();
+  expect(views()[0]!.detail).toBe(
+    `KerfL Screen is switched on in the list ${LIST} in System Settings, but macOS gave that to an older build and refuses this one. Select it there, remove it with the minus button and click Try again here. ${NOTICES}`,
+  );
+});
+
+test("a switch that goes on while KerfL looks is not taken for one of another build", async () => {
+  const { mac, clock, permissions, session, look, views } = setup();
+  await permissions.failed(session(), "screen");
+  await permissions.repair("screen");
+  const answers: Answer[] = ["refused", "granted"];
+  Object.defineProperty(mac, "answer", { get: () => answers.shift() });
+  mac.yes = [OWN];
+  clock.now += 3000;
+  await look();
+  expect(views()).toEqual([]);
+});
+
+test("where macOS does not say what is in the list, the words say so and what to do in either case", async () => {
+  const { mac, store, permissions, session, look, views } = setup();
+  mac.yes = null;
+  await permissions.failed(session(), "screen");
+  await permissions.repair("screen");
+  expect(mac.done).toEqual(["forget screen", "enlist screen", "settings screen", "finder"]);
+  const open = `This macOS does not tell KerfL whether KerfL Screen is in the list ${LIST} in System Settings. If it is there, switch it on, and if it is on already, remove it with the minus button and click Try again. If it is not there,`;
+  expect(views()[0]!.detail).toBe(`${open} drag it there from the Finder window that KerfL opened, or click + under the list and pick it. ${NOTICES}`);
+
+  // A notice from a build that did not look yet: it claims nothing, and is right once KerfL has looked.
+  const { row: _row, isInFinder: _isInFinder, ...old } = store.listPermissionNotices()[0]!;
+  store.keepPermissionNotice(old);
+  expect(views()[0]!.detail).toBe(`KerfL has not looked yet whether KerfL Screen is in the list ${LIST} in System Settings. ${NOTICES}`);
+  Object.assign(mac, { yes: [], off: [] });
+  await look();
+  expect(views()[0]!.detail).toBe(NOT_LISTED);
+});
+
+test("when macOS does not let KerfL remove an entry for another build, the user is told how to", async () => {
+  const { mac, permissions, session, views } = setup();
+  Object.assign(mac, { yes: [OWN], lists: false, letsForget: false });
+  await permissions.failed(session(), "screen");
+  await permissions.repair("screen");
+  expect(views()[0]!.detail).toContain("Select it there, remove it with the minus button and click Try again here.");
+  expect(mac.done).not.toContain("finder");
 });
 
 test("after the click KerfL looks every time until it is on; then the notice goes, KerfL Screen is renewed and the sessions go on", async () => {
@@ -296,7 +394,7 @@ test("the notice outlasts a restart, and the morning report has it", async () =>
 });
 
 /** Stand-ins for KerfL Screen and macOS's programs. Each notes what it was asked in `log`, and `state` says what macOS answers. */
-function standIns(name: string, tccutil: string) {
+function standIns(name: string, tccutil: string, isOwn = async () => true) {
   const home = join(folder, name);
   const helper = join(home, "KerfL Screen.app", "Contents", "MacOS", "kerfl-screen");
   const tools = join(home, "tools");
@@ -309,7 +407,8 @@ function standIns(name: string, tccutil: string) {
   };
   program(
     helper,
-    `echo "helper starts" >> "${log}"
+    `trap '' TERM # so that it notes its end, which comes with that of its input
+echo "helper starts" >> "${log}"
 while read -r line; do
   id=$(sed -E 's/.*"id":([0-9]+).*/\\1/' <<< "$line"); op=$(sed -E 's/.*"op":"([a-z]+)".*/\\1/' <<< "$line")
   echo "helper $op" >> "${log}"
@@ -322,7 +421,7 @@ echo "helper ends" >> "${log}"`,
   for (const tool of ["open", "lsregister"]) program(join(tools, tool), `echo "${tool} $*" >> "${log}"`);
   writeFileSync(state, "unknown");
   const said = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
-  return { home, helper, state, said, mac: new MacPrivacy(() => helper, tools, async () => true) };
+  return { home, helper, state, said, mac: new MacPrivacy(() => helper, tools, isOwn) };
 }
 
 test("macOS's own programs are called for KerfL Screen's entry and the one permission only", async () => {
@@ -333,11 +432,13 @@ test("macOS's own programs are called for KerfL Screen's entry and the one permi
   expect(await mac.forget("screen")).toBe(true);
   await mac.openSettings("screen");
   await mac.openSettings("accessibility");
+  expect(await mac.showInFinder()).toBe(true);
   expect(said().filter((line) => !line.startsWith("helper"))).toEqual([
     `lsregister -f ${join(home, "KerfL Screen.app")}`,
     "tccutil reset ScreenCapture app.kerfl.screen",
     "open x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture",
     "open x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility",
+    `open -R ${join(home, "KerfL Screen.app")}`,
   ]);
 });
 
@@ -381,13 +482,33 @@ test("an older macOS, whose tccutil has no list, leaves it open whether there is
   expect(await mac.forget("screen")).toBe(false);
 });
 
-test("the KerfL Screen that asks stays until it is over, so that macOS's window does not go with it", async () => {
-  const { mac, said } = standIns("asking", "exit 0");
-  await mac.ask("screen" satisfies Permission);
-  expect(said()).toEqual(["helper starts", "helper ask"]);
-  mac.endAsking();
-  expect(said()).not.toContain("helper status");
-});
+/** A `tccutil` that has KerfL Screen on record as off once KerfL Screen was asked to do `op`, or never for null. */
+const listedAfter = (op: string | null) => `case "$*" in
+  *-b*) echo denied; exit 1 ;;
+  *) grep -qx "helper ${op}" "$(dirname "$0")/../log" && echo app.kerfl.screen || exit 1 ;;
+esac`;
+
+test("macOS is had to add KerfL Screen to the list without a window, and asked the public way only when that added nothing", async () => {
+  const asked = (said: string[]) => said.filter((line) => /^helper (enlist|ask|ends)/.test(line));
+  const quiet = standIns("quiet", listedAfter("enlist"));
+  expect(await quiet.mac.enlist("screen")).toBe("off");
+  await Bun.sleep(100);
+  expect(asked(quiet.said())).toEqual(["helper enlist", "helper ends"]);
+
+  // A Mac so busy that KerfL Screen takes long to start: that is no reason to have macOS open its window.
+  const busy = standIns("busy", listedAfter("enlist"), async () => (await Bun.sleep(1800), true));
+  expect(await busy.mac.enlist("screen")).toBe("off");
+  expect(asked(busy.said())).not.toContain("helper ask");
+
+  const [loud, never, older] = [standIns("loud", listedAfter("ask")), standIns("never", listedAfter(null)), standIns("older-list", "exit 64")];
+  expect(await Promise.all([loud, never, older].map(({ mac }) => mac.enlist("screen")))).toEqual(["off", "nothing", null]);
+  await Bun.sleep(100);
+  // The one that asked stays, so that macOS's window does not go with it.
+  for (const { said, mac } of [loud, never, older]) {
+    expect(asked(said())).toEqual(["helper enlist", "helper ask"]);
+    mac.endAsking();
+  }
+}, 15_000);
 
 test("a renewed KerfL Screen answers what it was asked before, and the next request goes to a new one", async () => {
   const { helper } = standIns("renew", "exit 0");

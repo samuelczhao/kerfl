@@ -424,8 +424,8 @@ const server = Bun.serve({
     },
 
     /**
-     * What the buttons of a missing macOS permission do: "repair" removes what macOS has on record for KerfL Screen and that
-     * permission and has it ask again, and "settings" opens System Settings at the switch.
+     * What the buttons of a missing macOS permission do: "repair" sees to it that KerfL Screen is in the list for that
+     * permission, switched off, and opens the list; "settings" only opens it.
      */
     "/api/permissions/:permission": {
       POST: handle(async (request) => {
