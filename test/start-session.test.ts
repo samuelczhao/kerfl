@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import type { Config } from "../src/server/config.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
-import { LEAD_GUIDANCE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { AccountIdentity, Driver, TurnRequest, Vendor } from "../src/server/types.ts";
 
@@ -89,17 +88,16 @@ test("another vendor's sub-session skips accounts that are logged out or out of 
   expect(error).toContain("Leave vendor out to start it on claude.");
 });
 
-test("leads are told to stay on the strong default, in their guidance and where they fill in the tool", async () => {
+test("an agent is told to stay on the strong default where it fills in the tool", async () => {
   const ctx = setup();
   const { result } = (await handleMcp(ctx.engine, ctx.store, ctx.session.id, { jsonrpc: "2.0", id: 1, method: "tools/list" })) as {
     result: { tools: { name: string; inputSchema: { properties: Record<string, { description: string }> } }[] };
   };
   const fields = result.tools.find((tool) => tool.name === "start_session")!.inputSchema.properties;
-  for (const text of [LEAD_GUIDANCE, fields.model!.description]) {
-    expect(text).toContain("plainly mechanical and easy to check");
-    expect(text).toContain("When unsure");
-    expect(text).toMatch(/never pick a weaker model on your own initiative to save usage/i);
-  }
+  const { description } = fields.model!;
+  expect(description).toContain("plainly mechanical and easy to check");
+  expect(description).toContain("When unsure");
+  expect(description).toMatch(/never pick a weaker model on your own initiative to save usage/i);
   expect(fields.model!.description).toContain("fable, opus, sonnet, haiku");
   expect(fields.vendor!.description).toContain("second opinion or a review");
 });

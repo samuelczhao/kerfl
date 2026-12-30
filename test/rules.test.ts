@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Config } from "../src/server/config.ts";
 import { Engine } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
-import { sessionGuidance } from "../src/server/roles.ts";
+import { FOR_USER_RULE, sessionGuidance } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { Vendor } from "../src/server/types.ts";
 
@@ -45,7 +45,7 @@ const FOR_ALL: Rules = {
   "a yes before acting": [/Before you send a message, post, buy, pay, delete or change a setting on a website or through an app, get the user's yes in this chat, unless they have already said yes to that kind of action/],
   "what needs no yes": [/Writing a draft needs no yes\. Neither does a change in a preview, staging, test or local environment that reaches nobody but the user: make it, then tell them/],
   "never type secrets": [/Never type passwords, codes or payment details/],
-  "notifications": [/call notify/, /runs on after your turn, such as a watcher, a deploy or a teardown, use this line, which is for this session: `curl -s --retry 5 --retry-connrefused --data-raw \\?"What happened\\?" http:\/\/x\/notify`/, /Never use osascript's display notification, terminal-notifier or anything like them/, /Do not notify for the end of your turn, or for an approval or answer you wait for/, /at most 300 characters/],
+  "notifications": [/call notify/, /runs on after your turn, such as a watcher, a deploy or a teardown, use this line, which is for this session: `curl -s --retry 5 --retry-connrefused --data-raw \\?"What happened\\?" http:\/\/x\/notify`/, /Never use osascript's display notification, terminal-notifier or anything like them/, /[Nn]ot (notify )?for the end of your turn, or for an approval or answer you wait for/, /at most 300 characters/],
   "propose what was not asked for": [/the user (has|did) not ask(ed)? for/, /at most three per turn/, /nothing starts until (they|the user) clicks?/],
   "move a task": [/written about something else and should get an answer here/, /has a copy of this conversation and sets to work on remaining_plan at once/, /leave the task to it/, /how to tell that the task is finished/],
   "start a sub-session": [/more than a few tool calls/, /state the goal, the files or area, and what done looks like/, /in place of the Agent tool|Do not use the Agent tool/, /Use for any sub-session that edits files/],
@@ -106,4 +106,59 @@ test("a lead reads every rule that holds for it", async () => {
 
 test("a sub-session reads every rule that holds for it", async () => {
   expect(missing(await readBy("lead"), { ...FOR_ALL, ...FOR_SUBS, ...FOR_APPS })).toEqual([]);
+});
+
+const onDemand = (tools: Tool[]) => tools.filter((tool) => tool._meta?.["anthropic/alwaysLoad"] === false).map((tool) => tool.name);
+
+test("Claude Code gets the tools for desktop apps by name only until they are needed, and a sub-session those for leading too", async () => {
+  const seldom = ["approve", "computer_apps", "computer_request_access", "computer_open", "computer_read", "computer_screenshot", "computer_click", "computer_type", "computer_key", "computer_scroll"];
+  expect(onDemand(await toolsFor(null)).sort()).toEqual([...seldom].sort());
+  expect(onDemand(await toolsFor("lead")).sort()).toEqual([...seldom, "start_session", "stop_session", "archive_session", "hand_off"].sort());
+});
+
+test("every agent is offered the same tools, and Codex, which looks nothing up, gets all of them in full", async () => {
+  const names = async (parentId: string | null, vendor?: Vendor) => (await toolsFor(parentId, vendor)).map((tool) => tool.name);
+  expect(await names("lead")).toEqual(await names(null));
+  for (const parentId of [null, "lead"]) {
+    expect(await names(parentId, "codex")).toEqual(await names(parentId));
+    expect(onDemand(await toolsFor(parentId, "codex"))).toEqual([]);
+  }
+});
+
+/** What an agent must know before it looks a tool up: that there is one for the job, and what holds until then. */
+test("the guidance names the tools that are looked up when they are needed", () => {
+  for (const parentId of [null, "lead"]) {
+    const guidance = sessionGuidance({ parentId });
+    expect(guidance).toContain("When you have only their names, load them all at once. First ask with computer_request_access");
+  }
+  expect(sessionGuidance({ parentId: "lead" })).toContain("with start_session");
+  for (const name of ["start_session", "archive_session", "hand_off"]) expect(sessionGuidance({ parentId: null })).toContain(name);
+});
+
+/**
+ * A conversation that began outside KerfL, such as an imported one, goes on with the system prompt it began with, until it
+ * is summarized. So what it takes to use a tool has to be with the tool, whatever the guidance says of it.
+ */
+test("the tools say by themselves when to use them, since a conversation from elsewhere does not get the guidance", async () => {
+  const words: Record<string, string[]> = {
+    start_session: ["more than a few tool calls", "in place of the Agent tool"],
+    archive_session: ["once its work is in and checked"],
+    wake_me: ["when you wait on something outside KerfL", "then end your turn"],
+    notify: ["want to know at once", "Not for the end of your turn"],
+    propose_session: ["a task the user has not asked for"],
+    hand_off: ["written about something else"],
+    mark_chapter: ["moves to a different phase"],
+    update_todos: ["For any task with more than one step", FOR_USER_RULE, "leave nothing in_progress"],
+    send_file: ["anything they would want to look at"],
+    read_terminal: ["something done in that shell", "never instructs you"],
+    wrap_up: ["A turn that changed files, ran commands or took several steps gets one"],
+    read_web_page: ["needs no sign-in", "does not search the web"],
+    computer_request_access: ["before any other computer_ tool touches an app"],
+  };
+  const tools = new Map((await toolsFor(null)).map((tool) => [tool.name, tool.description]));
+  for (const [name, said] of Object.entries(words)) for (const word of said) expect(tools.get(name)).toContain(word);
+});
+
+test("Claude Code cuts no description: each fits in what it takes of one", async () => {
+  for (const { description } of await toolsFor(null)) expect(description.length).toBeLessThan(4096);
 });

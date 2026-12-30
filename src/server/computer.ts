@@ -385,7 +385,7 @@ export const COMPUTER_TOOLS = [
     name: "computer_read",
     description:
       "Read an allowed app's windows as text through macOS accessibility: each element's kind, words and an id such as e12. " +
-      "It works while the app is behind other windows and is the best way to read messages, lists and forms. " +
+      "It works while the app is behind other windows and is the best way to read messages, lists and forms: prefer reading and element ids over screenshots and pixels. " +
       "Pass an element id to computer_click or computer_type to act on it. The @x,y after an element is in screen points, not screenshot pixels.",
     inputSchema: {
       type: "object",

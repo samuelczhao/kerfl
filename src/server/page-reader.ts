@@ -33,22 +33,21 @@ const ACTING = new Set<string>(["click", "type", "press"]);
 export const PAGE_TOOL = {
   name: PAGE_TOOL_NAME,
   description:
-    "Read a web page that needs no sign-in, in one call and without the user's Chrome: returns its text as Markdown, main content first. " +
-    "It uses the site's own Markdown if there is one, else the page's HTML, and runs the page's scripts in a browser without a window when it needs them. " +
+    "Read a web page that needs no sign-in, without the user's Chrome: returns its text as Markdown, main content first, and runs the page's scripts when it needs them. " +
     "It keeps no cookies or sign-ins, and does not get past a refusal, a robot check or a sign-in page: it then says that the page needs the user's Chrome. It does not search the web. " +
     "On pages served from this computer, such as your dev server at http://localhost:3000, it also clicks, types and takes screenshots with steps. Each call opens the page afresh, so give all the steps in one call.",
   inputSchema: {
     type: "object",
     properties: {
-      url: { type: "string", description: "The full address, with http or https. On this computer: localhost and a port." },
-      from: { type: "integer", minimum: 0, description: "Where in the text to start, to go on reading a long page: the reply says which number comes next." },
+      url: { type: "string", description: "The full address, with http or https." },
+      from: { type: "integer", minimum: 0, description: "Where in the text to start, to go on with a long page: the reply says which number comes next." },
       max_chars: { type: "integer", description: `How much text to return at most. Defaults to ${DEFAULT_CHARS}, at most ${MOST_CHARS}.` },
-      whole_page: { type: "boolean", description: "Also return menus, sidebars and footers, which are left out otherwise." },
-      run_scripts: { type: "boolean", description: "Run the page's scripts also when its text seems complete without them. Set it when something you expect is missing." },
+      whole_page: { type: "boolean", description: "Also return menus, sidebars and footers." },
+      run_scripts: { type: "boolean", description: "Run the page's scripts in any case. Set it when something you expect is missing." },
       steps: {
         type: "array",
         maxItems: MAX_STEPS,
-        description: "Only for pages served from this computer: what to do there, in order. The text returned is what the page shows after the last step.",
+        description: "Only for pages served from this computer, in order. The text returned is what the page shows after the last step.",
         items: {
           type: "object",
           properties: {

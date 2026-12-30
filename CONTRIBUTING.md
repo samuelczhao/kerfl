@@ -43,6 +43,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Keys that `config.json` only names: looking them up, and keeping them out of what a CLI prints | `src/server/secrets.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
+| What agents are told in every session. `test/rules.test.ts` lists each rule: say it in fewer words, but keep it | `src/server/roles.ts`, and the tools' own descriptions |
 | A sub-session's finish line: its terms, its rounds and what counts as met | `src/server/finish-line.ts` |
 | The review of a sub-session's work: what the reviewer is asked, and how its verdict is read | `src/server/review.ts` |
 | Archiving finished sub-sessions: when one's work is over, and what keeps it in the list | `src/server/tidy.ts` |
