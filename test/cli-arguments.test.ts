@@ -107,6 +107,14 @@ const terminalRequest: TerminalRequest = {
 
 const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!;
 
+test("only a turn whose agent knows no tools of the user's yet, and a side question, begins before their servers have connected", async () => {
+  const waits = async (overrides: Partial<TurnRequest>) => (await runOf(claudeDriver, overrides)).env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS ?? "for all";
+  expect(await waits({ nativeSessionId: null })).toBe("0");
+  expect(await waits({ nativeSessionId: "native-1", forkNative: true, planOnly: true })).toBe("0");
+  expect(await waits({ nativeSessionId: "native-1" })).toBe("for all");
+  expect(await waits({ nativeSessionId: "native-1", forkNative: true })).toBe("for all");
+});
+
 test("KerfL's own tools are loaded from the start, in a turn, a side question and the terminal", async () => {
   const toolServerUrl = "http://127.0.0.1:1/mcp/s1";
   const terminal = claudeTerminalCommand({ ...terminalRequest, toolServerUrl });

@@ -284,6 +284,34 @@ test("the context is measured against the point where Claude Code says it compac
   expect(windows).toEqual([null, 367_000, 1_000_000]);
 });
 
+test("browser tools that are still starting when the turn begins are asked about with each reply until that is known", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const push = (line: object) => stream.push(JSON.stringify(line));
+  const begins = (status: string) => push({ type: "system", subtype: "init", mcp_servers: [{ name: "kerfl", status: "connected" }, { name: "kerfl-chrome", status }] });
+  const reply = () => push({ type: "stream_event", event: { type: "message_start" } });
+  const answer = (status: string) => push({ type: "control_response", response: { subtype: "success", request_id: "kerfl-servers", response: { mcpServers: [{ name: "slow", status: "failed" }, { name: "kerfl-chrome", status }] } } });
+  const told = () => events.filter((event) => event.type === "no_browser_tools").length;
+
+  begins("connected");
+  reply();
+  expect(stream.takeServersRequest()).toBeNull();
+
+  begins("pending");
+  expect(stream.takeServersRequest()).toBeNull();
+  reply();
+  expect(JSON.parse(stream.takeServersRequest()!)).toEqual({ type: "control_request", request_id: "kerfl-servers", request: { subtype: "mcp_status" } });
+  expect(stream.takeServersRequest()).toBeNull();
+  answer("pending");
+  reply();
+  expect(stream.takeServersRequest()).not.toBeNull();
+  expect(told()).toBe(0);
+  answer("failed");
+  expect(told()).toBe(1);
+  reply();
+  expect(stream.takeServersRequest()).toBeNull();
+});
+
 test("a compaction is reported with its sizes, and the context shrinks to the size after it", () => {
   const events: AgentEvent[] = [];
   const stream = new ClaudeStream((event) => events.push(event));
