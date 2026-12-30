@@ -56,6 +56,8 @@ export class ModelPicker {
   private view: PickerView | null = null;
   /** Set while the engine is asked: for the list it has, or to have the gateway asked again. */
   private reading: "kept" | "again" | null = null;
+  /** Counts the questions to the engine, of which only the answer to the last is shown. */
+  private reads = 0;
   /** The entries on screen in order, by what each picks; null is "Other…". */
   private rows: { value: string | null; row: HTMLElement }[] = [];
   private active = 0;
@@ -139,12 +141,18 @@ export class ModelPicker {
     this.menu.showPopover();
     this.search.focus();
     void this.read(false);
+    this.startOver();
+  }
+
+  /** Goes back to the top, on the entry that is picked now, so that Return by itself changes nothing. */
+  private startOver(): void {
     this.activate(Math.max(0, this.rows.findIndex(({ value }) => value === this.view!.picked)));
     this.list.scrollTop = 0;
   }
 
   private async read(again: boolean): Promise<void> {
     const view = this.view!;
+    const turn = ++this.reads;
     this.reading = again ? "again" : "kept";
     this.draw();
     const answer = await this.actions.read(view.accountId, again).catch((error): ModelList => {
@@ -153,14 +161,17 @@ export class ModelPicker {
     });
     known.set(view.accountId, answer);
     // Closed meanwhile, or opened again, which reads for itself.
-    if (this.view !== view) return;
+    if (this.view !== view || this.reads !== turn) return;
     this.reading = null;
     this.draw();
+    // What was typed before the list came fitted nothing until now, so that "Other…" was all there was to pick.
+    if (this.rows[this.active]!.value === null && this.search.value.trim()) this.narrow();
   }
 
   /** Shows what fits what the user typed, with the first of it ready to be picked. */
   private narrow(): void {
     this.draw();
+    if (!this.search.value.trim()) return this.startOver();
     this.activate(0);
     this.list.scrollTop = 0;
   }
@@ -201,18 +212,19 @@ export class ModelPicker {
     const { gateway, accountId } = this.view!;
     const { models, readAt, problem } = known.get(accountId) ?? { models: [], readAt: null, problem: null };
     this.heads.hidden = models.length === 0;
+    const asking = this.reading === "again" || (this.reading !== null && models.length === 0);
     const count = listed === null ? `${models.length} models take tools` : `${listed} of ${models.length} models that take tools`;
     this.search.placeholder = models.length > 0 ? `Search the models of ${gateway}` : "Search";
-    this.says.textContent = this.reading === "again" || (this.reading && models.length === 0)
+    this.says.textContent = asking
       ? `Asking ${gateway} for its models…`
       : models.length === 0
         ? `The models of ${gateway} could not be listed: ${problem}. Other… takes any name.`
         : problem
           ? `${count}. This list is from ${clock(readAt!)}; a newer one could not be had: ${problem}.`
           : `${count}. Read at ${clock(readAt!)}.`;
-    this.says.classList.toggle("trouble", problem !== null && this.reading === null);
+    this.says.classList.toggle("trouble", problem !== null && !asking);
     this.again.textContent = models.length === 0 ? "Try again" : "Read again";
-    this.again.disabled = this.reading !== null;
+    this.again.disabled = asking;
   }
 
   private group(title: string, rows: HTMLElement[]): HTMLElement {

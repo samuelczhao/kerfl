@@ -614,7 +614,8 @@ function showPicked(button: HTMLButtonElement, { own, picked }: PickerView): voi
   const { label } = own.find(({ value }) => value === picked)!;
   if (button.textContent === label) return;
   button.textContent = label;
-  button.ariaLabel = `Model: ${label}`;
+  // The button cuts a long name short when the window is narrow.
+  button.title = button.ariaLabel = `Model: ${label}`;
 }
 
 const readModels = (accountId: string, again: boolean) => api<ModelList>(`/api/accounts/${encodeURIComponent(accountId)}/models`, again ? "POST" : "GET");

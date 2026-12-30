@@ -2091,6 +2091,10 @@ async function models({ page, store, check, has, gone, run, open, reload, standI
   await page.keyboard.press("Enter");
   await says("360 models take tools.");
   check("the session's model now stands on top too, once, and is the one marked", (await ids()).slice(0, 5).join() === "Default (made-up/large),made-up/large,made-up/small,birch/mini-2,acorn/base-1" && (await ids()).filter((id) => id === "birch/mini-2").length === 1 && (await active()) === "birch/mini-2", (await ids()).slice(0, 5));
+  await search.fill("acorn");
+  const first = await active();
+  await search.fill("");
+  check("with the search box emptied, Return would leave the model as it is", first === "acorn/base-1" && (await active()) === "birch/mini-2", [first, await active()]);
   await page.keyboard.press("Escape");
   check("Escape closes the menu and picks nothing", (await isClosed()) && session().model === "birch/mini-2");
   await page.click("#model-button");
@@ -2161,8 +2165,10 @@ async function unlisted({ page, store, check, has, gone, run, open, standIn, pic
   await until(() => standIn.asked.length === 2);
   check("the next opening asks the gateway once more", standIn.asked.length === 2, standIn.asked.length);
   standIn.refuses = null;
+  await page.locator(`${MENU} .model-search`).fill("cedar pro 2");
+  const before = await ids();
   await page.locator(`${MENU} .model-foot button`, { hasText: "Try again" }).click();
-  check("and Try again brings the list once it can be had", (await has(`${MENU} .model-says`, "360 models take tools.")) && (await ids()).length === 362);
+  check("and Try again brings the list once it can be had, with what was typed meanwhile ready to pick", (await has(`${MENU} .model-says`, "2 of 360 models that take tools.")) && before.join() === "Other…" && (await has(`${MENU} .model-row.active .model-id`, "cedar/pro-2")), [before, await ids()]);
 }
 
 /** Twenty seconds of silence as a WAV file, which both browsers play. */
