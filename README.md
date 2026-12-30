@@ -658,6 +658,10 @@ Each session has an access level, set from the menu under the message box:
 | Edit freely | Edits files without asking; asks before commands. |
 | Full access | Never asks. |
 
+⇧Tab in the message box steps through Ask first, Edit freely, Plan first and Auto. What sets the agent to work right
+after a change, such as a message, a yes on a card or Retry, waits until the engine has the new level. When the engine did
+not take it, nothing starts, and a message stays in the box.
+
 Auto is Claude Code's auto mode (`--permission-mode auto`): a classifier judges each action against the rules
 in `AUTO_MODE_SETTINGS` in `src/server/drivers/claude.ts`, passed with `--settings`, on top of Claude Code's
 built-in rules. When it blocks something, the agent says what was blocked and waits for you to say go ahead. The

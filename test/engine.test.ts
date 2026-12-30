@@ -8,7 +8,7 @@ import { Engine, type AdoptingDriver, type EngineOptions, type UiEvent } from ".
 import { handleMcp } from "../src/server/mcp.ts";
 import { FOR_USER_RULE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
-import type { Driver, Session, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
+import type { Access, Driver, Session, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
 
 const config: Config = {
   port: 0,
@@ -823,6 +823,23 @@ test("changing a session's access during a turn is passed to the running agent a
   ctx.store.updateSession(ctx.session.id, { access: "ask" });
   ctx.engine.accessChanged(ctx.session.id);
   expect(applied).toEqual(["auto"]);
+});
+
+test("the pages that show a session hear of each change to its level in the order the changes were made", () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  const heard: [Access, number][] = [];
+  ctx.engine.subscribe(ctx.session.id, (event) => event.kind === "state" && heard.push([event.session.access, event.n!]));
+  for (const access of ["auto", "ask"] as const) ctx.engine.changeSettings(ctx.session.id, { access });
+  const now = ctx.engine.eventCount(ctx.session.id);
+  expect(heard).toEqual([["auto", now - 1], ["ask", now]]);
+});
+
+test("a session's events are counted on from above after a restart, so an open page does not take the new engine's for old ones", async () => {
+  const ctx = setup(() => reply("done", "claude-native"));
+  for (let changes = 0; changes < 3; changes++) ctx.engine.sessionChanged(ctx.session.id);
+  await Bun.sleep(5);
+  const after = new Engine(ctx.store, config, {});
+  expect(after.eventCount(ctx.session.id)).toBeGreaterThan(ctx.engine.eventCount(ctx.session.id));
 });
 
 test("a page opened mid-turn gets the turn's text and steps so far, including a step still running", async () => {

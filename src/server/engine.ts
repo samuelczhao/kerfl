@@ -314,7 +314,7 @@ function agentQuestions(input: unknown): AgentQuestion[] | undefined {
   }));
 }
 
-/** What an open page is told about a session. Each one carries `n`, its place in the session's stream since the engine started. */
+/** What an open page is told about a session. Each one carries `n`, its place in the session's stream, which goes up across restarts too. */
 export type UiEvent = (
   | { kind: "message"; message: Message }
   | { kind: "approval"; request: ApprovalRequest }
@@ -558,6 +558,11 @@ export class Engine {
   private readonly accessSetters = new Map<string, (access: Access) => boolean>();
   private readonly live = new Map<string, AgentEvent[]>();
   private readonly eventCounts = new Map<string, number>();
+  /**
+   * Where the counts of events start: the time in ms, which is above any count from before a restart. A page that was open
+   * meanwhile compares the two, and from a lower count it would take what the new engine answers for old news.
+   */
+  private readonly firstEventCount = Date.now();
   /** For a running turn whose agent can read more input, hands it another user message. */
   private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
   /** The messages handed into each running attempt, oldest first. */
@@ -967,8 +972,7 @@ export class Engine {
         const now = this.store.getSession(sessionId);
         if (!title || !now || now.title !== standIn) return;
         this.store.updateSession(sessionId, { title });
-        this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session: this.store.requireSession(sessionId) });
-        this.changed();
+        this.sessionChanged(sessionId);
       })
       .catch((error) => console.error(`[${sessionId}] title`, error));
   }
@@ -1375,7 +1379,7 @@ export class Engine {
   changeSettings(sessionId: string, patch: { access?: Access; model?: string | null; effort?: Effort | null; title?: string }): Session {
     const updated = this.askWithoutAuto(this.store.updateSession(sessionId, patch));
     if (patch.access) this.accessChanged(sessionId);
-    this.changed();
+    this.sessionChanged(sessionId);
     return updated;
   }
 
@@ -3249,7 +3253,7 @@ export class Engine {
 
   /** The `n` of the last event sent for a session, so a page that loads the session now can skip what it already has. */
   eventCount(sessionId: string): number {
-    return this.eventCounts.get(sessionId) ?? 0;
+    return this.eventCounts.get(sessionId) ?? this.firstEventCount;
   }
 
   /**
@@ -3304,7 +3308,13 @@ export class Engine {
     this.accessSetters.get(sessionId)?.(this.store.requireSession(sessionId).access);
   }
 
-  /** Tells every open page that a session changed outside a turn, such as a rename. */
+  /** Tells every open page that a session's title or settings changed, and the pages that show it what they are now. */
+  sessionChanged(sessionId: string): void {
+    this.emit(sessionId, { kind: "state", running: this.isRunning(sessionId), session: this.store.requireSession(sessionId) });
+    this.changed();
+  }
+
+  /** Tells every open page that something changed outside a turn, such as the state of a sign-in. */
   notifyChanged(): void {
     this.changed();
   }

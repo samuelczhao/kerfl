@@ -432,7 +432,7 @@ addEventListener("resize", closeContextMenu);
 async function setArchived(sessionId: string, archived: boolean): Promise<void> {
   try {
     const updated = await api<Session>(`/api/sessions/${sessionId}/archive`, "POST", { archived });
-    if (current?.id === sessionId) current = updated;
+    if (current?.id === sessionId) current = { ...current, archivedAt: updated.archivedAt };
     renderControls();
     await refresh();
   } catch (error) {
@@ -611,7 +611,76 @@ function renderSelects(): void {
   const auto = accessSelect.querySelector<HTMLOptionElement>('option[value="auto"]')!;
   auto.disabled = status?.hasAuto === false;
   auto.textContent = auto.disabled ? "Auto (not on this account)" : "Auto";
-  if (current) accessSelect.value = current.access;
+  showAccess();
+}
+
+/** The access levels picked in this page that the engine does not hold yet, by session. `problem` ends with why it did not take one, or null. */
+const accessPicks = new Map<string, { access: Session["access"]; problem: Promise<string | null> }>();
+
+/** The level the menu shows for the open session: the last one picked, or else the one the engine holds. */
+function shownAccess(): Session["access"] | undefined {
+  return current ? (accessPicks.get(current.id)?.access ?? current.access) : undefined;
+}
+
+function showAccess(): void {
+  const access = shownAccess();
+  if (access) accessSelect.value = access;
+}
+
+/**
+ * Waits until the engine holds the level picked for a session, so that what is started next does not run on another.
+ * @throws {Error} when the engine did not take it.
+ */
+async function accessHeld(sessionId: string): Promise<void> {
+  const problem = await accessPicks.get(sessionId)?.problem;
+  if (problem) throw new Error(`Nothing was started, because the access level could not be changed. ${problem}`);
+}
+
+/**
+ * Asks the engine for something that sets an agent to work for a session, or lets it go on, once the engine holds the level
+ * picked there. All that the page has for that goes through here, or waits with `accessHeld` itself. Stopping does not wait.
+ * @throws {Error} when the engine did not take the level, or refused what was asked.
+ */
+async function setToWork<T>(sessionId: string, path: string, payload?: unknown): Promise<T> {
+  await accessHeld(sessionId);
+  return api<T>(`/api/sessions/${sessionId}/${path}`, "POST", payload);
+}
+
+/** Sets the open session's access level. */
+function pickAccess(access: Session["access"]): void {
+  if (!current) return;
+  const { id } = current;
+  const underWay = accessPicks.get(id);
+  if (underWay) underWay.access = access;
+  else {
+    const pick = { access, problem: Promise.resolve<string | null>(null) };
+    accessPicks.set(id, pick);
+    pick.problem = sendAccess(id, pick);
+  }
+  showAccess();
+}
+
+/**
+ * Sends a session's picked level, and again when another was picked meanwhile. One request at a time, so that an earlier
+ * pick can never reach the engine after a later one and leave the session on a level the menu does not show. Returns why the
+ * engine did not take one, or null.
+ */
+async function sendAccess(id: string, pick: { access: Session["access"] }): Promise<string | null> {
+  try {
+    let sent: Session["access"];
+    do {
+      sent = pick.access;
+      await changeSession(id, { access: sent });
+    } while (pick.access !== sent);
+    return null;
+  } catch (error) {
+    const title = app.sessions.find((session) => session.id === id)?.title;
+    tellProblem(`The access level${current?.id === id || !title ? "" : ` of “${title}”`} could not be changed. ${errorText(error)}`);
+    return errorText(error);
+  } finally {
+    accessPicks.delete(id);
+    renderControls();
+  }
 }
 
 /** Says under the account picked for a new session what is different there, before the first prompt goes out. */
@@ -652,7 +721,7 @@ function showAlwaysAllowed(tools: string[]): void {
 
 async function askAgainFor(tool: string): Promise<void> {
   if (!current) return;
-  accessSelect.value = current.access;
+  showAccess();
   try {
     await api(`/api/sessions/${current.id}/always-allowed/${encodeURIComponent(tool)}`, "DELETE");
     note(`${toolTitle(tool)} is no longer always allowed here.`);
@@ -729,6 +798,7 @@ function renderControls(): void {
   effortSelect.disabled = !current;
   accessSelect.disabled = !current;
   renderSelects();
+  renderAskingReasons();
   renderWorking();
   renderUsageBanner();
   renderQueue();
@@ -753,10 +823,25 @@ async function finishRename(save: boolean): Promise<void> {
   if (save && current && name && name !== current.title) await patchSession({ title: name });
 }
 
-async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "effort" | "access">>): Promise<void> {
+/** How many of the engine's events for the open session came before `current` was read. */
+let currentAsOf = 0;
+
+/** Takes a newer copy of the open session. One of another session, or one from before what the page has, is left out. */
+function takeSession(session: Session, asOf: number): void {
+  if (session.id !== current?.id || asOf < currentAsOf) return;
+  current = session;
+  currentAsOf = asOf;
+}
+
+async function changeSession(id: string, patch: Partial<Pick<Session, "title" | "model" | "effort" | "access">>): Promise<void> {
+  const { eventCount, ...session } = await api<Session & Pick<SessionDetail, "eventCount">>(`/api/sessions/${id}`, "PATCH", patch);
+  takeSession(session, eventCount);
+}
+
+async function patchSession(patch: Partial<Pick<Session, "title" | "model" | "effort">>): Promise<void> {
   if (!current) return;
   try {
-    current = await api<Session>(`/api/sessions/${current.id}`, "PATCH", patch);
+    await changeSession(current.id, patch);
   } catch (error) {
     note(errorText(error));
   }
@@ -1085,8 +1170,9 @@ function recallKey(event: KeyboardEvent): boolean {
 async function retryTurn(button: HTMLButtonElement): Promise<void> {
   if (!current) return;
   button.disabled = true;
+  const { id } = current;
   try {
-    await api(`/api/sessions/${current.id}/retry`, "POST");
+    await setToWork(id, "retry");
   } catch (error) {
     button.disabled = false;
     note(errorText(error));
@@ -1798,30 +1884,46 @@ function renderApprovals(): void {
   approvalsEl.replaceChildren(
     ...approvals.map((request) => {
       const card = approvalCard(request);
-      if (request.questions || request.plan !== undefined) return card;
-      const mode = current && !request.allowLabel ? ASKING_MODES[current.access] : undefined;
-      if (mode) {
-        const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
-        card.append(why);
-        if (account(current!.accountId)?.hasAuto === false) return card;
-        const useAuto = el("button", "link-button", "Use Auto mode");
-        useAuto.type = "button";
-        useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
-        useAuto.addEventListener("click", () => {
-          accessSelect.value = "auto";
-          void patchSession({ access: "auto" }).then(renderApprovals);
-        });
-        why.append(useAuto);
-      }
+      card.dataset.approval = request.id;
       return card;
     }),
   );
   renderControls();
 }
 
+/**
+ * Says on each step that waits for a yes why the session asks at all, by the level it is on now. Only that line is drawn
+ * again when the level or the account changes, so that an answer being typed on a card beside it stays.
+ */
+function renderAskingReasons(): void {
+  for (const request of approvals) {
+    const card = approvalsEl.querySelector<HTMLElement>(`[data-approval="${request.id}"]`);
+    if (!card || request.questions || request.plan !== undefined || request.allowLabel) continue;
+    const shown = card.querySelector(".approval-why");
+    const reason = askingReason();
+    if (reason && shown?.isEqualNode(reason)) continue;
+    shown?.remove();
+    if (reason) card.append(reason);
+  }
+}
+
+/** The line that says which level has the open session ask, with a way to Auto where its account has that; null on any other level. */
+function askingReason(): HTMLElement | null {
+  const mode = current ? ASKING_MODES[current.access] : undefined;
+  if (!mode) return null;
+  const why = el("p", "approval-why", `This session is in ${mode} mode, so it asks before steps like this. `);
+  if (account(current!.accountId)?.hasAuto === false) return why;
+  const useAuto = el("button", "link-button", "Use Auto mode");
+  useAuto.type = "button";
+  useAuto.title = "Let safe steps run without asking, from now on in this session. Auto still asks before production changes or spending money.";
+  useAuto.addEventListener("click", () => pickAccess("auto"));
+  why.append(useAuto);
+  return why;
+}
+
 async function answerApproval(request: ApprovalRequest, decision: ApprovalDecision, extra: { answers?: Record<string, string>; message?: string } = {}): Promise<void> {
   try {
-    await api(`/api/sessions/${request.sessionId}/approvals/${request.id}`, "POST", { decision, ...extra });
+    await setToWork(request.sessionId, `approvals/${request.id}`, { decision, ...extra });
   } catch (error) {
     tellProblem(error);
   }
@@ -2100,7 +2202,7 @@ function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>, sessionI
     const answer = (action: "start" | "dismiss") => async () => {
       foot.querySelectorAll("button").forEach((button) => (button.disabled = true));
       try {
-        await api(`/api/sessions/${sessionId}/items/${item.id}`, "POST", { action });
+        await setToWork(sessionId, `items/${item.id}`, { action });
       } catch (error) {
         foot.querySelectorAll("button").forEach((button) => (button.disabled = false));
         tellProblem(error);
@@ -2562,7 +2664,7 @@ async function answerNextStep(sessionId: string, text: string, box: HTMLElement)
 async function sendAnswer(sessionId: string, text: string): Promise<boolean> {
   if (sessionId === current?.id) toBottom();
   try {
-    await api(`/api/sessions/${sessionId}/messages`, "POST", { text, attachments: [] });
+    await setToWork(sessionId, "messages", { text, attachments: [] });
     return true;
   } catch (error) {
     tellProblem(error);
@@ -3104,7 +3206,7 @@ function onUiEvent(event: UiEvent): void {
     }
   } else if (event.kind === "state") {
     const finished = running && !event.running;
-    current = event.session;
+    takeSession(event.session, event.n ?? currentAsOf);
     running = event.running;
     if (event.since) workingSince = event.since;
     if (event.terminal !== undefined) terminalOpen = event.terminal;
@@ -3195,6 +3297,21 @@ function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HT
   return row;
 }
 
+/** Sends a queued message of the open session to the agent now, in the middle of its turn. */
+async function sendQueuedNow(index: number): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  const text = queued[index];
+  try {
+    await accessHeld(id);
+    // Whatever was queued before it may have gone out during the wait, and then another message has its place.
+    if (current?.id !== id || queued[index] !== text) return;
+    await api(`/api/sessions/${id}/queue/${index}`, "POST", {});
+  } catch (error) {
+    note(errorText(error));
+  }
+}
+
 /** Draws what waits above the message box. Rows that read the same stay, so that a note keeps its place and what is selected in it. */
 function renderQueue(): void {
   const open = currentRow();
@@ -3208,9 +3325,7 @@ function renderQueue(): void {
       const now = el("button", "queued-now", "Send now");
       now.type = "button";
       now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
-      now.addEventListener("click", () => {
-        if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "POST", {}).catch((error) => note(errorText(error)));
-      });
+      now.addEventListener("click", () => void sendQueuedNow(index));
       if (!open?.usageWait) row.append(now);
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
@@ -3414,8 +3529,9 @@ let clickedSession: string | null = null;
 
 async function switchAccount(target: Pick<AccountStatus, "id" | "vendor">, pickUp: boolean): Promise<void> {
   if (!current) return;
+  const { id } = current;
   try {
-    await api(`/api/sessions/${current.id}/switch`, "POST", { vendor: target.vendor, accountId: target.id, pickUp });
+    await setToWork(id, "switch", { vendor: target.vendor, accountId: target.id, pickUp });
     banner.hidden = true;
   } catch (error) {
     note(errorText(error));
@@ -3449,9 +3565,18 @@ function hideTerminal(): void {
 }
 
 /** Shows the session's terminal, starting the vendor's own app in it when none is running. */
-function showTerminal(): void {
+async function showTerminal(): Promise<void> {
   if (!current || terminalPane) return;
   const id = current.id;
+  // The app in it starts on the session's level and keeps that. One that runs already is only shown.
+  if (!terminalOpen) {
+    try {
+      await accessHeld(id);
+    } catch (error) {
+      return note(errorText(error));
+    }
+    if (current?.id !== id || terminalPane) return;
+  }
   terminalOpen = true;
   terminalView.hidden = false;
   $("main").classList.add("in-terminal");
@@ -3509,7 +3634,7 @@ function openShellTab(): void {
 
 function toggleTerminal(): void {
   if (terminalPane) hideTerminal();
-  else showTerminal();
+  else void showTerminal();
 }
 
 async function endTerminal(): Promise<void> {
@@ -3526,9 +3651,12 @@ const drafts = new Map<string, string>(Object.entries(JSON.parse(localStorage.ge
 
 /** Keeps what is typed in the message box per session, across switching sessions and reloading the page. */
 function saveDraft(): void {
-  if (!current) return;
-  if (promptEl.value) drafts.set(current.id, promptEl.value);
-  else drafts.delete(current.id);
+  if (current) keepDraft(current.id, promptEl.value);
+}
+
+function keepDraft(sessionId: string, text: string): void {
+  if (text) drafts.set(sessionId, text);
+  else drafts.delete(sessionId);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
 }
 
@@ -3546,7 +3674,7 @@ function resetLiveView(): void {
 /** Drops what the page keeps for a session that was deleted, and leaves the session when it is the open one. */
 function forgetSession(session: SessionRow): void {
   for (const tab of panelTabs.get(session.id) ?? []) tab.onClose?.();
-  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, folders]) kept.delete(session.id);
+  for (const kept of [panelTabs, activePanelTab, sideThreads, pendingFiles, drafts, notesForLater, folders]) kept.delete(session.id);
   localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(drafts)));
   delete seen[session.id];
   localStorage.setItem(seenKey, JSON.stringify(seen));
@@ -3626,6 +3754,7 @@ async function openSession(id: string, resync = false): Promise<void> {
     terminalHost.replaceChildren();
   }
   current = data.session;
+  currentAsOf = data.eventCount;
   if (!resync) {
     promptEl.value = drafts.get(current.id) ?? "";
     growPrompt();
@@ -3660,6 +3789,8 @@ async function openSession(id: string, resync = false): Promise<void> {
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
   for (const event of early) if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
+  notesForLater.get(id)?.forEach(note);
+  notesForLater.delete(id);
   renderApprovals();
   renderQueue();
   renderSessions();
@@ -3680,7 +3811,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   void refreshFolder().catch(() => {});
   void checkTodoFiles();
   if (resync) return;
-  if (terminalOpen) showTerminal();
+  if (terminalOpen) void showTerminal();
   else promptEl.focus();
 }
 
@@ -3714,7 +3845,7 @@ async function refresh(): Promise<void> {
 async function forkCurrent(): Promise<void> {
   if (!current) return;
   try {
-    const copy = await api<Session>(`/api/sessions/${current.id}/fork`, "POST");
+    const copy = await setToWork<Session>(current.id, "fork");
     await refresh();
     await openSession(copy.id);
   } catch (error) {
@@ -3767,7 +3898,7 @@ async function askOnTheSide(question: string): Promise<void> {
   entry.scrollIntoView({ block: "nearest" });
   const answer = el("div", "msg assistant");
   try {
-    const reply = await api<{ answer: string }>(`/api/sessions/${sessionId}/side-question`, "POST", { text: question });
+    const reply = await setToWork<{ answer: string }>(sessionId, "side-question", { text: question });
     answer.append(renderRichText(reply.answer));
   } catch (error) {
     answer.className = "msg system error";
@@ -3786,7 +3917,7 @@ function runCommand(text: string): boolean {
   const argument = rest.trim();
   if (name === "btw" && argument) void askOnTheSide(argument);
   else if (name === "fork") void forkCurrent();
-  else if (name === "terminal") showTerminal();
+  else if (name === "terminal") void showTerminal();
   else if (name === "stop") stopTurn();
   else if (name === "rename") argument ? void patchSession({ title: argument }) : startRename();
   else if (name === "model") void patchSession({ model: argument || null });
@@ -4192,18 +4323,39 @@ async function submitPrompt(): Promise<void> {
   pendingFiles.delete(sessionId);
   renderAttached();
   try {
-    await api(`/api/sessions/${sessionId}/messages`, "POST", {
+    await setToWork(sessionId, "messages", {
       text,
       attachments: files.map(({ name, mediaType, data }) => ({ name, mediaType, data })),
     });
     files.forEach((file) => URL.revokeObjectURL(file.url));
   } catch (error) {
-    promptEl.value = text;
-    pendingFiles.set(sessionId, files);
-    saveDraft();
-    if (current?.id === sessionId) renderAttached();
-    note(errorText(error));
+    takeBack(sessionId, text, files, errorText(error));
   }
+}
+
+/** What sessions have to say that were not open when it came up, shown when they are opened next. */
+const notesForLater = new Map<string, string[]>();
+
+/**
+ * Puts a message that could not be sent back into the box of the session it was written in, before what was typed there
+ * since, and says so there. When another session is open by now, it says so in that one too, where the user is.
+ */
+function takeBack(sessionId: string, text: string, files: PendingFile[], why: string): void {
+  const isOpen = current?.id === sessionId;
+  const typed = isOpen ? promptEl.value : (drafts.get(sessionId) ?? "");
+  const whole = [text, typed].filter((part) => part.trim()).join("\n\n");
+  keepDraft(sessionId, whole);
+  pendingFiles.set(sessionId, [...files, ...(pendingFiles.get(sessionId) ?? [])]);
+  const problem = `Your message was not sent. ${why}`;
+  if (isOpen) {
+    promptEl.value = whole;
+    growPrompt();
+    renderAttached();
+    return note(problem);
+  }
+  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), problem]);
+  const title = app.sessions.find((session) => session.id === sessionId)?.title ?? "another session";
+  tellProblem(`Your message to “${title}” was not sent, and is back in its message box. ${why}`);
 }
 
 attachButton.addEventListener("click", () => attachInput.click());
@@ -4487,7 +4639,7 @@ effortSelect.addEventListener("change", () => void patchSession({ effort: (effor
 accessSelect.addEventListener("change", () => {
   const picked = accessSelect.value;
   if (picked.startsWith(ASK_AGAIN)) void askAgainFor(picked.slice(ASK_AGAIN.length));
-  else void patchSession({ access: picked as Session["access"] });
+  else pickAccess(picked as Session["access"]);
 });
 
 /** The modes ⇧Tab steps through, in Claude Code's order; read-only and full access are picked by hand. */
@@ -4496,9 +4648,7 @@ const ACCESS_CYCLE: Session["access"][] = ["ask", "edit", "plan", "auto"];
 function cycleAccess(): void {
   if (!current || accessSelect.disabled) return;
   const cycle = ACCESS_CYCLE.filter((access) => access !== "auto" || account(current?.accountId)?.hasAuto !== false);
-  const next = cycle[(cycle.indexOf(accessSelect.value as Session["access"]) + 1) % cycle.length]!;
-  accessSelect.value = next;
-  void patchSession({ access: next });
+  pickAccess(cycle[(cycle.indexOf(shownAccess()!) + 1) % cycle.length]!);
 }
 
 const narrowWindow = matchMedia("(max-width: 1100px)");
@@ -4998,7 +5148,7 @@ function retryButton(id: string): HTMLElement {
   button.addEventListener("click", async () => {
     button.disabled = true;
     try {
-      await api(`/api/sessions/${id}/retry`, "POST");
+      await setToWork(id, "retry");
     } catch (error) {
       tellProblem(error);
     }

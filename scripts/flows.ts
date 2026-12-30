@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -706,6 +706,290 @@ async function ahead(kit: Kit): Promise<void> {
   await comeBack();
   await page.waitForTimeout(400);
   check("once for each turn", claudes(from).length === 0, claudes(from));
+}
+
+/** Presses of Shift+Tab, what the menu shows and what the engine holds, with a hand on the requests that change a level. */
+async function levels({ page, store, idOf }: Kit) {
+  const menu = page.locator("#access-select");
+  const shown = (): Promise<string> => menu.inputValue();
+  const held = (title: string) => store.requireSession(idOf(title)).access;
+  let handling: { waitMs?: number; lateAnswerMs?: number; error?: string }[] = [];
+  let underway = 0;
+  let quietSince = Date.now();
+  await page.route("**/api/sessions/*", async (route: any) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    const { waitMs = 0, lateAnswerMs = 0, error } = handling.shift() ?? {};
+    underway++;
+    await Bun.sleep(waitMs);
+    if (error) await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error }) });
+    else {
+      const response = await route.fetch();
+      await Bun.sleep(lateAnswerMs);
+      await route.fulfill({ response });
+    }
+    underway--;
+    quietSince = Date.now();
+  });
+  const settled = () => until(() => underway === 0 && Date.now() - quietSince > 400);
+  return {
+    shown,
+    held,
+    settled,
+    both: async (title: string) => [await shown(), held(title)].join(),
+    /** What happens to the page's next changes of a session, in turn; one that is not listed goes through at once. */
+    handle: (...next: typeof handling) => void (handling = next),
+    press: async (times: number) => {
+      for (let i = 0; i < times; i++) await page.keyboard.press("Shift+Tab");
+    },
+    startAt: async (level: string) => {
+      handling = [];
+      await menu.selectOption(level);
+      await settled();
+      await page.click("#prompt");
+    },
+  };
+}
+
+/** Quick presses of Shift+Tab, when requests are slow, overtake each other, fail, cross a change from elsewhere or follow a restart. */
+async function access(kit: Kit): Promise<void> {
+  const { page, check, has, gone, open, say, restart } = kit;
+  const { shown, held, both, settled, startAt, press, handle } = await levels(kit);
+
+  await open("Small");
+  await startAt("ask");
+  handle({ waitMs: 600 }, { waitMs: 300 });
+  await press(3);
+  const atOnce = await shown();
+  await settled();
+  check("three quick presses of Shift+Tab move three steps, though the first request is the slowest", atOnce === "auto" && (await both("Small")) === "auto,auto", [atOnce, await both("Small")]);
+
+  await startAt("ask");
+  handle({ waitMs: 1500 });
+  await press(1);
+  await patch(kit, "Small", { title: "Small again" });
+  await has("#session-title", "Small again");
+  const between = await shown();
+  await press(2);
+  await settled();
+  check("news from the engine between two presses takes no step back", between === "edit" && (await both("Small")) === "auto,auto", [between, await both("Small")]);
+
+  await startAt("ask");
+  handle({ waitMs: 300 }, { waitMs: 300, error: "No space left." });
+  await press(3);
+  await settled();
+  check("a level the engine did not take is not shown, and the page says so", (await both("Small")) === "edit,edit" && (await has(".msg.system", "The access level could not be changed. No space left.")), await both("Small"));
+
+  await startAt("ask");
+  handle({ lateAnswerMs: 800 });
+  await press(1);
+  await until(() => held("Small") === "edit");
+  await patch(kit, "Small", { access: "read" });
+  await settled();
+  check("an answer that arrives after newer news does not bring back an older level", (await both("Small")) === "read,read", await both("Small"));
+
+  const sentAt: string[] = [];
+  await page.route("**/messages", (route: any) => {
+    sentAt.push(held("Small"));
+    return route.continue();
+  });
+  await startAt("auto");
+  handle({ waitMs: 500 });
+  await press(1);
+  await say("short one");
+  check("a message sent right after a press waits for the level", (await has(".msg.user", "short one")) && sentAt.join() === "ask", sentAt);
+  await has(".msg.assistant", "A short answer.");
+  await gone(".working");
+  await startAt("auto");
+  handle({ waitMs: 500, error: "No space left." });
+  await press(1);
+  await say("short two");
+  await settled();
+  check(
+    "it is not sent, and is back in the box, when the engine did not take the level",
+    (await page.inputValue("#prompt")) === "short two" && sentAt.length === 1 && (await both("Small")) === "auto,auto" && (await has(".msg.system", "Your message was not sent. Nothing was started, because the access level could not be changed. No space left.")),
+    [sentAt, await both("Small")],
+  );
+
+  await startAt("ask");
+  await say("stream it");
+  await has(".draft", "at1");
+  handle({ waitMs: 300 }, { waitMs: 100 });
+  await press(3);
+  await settled();
+  check("presses add up while a turn runs, and it goes on", (await both("Small")) === "auto,auto" && (await page.locator("#stop").isVisible()), [await both("Small"), await page.locator(".working").count()]);
+  await page.click("#stop");
+  await gone(".working");
+
+  // The page's event stream comes back about three seconds after the engine went, so these presses are made without it.
+  await startAt("ask");
+  await restart();
+  await press(1);
+  await settled();
+  const afterOne = await both("Small");
+  await press(2);
+  await settled();
+  check("presses right after the engine restarted add up, and the menu follows each", afterOne === "edit,edit" && (await both("Small")) === "auto,auto", [afterOne, await both("Small")]);
+
+  await startAt("ask");
+  handle({ waitMs: 1500 });
+  await page.click("#prompt");
+  await press(1);
+  await open("Medium");
+  await settled();
+  check(
+    "a press just before switching to another session changes only the one it was made in",
+    held("Small") === "edit" && (await both("Medium")) === "auto,auto" && (await page.locator("#session-title").textContent()) === "Medium",
+    [held("Small"), await both("Medium"), await page.locator("#session-title").textContent()],
+  );
+
+  await patch(kit, "Medium", { access: "read" });
+  check("a level changed in another window shows here too", await until(async () => (await shown()) === "read"), await shown());
+}
+
+/** All that sets an agent to work waits for a change of level under way, and nothing starts when the engine did not take it. */
+async function waits(kit: Kit): Promise<void> {
+  const { page, base, store, idOf, check, has, gone, open, say, run } = kit;
+  const { settled, startAt, press, handle } = await levels(kit);
+  const small = idOf("Small");
+  store.addItem(small, { kind: "proposal", title: "Remove the dead code", prompt: "short", worktree: false, status: "open", childId: null });
+  store.addItem(small, { kind: "next_step", recap: "It is built.", ask: "Ship it?", actions: ["short yes"] });
+
+  /** What the page asked for, with the level the engine held for that session at the moment. */
+  const sent: { what: string; level: string }[] = [];
+  await page.route("**/api/sessions/*/**", async (route: any) => {
+    const [, , , id, ...what] = new URL(route.request().url()).pathname.split("/");
+    if (route.request().method() !== "POST" || what[0] === "prepare") return route.continue();
+    sent.push({ what: what.join("/"), level: store.requireSession(id!).access });
+    return route.continue();
+  });
+  page.on("websocket", (socket: any) => {
+    const [, , , id, what] = new URL(socket.url()).pathname.split("/");
+    if (what === "terminal") sent.push({ what, level: store.requireSession(id!).access });
+  });
+  /** Goes from Auto to Ask first, does `act` while the engine does not have that yet, and checks the level `what` went out at. */
+  const waitsFor = async (name: string, what: string, act: () => Promise<unknown>, waitMs = 1000) => {
+    sent.length = 0;
+    handle({ waitMs });
+    await press(1);
+    await act();
+    await until(() => sent.some((entry) => entry.what.startsWith(what)));
+    check(`${name} waits for the level`, sent.find((entry) => entry.what.startsWith(what))?.level === "ask", sent);
+    await settled();
+  };
+  const idle = async () => (await gone(".working")) && (await gone(".approval"));
+
+  await open("Small");
+  await startAt("auto");
+  await waitsFor("the answer to an agent's question at the end of its turn", "messages", () => page.locator("#turn-footer button", { hasText: "short yes" }).click());
+  await has(".msg.assistant", "A short answer.");
+  await idle();
+
+  await startAt("auto");
+  await waitsFor("starting a proposed task", "items/", () => page.locator(".proposal button", { hasText: "Start" }).click());
+  await until(() => store.listChildren(small).length === 1);
+  check("so the sub-session gets the level the user sees", store.listChildren(small)[0]?.access === "ask", store.listChildren(small)[0]?.access);
+
+  await startAt("auto");
+  await say("ask me");
+  await has(".approval", "touch approved.txt");
+  await waitsFor("the answer on a card", "approvals/", () => page.locator(".approval button", { hasText: /^Allow$/ }).click());
+  await has(".msg.assistant", "the answer was allowed");
+  await idle();
+
+  await startAt("auto");
+  await waitsFor("a side question", "side-question", () => say("/btw short why"));
+  await startAt("auto");
+  await waitsFor("a move to another account", "switch", () => page.selectOption("#account-select", "b"));
+
+  await startAt("auto");
+  await waitsFor("a fork", "fork", () => page.click("#fork"));
+  await until(() => store.listSessions().some((session) => session.title.startsWith("Small") && session.id !== small));
+  const copy = store.listSessions().find((session) => session.title.startsWith("Small") && session.id !== small);
+  check("so the copy gets the level the user sees", copy?.access === "ask", copy?.access);
+  await until(() => run((id) => document.querySelector('.session-item[aria-current="true"]')?.getAttribute("data-session") === id, copy?.id));
+  await startAt("auto");
+  await waitsFor("the terminal", "terminal", () => page.click("#terminal-toggle"));
+  await has("#terminal-host", "fake terminal ready");
+  await page.click("#terminal-end");
+  await gone("#terminal-view");
+  // So that "Small" names one session again.
+  await fetch(`${base}/api/sessions/${copy!.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title: "Copy" }) });
+
+  await page.locator(".session-item", { hasText: "Codex one" }).first().click();
+  await has("#session-title", "Codex one");
+  await startAt("auto");
+  await say("slowly");
+  await has(".working");
+  await say("short wait");
+  await has("#queue .queued-text", "short wait");
+  await waitsFor("Send now on a queued message", "queue/", () => page.locator("#queue .queued-now").click());
+  await idle();
+
+  await open("Small");
+  await startAt("ask");
+  await say("ask me");
+  await has(".approval", "This session is in Ask first mode");
+  await run(() => document.querySelector(".approval")!.setAttribute("data-kept", ""));
+  await press(1);
+  const inEdit = await has(".approval[data-kept]", "This session is in Edit freely mode");
+  await press(1);
+  const inPlan = await gone(".approval-why");
+  await press(2);
+  check("an open card names the level the session is on now, and stays the same card", inEdit && inPlan && (await has(".approval[data-kept]", "This session is in Ask first mode")), [inEdit, inPlan]);
+  await settled();
+  sent.length = 0;
+  handle({ waitMs: 500, error: "No space left." });
+  await press(1);
+  await page.locator(".approval button", { hasText: /^Allow$/ }).click();
+  const told = await has(".msg.system", "Nothing was started, because the access level could not be changed. No space left.");
+  check("a step is not allowed when the engine did not take the level, and its card stays", told && sent.length === 0 && (await has(".approval", "Ask first mode")), sent);
+  if (await page.locator(".approval").count()) await page.locator(".approval button", { hasText: /^Allow$/ }).click();
+  await idle();
+
+  await startAt("auto");
+  await say("spend it all");
+  await has(".msg.error .retry");
+  await idle();
+  await waitsFor("Retry in the chat", "retry", () => page.locator(".msg.error .retry").last().click());
+  await idle();
+  await startAt("auto");
+  await waitsFor(
+    "Retry in the morning report",
+    "retry",
+    async () => {
+      await page.keyboard.press("Meta+j");
+      await page.locator(`#report-list [data-retry="${small}"]`).click();
+    },
+    3000,
+  );
+  await page.keyboard.press("Meta+j");
+  await gone("#report-view");
+  await idle();
+}
+
+/** A message that could not be sent, when the user has gone on to another session by the time that shows. */
+async function unsent({ page, check, has, open, say }: Kit): Promise<void> {
+  await open("Medium");
+  await page.fill("#prompt", "typed in Medium");
+  await open("Small");
+  await page.setInputFiles("#attach-input", { name: "build.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgo=", "base64") });
+  await has("#attached", "build.png");
+  await page.route("**/api/sessions/*/messages", async (route: any) => {
+    await Bun.sleep(1500);
+    await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "No space left." }) });
+  });
+  await say("short lost");
+  await page.fill("#prompt", "typed after it");
+  await open("Medium");
+  const named = await has(".msg.system", "Your message to “Small” was not sent, and is back in its message box. No space left.");
+  const elsewhere = [await page.inputValue("#prompt"), await page.locator("#attached").isVisible()];
+  check("a message that fails after a switch leaves the other session's box alone, which says so", named && elsewhere.join() === "typed in Medium,false", [named, elsewhere]);
+  await open("Small");
+  check(
+    "it is back in the box of its own session, with its file and before what was typed there since, and that session says so",
+    (await page.inputValue("#prompt")) === "short lost\n\ntyped after it" && (await has("#attached", "build.png")) && (await has(".msg.system", "Your message was not sent. No space left.")),
+    await page.inputValue("#prompt"),
+  );
 }
 
 /** Notifications from an agent and from a script, in a browser and in KerfL's window, and beside KerfL's own. */
@@ -1469,7 +1753,7 @@ async function asks(kit: Kit): Promise<void> {
   check("once it is off the list nothing of it is left, nor are its files served", (await gone(".todo-about")) && (await served("cover.png")) === 404);
 }
 
-const PARTS = { talk, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
+const PARTS = { talk, access, waits, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

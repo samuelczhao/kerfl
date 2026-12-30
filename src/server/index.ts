@@ -467,7 +467,8 @@ const server = Bun.serve({
         if (input.model !== undefined) patch.model = typeof input.model === "string" && input.model ? input.model : null;
         if (input.effort !== undefined) patch.effort = asEffort(input.effort);
         if (typeof input.title === "string" && input.title.trim()) patch.title = input.title.trim().slice(0, 200);
-        return json(engine.changeSettings(request.params.id, patch));
+        const updated = engine.changeSettings(request.params.id, patch);
+        return json({ ...updated, eventCount: engine.eventCount(updated.id) });
       }),
       DELETE: handle(async (request) => {
         guardWrite(request);

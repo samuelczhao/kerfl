@@ -9,6 +9,7 @@ import { afterRound, judgedTranscript, MAX_ROUNDS, nextRoundText, parseFinishLin
 import { handleMcp } from "../src/server/mcp.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, FinishEvidence, FinishVerdict, Message, ToolCall, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines, untilStopped } from "./stop-engines.ts";
 
 const config: Config = {
   port: 0,
@@ -21,7 +22,9 @@ const config: Config = {
 
 const dir = mkdtempSync(join(tmpdir(), "kerfl-finish-"));
 const realPath = process.env.PATH;
-afterAll(() => {
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
   process.env.PATH = realPath;
   rmSync(dir, { recursive: true, force: true });
 });
@@ -53,6 +56,7 @@ function setup(round: Round, verdicts: (FinishVerdict | null)[] = [], store = ne
     },
   };
   const engine = new Engine(store, config, { claude, codex: { vendor: "codex", runTurn } }, options);
+  engines.push(engine);
   const lead = store.listSessions().find((session) => !session.parentId) ?? store.createSession({ title: "Lead", cwd: dir, vendor: "claude", accountId: "claude-a", model: null, access: "auto" });
   return { store, engine, lead, rounds, leadHeard, judged };
 }
@@ -300,7 +304,7 @@ test("stopping a sub-session while its finish line is being judged ends it there
 
 test("a finish line and its count survive a restart in the middle of a round", async () => {
   const path = join(dir, "restart.sqlite");
-  const first = setup((_, round) => (round === 1 ? reply("Half done.") : new Promise(() => {})), [unmet("The other half.")], new Store(path));
+  const first = setup((request, round) => (round === 1 ? reply("Half done.") : untilStopped(request)), [unmet("The other half.")], new Store(path));
   const child = await start(first, { done_when: "both halves are done", check_command: "" });
   for (let tries = 0; first.rounds.length < 2 && tries < 2000; tries++) await Bun.sleep(1);
 

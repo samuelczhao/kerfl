@@ -6,6 +6,7 @@ import type { Config } from "../src/server/config.ts";
 import { Engine } from "../src/server/engine.ts";
 import { Store } from "../src/server/store.ts";
 import type { Attachment, Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
+import { stopEngines, untilStopped } from "./stop-engines.ts";
 
 const config: Config = {
   port: 0,
@@ -16,17 +17,21 @@ const config: Config = {
 };
 
 const folder = mkdtempSync(join(tmpdir(), "kerfl-restart-"));
-afterAll(() => rmSync(folder, { recursive: true, force: true }));
+const engines: Engine[] = [];
+afterAll(async () => {
+  await stopEngines(engines);
+  rmSync(folder, { recursive: true, force: true });
+});
 let databases = 0;
 const newDatabase = () => join(folder, `kerfl-${++databases}.sqlite`);
 
-/** A driver whose turns never end, as a turn that was running when KerfL stopped. `during` runs inside each. */
+/** A driver whose turns go on until they are stopped, as a turn that was running when KerfL stopped. `during` runs inside each. */
 function stuck(during: (request: TurnRequest) => void = () => {}): Driver {
   return {
     vendor: "claude",
     runTurn: (request) => {
       during(request);
-      return new Promise(() => {});
+      return untilStopped(request);
     },
   };
 }
@@ -43,10 +48,17 @@ function answering(calls: TurnRequest[], script: (request: TurnRequest) => TurnR
 
 const reply = (text: string): TurnResult => ({ outcome: { status: "ok" }, nativeSessionId: "native", text });
 
+/** An engine that is stopped before the databases are removed. */
+function newEngine(store: Store, driver: Driver): Engine {
+  const engine = new Engine(store, config, { claude: driver });
+  engines.push(engine);
+  return engine;
+}
+
 /** Starts KerfL again over the same database, as a restart does. */
 function restart(path: string, driver: Driver): { store: Store; engine: Engine } {
   const store = new Store(path);
-  return { store, engine: new Engine(store, config, { claude: driver }) };
+  return { store, engine: newEngine(store, driver) };
 }
 
 async function until(check: () => boolean): Promise<void> {
@@ -72,7 +84,7 @@ test("queued messages with their files and messages from other sessions survive 
   const before = new Store(path);
   const lead = newSession(before);
   const child = newSession(before, "Audit", lead.id);
-  const first = new Engine(before, config, { claude: stuck() });
+  const first = newEngine(before, stuck());
   void first.send(lead.id, "run the night");
   await until(() => first.isRunning(lead.id));
   const screenshot: Attachment = { name: "build.png", mediaType: "image/png", path: "/tmp/attachments/build.png" };
@@ -153,7 +165,7 @@ test("a turn waiting on the user's answer when KerfL restarted is flagged for th
   const before = new Store(path);
   const session = newSession(before);
   let first: Engine;
-  first = new Engine(before, config, { claude: stuck((request) => void first.requestApproval(session.id, "Bash", { command: "make deploy" }, request.signal)) });
+  first = newEngine(before, stuck((request) => void first.requestApproval(session.id, "Bash", { command: "make deploy" }, request.signal)));
   void first.send(session.id, "ship it");
   await until(() => first.pendingApprovals(session.id).length === 1);
 
@@ -188,7 +200,7 @@ test("a turn that a second restart cuts off after it carried on from the first i
   const path = newDatabase();
   const before = new Store(path);
   const session = newSession(before);
-  const first = new Engine(before, config, { claude: stuck() });
+  const first = newEngine(before, stuck());
   void first.send(session.id, "run the night");
   await until(() => first.isRunning(session.id));
 
@@ -211,7 +223,7 @@ test("a sub-session's turn carried on after a restart still reports to its paren
   const path = newDatabase();
   const before = new Store(path);
   const lead = newSession(before);
-  const first = new Engine(before, config, { claude: stuck() });
+  const first = newEngine(before, stuck());
   const child = await first.startChild(lead.id, { title: "Audit", prompt: "audit the tests" });
   await until(() => first.isRunning(child.id));
 
