@@ -176,6 +176,7 @@ const reportToggle = $<HTMLButtonElement>("report-toggle");
 const reportStart = $<HTMLInputElement>("report-start");
 const reportSinceLeft = $<HTMLButtonElement>("report-away");
 const reportProblem = $("report-problem");
+const reportUnread = $("report-unread");
 const reportList = $("report-list");
 
 let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", signIns: [], awake: null };
@@ -642,6 +643,8 @@ async function accessHeld(sessionId: string): Promise<void> {
  * @throws {Error} when the engine did not take the level, or refused what was asked.
  */
 async function setToWork<T>(sessionId: string, path: string, payload?: unknown): Promise<T> {
+  // The user acts again, so what the report says of the last time is out of date.
+  reportProblem.hidden = true;
   await accessHeld(sessionId);
   return api<T>(`/api/sessions/${sessionId}/${path}`, "POST", payload);
 }
@@ -674,9 +677,9 @@ async function sendAccess(id: string, pick: { access: Session["access"] }): Prom
     } while (pick.access !== sent);
     return null;
   } catch (error) {
-    const title = app.sessions.find((session) => session.id === id)?.title;
-    tellProblem(`The access level${current?.id === id || !title ? "" : ` of “${title}”`} could not be changed. ${errorText(error)}`);
-    return errorText(error);
+    const why = errorText(error);
+    tellProblem(id, `The access level could not be changed. ${why}`, (title) => `The access level of “${title}” could not be changed. ${why}`);
+    return why;
   } finally {
     accessPicks.delete(id);
     renderControls();
@@ -1738,10 +1741,31 @@ function note(text: string): void {
   addNode(el("div", "msg system", text));
 }
 
-/** Says what went wrong with something the user did, where they did it: in the report when that is open, else in the conversation. */
-function tellProblem(error: unknown): void {
-  if (reportView.hidden) return note(errorText(error));
-  reportProblem.textContent = errorText(error);
+/** What sessions have to say that were not in view when it came up, shown when they are next. */
+const notesForLater = new Map<string, string[]>();
+
+/** Shows in the open session's conversation what it has to say from before, unless the report covers it. */
+function showNotesForLater(): void {
+  if (!current || !reportView.hidden) return;
+  const notes = notesForLater.get(current.id) ?? [];
+  notesForLater.delete(current.id);
+  notes.forEach(note);
+}
+
+/**
+ * Says what went wrong with something the user did in a session: in its conversation, once that is in view. When it is not,
+ * the user hears it where they are too, in the report or in another conversation, `named` for that session. In the report
+ * it stays until they act there again or put it away.
+ */
+function tellProblem(sessionId: string, problem: string, named = (title: string) => `“${title}”: ${problem}`): void {
+  if (reportView.hidden && current?.id === sessionId) return note(problem);
+  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), problem]);
+  const title = app.sessions.find((session) => session.id === sessionId)?.title;
+  const words = title ? named(title) : problem;
+  if (reportView.hidden) return note(words);
+  const close = iconButton("close", "Dismiss");
+  close.addEventListener("click", () => (reportProblem.hidden = true));
+  reportProblem.replaceChildren(icon("alert"), el("span", "words", words), close);
   reportProblem.hidden = false;
 }
 
@@ -1925,7 +1949,7 @@ async function answerApproval(request: ApprovalRequest, decision: ApprovalDecisi
   try {
     await setToWork(request.sessionId, `approvals/${request.id}`, { decision, ...extra });
   } catch (error) {
-    tellProblem(error);
+    tellProblem(request.sessionId, errorText(error));
   }
   if (!reportView.hidden) void readReport();
 }
@@ -2205,7 +2229,7 @@ function proposalNode(item: Extract<SessionItem, { kind: "proposal" }>, sessionI
         await setToWork(sessionId, `items/${item.id}`, { action });
       } catch (error) {
         foot.querySelectorAll("button").forEach((button) => (button.disabled = false));
-        tellProblem(error);
+        tellProblem(sessionId, errorText(error));
       }
       if (!reportView.hidden) void readReport();
     };
@@ -2667,7 +2691,7 @@ async function sendAnswer(sessionId: string, text: string): Promise<boolean> {
     await setToWork(sessionId, "messages", { text, attachments: [] });
     return true;
   } catch (error) {
-    tellProblem(error);
+    tellProblem(sessionId, errorText(error));
     return false;
   }
 }
@@ -3789,8 +3813,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   for (const event of data.live) onAgentEvent(event);
   covered = data.eventCount;
   for (const event of early) if ((event.n ?? Number.POSITIVE_INFINITY) > covered) onUiEvent(event);
-  notesForLater.get(id)?.forEach(note);
-  notesForLater.delete(id);
+  showNotesForLater();
   renderApprovals();
   renderQueue();
   renderSessions();
@@ -4333,12 +4356,9 @@ async function submitPrompt(): Promise<void> {
   }
 }
 
-/** What sessions have to say that were not open when it came up, shown when they are opened next. */
-const notesForLater = new Map<string, string[]>();
-
 /**
  * Puts a message that could not be sent back into the box of the session it was written in, before what was typed there
- * since, and says so there. When another session is open by now, it says so in that one too, where the user is.
+ * since, and says so there, and also where the user is by now.
  */
 function takeBack(sessionId: string, text: string, files: PendingFile[], why: string): void {
   const isOpen = current?.id === sessionId;
@@ -4346,16 +4366,12 @@ function takeBack(sessionId: string, text: string, files: PendingFile[], why: st
   const whole = [text, typed].filter((part) => part.trim()).join("\n\n");
   keepDraft(sessionId, whole);
   pendingFiles.set(sessionId, [...files, ...(pendingFiles.get(sessionId) ?? [])]);
-  const problem = `Your message was not sent. ${why}`;
   if (isOpen) {
     promptEl.value = whole;
     growPrompt();
     renderAttached();
-    return note(problem);
   }
-  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), problem]);
-  const title = app.sessions.find((session) => session.id === sessionId)?.title ?? "another session";
-  tellProblem(`Your message to “${title}” was not sent, and is back in its message box. ${why}`);
+  tellProblem(sessionId, `Your message was not sent. ${why}`, (title) => `Your message to “${title}” was not sent, and is back in its message box. ${why}`);
 }
 
 attachButton.addEventListener("click", () => attachInput.click());
@@ -5060,12 +5076,13 @@ function hideReport(): void {
   report = null;
   reportCards.clear();
   reportList.replaceChildren();
-  reportProblem.hidden = true;
+  reportProblem.hidden = reportUnread.hidden = true;
 }
 
 function toggleReport(): void {
   if (reportView.hidden) return openReport();
   hideReport();
+  showNotesForLater();
   if (current) markSeen(current.id);
   if (!terminalPane) promptEl.focus();
 }
@@ -5085,9 +5102,11 @@ async function readReport(): Promise<void> {
     const latest = await api<MorningReport>(`/api/report?since=${reportSince}`);
     if (reading !== reportReads || reportView.hidden) return;
     report = latest;
-    reportProblem.hidden = true;
+    reportUnread.hidden = true;
   } catch (error) {
-    if (reading === reportReads) tellProblem(error);
+    if (reading !== reportReads || reportView.hidden) return;
+    reportUnread.textContent = errorText(error);
+    reportUnread.hidden = false;
     return;
   }
   renderReport();
@@ -5150,7 +5169,7 @@ function retryButton(id: string): HTMLElement {
     try {
       await setToWork(id, "retry");
     } catch (error) {
-      tellProblem(error);
+      tellProblem(id, errorText(error));
     }
     void readReport();
   });

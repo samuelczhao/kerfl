@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -966,6 +966,106 @@ async function waits(kit: Kit): Promise<void> {
   await idle();
 }
 
+/** Why nothing started of what the user asked for in the morning report: there to read, and in the session's chat afterwards. */
+async function refused(kit: Kit): Promise<void> {
+  const { page, store, idOf, check, has, gone, open, say, run } = kit;
+  const { settled, startAt, press, handle } = await levels(kit);
+  const why = "Nothing was started, because the access level could not be changed. No space left.";
+  const small = idOf("Small");
+  const entry = page.locator(".report-entry", { has: page.locator(".report-row .title", { hasText: "Small" }) });
+  let reads = 0;
+  page.on("response", (response: any) => void (new URL(response.url()).pathname === "/api/report" && reads++));
+  /** What the report says went wrong, as far as it is in view, once the report was read again twice. */
+  const stays = async (): Promise<string> => {
+    for (let i = 0; i < 2; i++) {
+      const before = reads;
+      await patch(kit, "Medium", { title: `Medium ${before}` });
+      await until(() => reads > before);
+      await page.waitForTimeout(200);
+    }
+    return run(() => {
+      const node = document.querySelector<HTMLElement>("#report-problem")!;
+      const { top, bottom, height } = node.getBoundingClientRect();
+      return height > 0 && top >= 0 && bottom <= innerHeight ? node.textContent! : "";
+    });
+  };
+  const inChat = () => page.locator("#transcript .msg.system", { hasText: why }).count();
+  /** Does `act` in the report while a change of Small's level is under way that the engine does not take. */
+  const refusing = async (act: () => Promise<unknown>, from = "Small") => {
+    await open("Small");
+    await startAt("auto");
+    handle({ waitMs: 2500, error: "No space left." });
+    await press(1);
+    if (from !== "Small") await open(from);
+    await page.keyboard.press("Meta+j");
+    await entry.waitFor();
+    await act();
+    await settled();
+  };
+  const leave = async () => {
+    await page.keyboard.press("Meta+j");
+    await gone("#report-view");
+  };
+  const retry = () => page.locator(`#report-list [data-retry="${small}"]`).click();
+
+  await open("Small");
+  await say("ask me");
+  await has(".approval", "touch approved.txt");
+  const allow = entry.locator(".approval button", { hasText: /^Allow$/ });
+  await refusing(() => allow.click());
+  const card = await stays();
+  check("why a step was not allowed in the report stays there to read, and its card stays", card === `“Small”: ${why}` && (await allow.isVisible()), card);
+  await leave();
+  check("and is in the chat above the card", (await inChat()) === 1 && (await has("#approvals .approval", "touch approved.txt")), await inChat());
+  await page.locator("#approvals button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
+
+  await say("spend it all");
+  await has(".msg.error .retry");
+  await gone(".working");
+  // So many that the button to retry, which comes after them, is out of sight of the report's top.
+  for (let i = 1; i <= 9; i++) store.addItem(small, { kind: "proposal", title: `Dead code ${i}`, prompt: "short", worktree: false, status: "open", childId: null });
+  store.addItem(small, { kind: "next_step", recap: "It is built.", ask: "Ship it?", actions: ["short yes"] });
+
+  const acts = {
+    "a Retry": retry,
+    "a proposed task": () => entry.locator(".proposal", { hasText: "Dead code 9" }).locator("button", { hasText: "Start" }).click(),
+    "an answer to an agent's question": () => entry.locator("button", { hasText: "short yes" }).click(),
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    await refusing(act);
+    const read = await stays();
+    check(`why ${name} in the report did not start stays there to read, with the session's name`, read === `“Small”: ${why}`, read);
+    await leave();
+    check("and is in the session's chat afterwards", (await inChat()) === 1, await inChat());
+    // Opening another session draws the chat anew, without it.
+    await open("Big");
+  }
+  check("nothing was started", store.listChildren(small).length === 0 && store.lastMessage(small, "user")?.text === "spend it all");
+
+  await refusing(async () => {});
+  const alone = await stays();
+  check("a level that was not taken while the report is open says so there", alone === "The access level of “Small” could not be changed. No space left.", alone);
+  await leave();
+  check("and in the chat", await has("#transcript .msg.system", "The access level could not be changed. No space left."));
+
+  await refusing(retry, "Big");
+  const elsewhere = await stays();
+  await leave();
+  const inBig = await inChat();
+  await open("Small");
+  check("with another session open, it is in the chat of the one it is about", elsewhere === `“Small”: ${why}` && inBig === 0 && (await inChat()) === 1, [elsewhere, inBig, await inChat()]);
+
+  await refusing(retry);
+  await page.locator("#report-problem button").click();
+  check("it can be put away", (await stays()) === "" && (await gone("#report-problem")));
+  await leave();
+
+  await refusing(retry);
+  await retry();
+  check("it goes once the user acts again, and that starts", (await until(() => store.listMessages(small).filter(({ error }) => error).length === 2)) && (await stays()) === "", await stays());
+}
+
 /** A message that could not be sent, when the user has gone on to another session by the time that shows. */
 async function unsent({ page, check, has, open, say }: Kit): Promise<void> {
   await open("Medium");
@@ -1752,7 +1852,7 @@ async function asks(kit: Kit): Promise<void> {
   check("once it is off the list nothing of it is left, nor are its files served", (await gone(".todo-about")) && (await served("cover.png")) === 404);
 }
 
-const PARTS = { talk, access, waits, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
