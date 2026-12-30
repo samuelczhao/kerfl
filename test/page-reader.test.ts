@@ -250,8 +250,8 @@ viewTest("WebKit's own processes end with the read, however it ends, and a page 
     const { cmd, cwd, env } = readerCommand();
     const reply = new PageReader([KERFL], () => ({ cmd: [...cmd, mark], cwd, env }), limits).read(parsePageCall({ url: at + path, ...more }), signal);
     let its: PageProcess[] = [];
-    // They start one after the other.
-    const allThere = () => ["view", "Networking", "GPU", "WebContent"].every((name) => its.some((one) => one.name === name));
+    // They start one after the other, and each holds little memory in its first moments.
+    const allThere = () => ["view", "Networking", "GPU", "WebContent"].every((name) => its.some((one) => one.name === name)) && its.every(({ bytes }) => bytes > 1_000_000);
     for (const end = Date.now() + 15_000; !allThere() && Date.now() < end; await Bun.sleep(50)) {
       const reader = Number(await Bun.spawn(["/usr/bin/pgrep", "-f", mark], { stdout: "pipe" }).stdout.text());
       if (reader) its = await pageProcesses(reader);
