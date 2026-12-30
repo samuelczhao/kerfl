@@ -5,9 +5,9 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { constants, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildsIn, type Face, type FileLookup, macFiles, Origins } from "../src/server/origins.ts";
-import { APPLE, programOf } from "../src/server/programs.ts";
+import { APPLE, appOf, type Program, programOf } from "../src/server/programs.ts";
 
 const onMac = process.platform === "darwin";
 const canRun = onMac && Bun.which("cc") !== null;
@@ -72,7 +72,7 @@ const startBun = (path: string) => start(path, "-e", "console.log(1); await Bun.
 /** The real answers of macOS, except that the known apps are the made-up ones here, and that programs without a window are apps too. */
 const files: FileLookup = {
   ...macFiles,
-  faceOf: async (pid) => ({ place: programOf(pid)!.path, names: [] }),
+  faceOf: async (pid) => ({ place: appOf(programOf(pid)!.path), names: [] }),
   programsOf: async () => [
     { id: KNOWN, path: program(known) },
     { id: "com.example.other-known", path: program(otherKnown) },
@@ -158,28 +158,43 @@ int main(void) {
 test.if(canRun)("a signed program counts only as the app it was signed in, not as one that links to it or that it was told to be", async () => {
   const bundleId = "com.example.faceless";
   const named = (name: string) => info(bundleId).replace("<dict>", `<dict><key>CFBundleName</key><string>${name}</string>`);
-  const [mine, wrapper] = [join(folder, "Mine.app"), join(folder, "Wrapper.app")];
-  for (const app of [mine, wrapper]) mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+  const mine = join(folder, "Mine.app");
+  const link = (to: string, ...at: string[]) => {
+    const path = join(folder, ...at);
+    mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(to, path);
+    return path;
+  };
+  mkdirSync(join(mine, "Contents", "MacOS"), { recursive: true });
   writeFileSync(join(mine, "Contents", "Info.plist"), named("Mine"));
-  writeFileSync(join(wrapper, "Contents", "Info.plist"), named("Not Mine"));
   writeFileSync(join(folder, "faceless.m"), FACELESS);
   run("cc", "-framework", "AppKit", "-o", program(mine), join(folder, "faceless.m"));
   signAnew(mine);
-  symlinkSync(program(mine), program(wrapper));
-  symlinkSync(mine, join(folder, "Link.app"));
-  const bare = join(folder, "faceless");
-  symlinkSync(program(mine), bare);
 
   // Nobody can sign for a developer here, so only who signed it is made up; what runs where is what macOS says.
   const bySomeone = new Origins((pid) => ({ ...programOf(pid)!, signer: "TEAM" }), { ...macFiles, isIntact: async () => true, programsOf: async () => [] }, [], () => false);
-  const of = async (bundleId: string, path: string) => bySomeone.of({ bundleId, pid: await start(path) });
-  expect(await of(bundleId, program(mine))).toMatchObject({ state: "intact", names: ["Mine"] });
-  expect(await of(bundleId, program(join(folder, "Link.app")))).toMatchObject({ state: "intact", names: ["Mine"] });
-  expect(await of(bundleId, program(wrapper))).toMatchObject({ state: "changed", names: [], program: { path: program(mine) } });
-  // macOS follows a link that stands in no app to the app behind it, and uses the name and files of that one.
-  expect(await of(bundleId, bare)).toMatchObject({ state: "intact", names: ["Mine"] });
-  const told = await start("/usr/bin/env", `CFProcessPath=${program(wrapper)}`, program(mine));
-  expect(await bySomeone.of({ bundleId, pid: told })).toMatchObject({ state: "changed", names: [], program: { path: program(mine) } });
+  // In a sandbox macOS names the app of the program that runs, also when the process uses the name and files of another one.
+  for (const sandbox of [[], ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"]]) {
+    const at = (name: string) => `${sandbox.length ? "Sandboxed " : ""}${name}`;
+    const of = async (...command: string[]) => {
+      const [path, ...rest] = [...sandbox, ...command];
+      return bySomeone.of({ bundleId, pid: await start(path!, ...rest) });
+    };
+    expect(await of(program(mine))).toMatchObject({ state: "intact", names: ["Mine"] });
+    expect(await of(program(link(mine, at("Link.app"))))).toMatchObject({ state: "intact", names: ["Mine"] });
+
+    // The name of the signed app is no name of its own either.
+    const wrapper = join(folder, at("Wrapper.app"));
+    link(program(mine), at("Wrapper.app"), "Contents", "MacOS", "program");
+    writeFileSync(join(wrapper, "Contents", "Info.plist"), named("Mine"));
+    const borrowed = { state: "changed", names: [], program: { path: program(mine) } };
+    expect(await of(program(wrapper))).toMatchObject(borrowed);
+    expect(await of("/usr/bin/env", `CFProcessPath=${program(wrapper)}`, program(mine))).toMatchObject(borrowed);
+    // Links to its folders, or from outside any app: it takes the folder of the link for its own.
+    const own = join(mine, "Contents", "MacOS");
+    for (const path of [link(own, at("Folder.app"), "Contents", "MacOS"), link(own, at("Old Folder"), "MacOS")]) expect(await of(join(path, "program"))).toMatchObject(borrowed);
+    expect(await of(link(program(mine), at("bare"), "program"))).toMatchObject(borrowed);
+  }
 });
 
 test.if(onMac)("an app of Apple's is as Apple signed it in its own place and under its own id, and a copy of it is not", async () => {
@@ -215,9 +230,9 @@ test.if(onMac)("the build id in a program's file is the one macOS gives for it w
 });
 
 /** Answers from a list instead of macOS, for what depends only on when and how it answers. */
-const PROGRAM = { path: "/opt/App.app/Contents/MacOS/App", run: "1.1", build: "b1", signer: "TEAM", signedAs: "com.example.app" };
+const PROGRAM = { path: "/opt/App.app/Contents/MacOS/App", places: ["/opt/App.app"], run: "1.1", build: "b1", signer: "TEAM", signedAs: "com.example.app" };
 const FACE: Face = { place: "/opt/App.app", names: ["App"] };
-const listed = (lookup: Partial<FileLookup>, patienceMs?: number, program = PROGRAM) =>
+const listed = (lookup: Partial<FileLookup>, patienceMs?: number, program: Program = PROGRAM) =>
   new Origins(() => program, { isIntact: async () => true, signatureOf: async () => null, faceOf: async () => FACE, programsOf: async () => [], ...lookup }, [KNOWN], (id) => id === KNOWN, patienceMs);
 const APP = { bundleId: "com.example.app", pid: 1 };
 
@@ -257,7 +272,15 @@ test("without an answer about its files or about the known apps an app is unclea
 });
 
 test("an app is in its place in its own folder, on a Mac's or an iPhone's layout, and a program without one in its own file", async () => {
-  const stateOf = async (place: string, path: string) => (await listed({ faceOf: async () => ({ place, names: [] }) }, undefined, { ...PROGRAM, path }).of(APP)).state;
+  /** The state when the kernel names one place and macOS another, which has to be the same. */
+  const stateWith = async (places: string[] | null, place: string, path: string) => (await listed({ faceOf: async () => ({ place, names: [] }) }, undefined, { ...PROGRAM, places, path }).of(APP)).state;
+  const stateOf = async (place: string, path: string) => {
+    const right = appOf(path);
+    const states = [await stateWith([place], right, path), await stateWith([right, place], right, path), await stateWith([right], place, path)];
+    expect(new Set(states).size).toBe(1);
+    return states[0]!;
+  };
+  expect(await stateWith(null, "/opt/App.app", PROGRAM.path)).toBe("unclear");
   expect(await stateOf("/opt/App.app", "/opt/App.app/Contents/MacOS/App")).toBe("intact");
   expect(await stateOf("/opt/App.app/Wrapper/App.app", "/opt/App.app/Wrapper/App.app/App")).toBe("intact");
   expect(await stateOf("/opt/tool", "/opt/tool")).toBe("intact");

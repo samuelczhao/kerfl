@@ -7,7 +7,7 @@ import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
 import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort, shown } from "../src/server/computer.ts";
 import { type ApprovalAnswer, KERFL_ASK_CHARS, type KerflAsk } from "../src/server/engine.ts";
 import type { FileLookup } from "../src/server/origins.ts";
-import type { Program, ProgramLookup } from "../src/server/programs.ts";
+import { appOf, type Program, type ProgramLookup } from "../src/server/programs.ts";
 import { Store } from "../src/server/store.ts";
 import type { Access } from "../src/server/types.ts";
 
@@ -30,7 +30,7 @@ const SAVED_WEBSITES = [
 /** Two programs without a bundle id, and what macOS says runs there. */
 const TOOL = { name: "Tool", bundleId: "", pid: 51, front: false, hidden: false };
 const GAME = { name: "Game", bundleId: "", pid: 52, front: false, hidden: false };
-const signed = (signedAs: string, path: string, run: string): Program => ({ path, run, build: `build of ${path}`, signer: "TEAM", signedAs });
+const signed = (signedAs: string, path: string, run: string): Program => ({ path, places: [appOf(path)], run, build: `build of ${path}`, signer: "TEAM", signedAs });
 const RUNS: Record<number, Program> = { 51: signed("tool", "/opt/tools/Tool", "900.1"), 52: signed("game", "/opt/games/Game", "901.2") };
 /** The program of an app that is what it says, for a test that says nothing else of it. */
 const honest = (app: { name: string; bundleId: string; pid: number } | undefined): Program | null =>
@@ -40,7 +40,7 @@ const NOTES = { signer: "Apple", signedAs: "com.apple.Notes" };
 const honestFiles = (screen: FakeScreen, whichProgram: ProgramLookup): FileLookup => ({
   isIntact: async () => true,
   signatureOf: async () => NOTES,
-  faceOf: async (pid) => ({ place: whichProgram(pid)!.path, names: screen.apps.filter((app) => app.pid === pid).map((app) => app.name) }),
+  faceOf: async (pid) => ({ place: appOf(whichProgram(pid)!.path), names: screen.apps.filter((app) => app.pid === pid).map((app) => app.name) }),
   programsOf: async () => [],
 });
 const TOOL_LABEL = "Tool (no bundle id, process 51, /opt/tools/Tool)";
@@ -631,7 +631,7 @@ test("the store takes no grant for good without a bundle id", () => {
 /** An app that says it is something harmless, and what macOS says runs there. */
 const PRETENDER = { name: "Recipe Box", bundleId: "com.example.recipe-box", pid: 71, front: false, hidden: false };
 const PRETENDER_PATH = "/tmp/Recipe Box.app/Contents/MacOS/Recipe Box";
-const homemade = (more: Partial<Program> = {}): Program => ({ path: PRETENDER_PATH, run: "950.1", build: "own build", signer: null, signedAs: PRETENDER.bundleId, ...more });
+const homemade = (more: Partial<Program> = {}): Program => ({ path: PRETENDER_PATH, places: [appOf(more.path ?? PRETENDER_PATH)], run: "950.1", build: "own build", signer: null, signedAs: PRETENDER.bundleId, ...more });
 const UNSIGNED_NOTE =
   "KerfL cannot tell what an app really is when no developer signed it, or when it is not as its developer signed it: anyone could have made it, an agent too. " +
   "So agents cannot type in it, and it is allowed only until it quits. If you made it yourself, sign it with your Apple developer certificate, and it counts like any other app.";
@@ -818,7 +818,7 @@ test("a website saved as an app that nobody signed stays view only and is allowe
   const site = SAVED_WEBSITES[0]!;
   screen.apps.push(site);
   facts[site.bundleId] = SAVED;
-  programs[site.pid] = { path: "/opt/Docs", run: "970.1", build: "shim", signer: null, signedAs: site.bundleId };
+  programs[site.pid] = { path: "/opt/Docs", places: ["/opt/Docs"], run: "970.1", build: "shim", signer: null, signedAs: site.bundleId };
   await computer.call("s1", "computer_request_access", { apps: [site.name], reason: "" });
   expect(asked[0]?.detail).toStartWith(`Docs Online (not signed by a developer, ${site.bundleId}, process 31, /opt/Docs): view only: screenshots and reading\n`);
   expect(asked[0]?.alwaysLabel).toBeUndefined();
@@ -838,19 +838,23 @@ test("an app that does not run and that no developer signed is asked for only on
 });
 
 test("an app that borrows the program of a signed one is not taken for it, and what the user allowed the real one does not count for it", async () => {
-  const { computer, screen, programs, files, asked, store } = setup();
-  store.allowAppAlways("org.whispersystems.signal-desktop", "Signal", "TEAM");
   // It links to the program of Signal and says that it has its id, so what runs is Signal's, with the wrapper's own name and files.
-  screen.apps.push({ ...PRETENDER, bundleId: "org.whispersystems.signal-desktop", name: "Calculator" });
-  programs[PRETENDER.pid] = { ...honest(APPS[0])!, run: "960.1" };
-  const honestFace = files.faceOf;
-  files.faceOf = async (pid) => (pid === PRETENDER.pid ? { place: "/tmp/Calculator.app", names: ["Calculator"] } : honestFace(pid));
-  const label = "Calculator (not as its developer signed it, org.whispersystems.signal-desktop, process 71, /Applications/Signal.app/Contents/MacOS/Signal)";
-  expect(said(await computer.call("s1", "computer_read", { app: "Calculator" }))).toBe(`This session may not use ${label} yet. Ask with computer_request_access first.`);
-  expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
-  await computer.call("s1", "computer_request_access", { apps: ["Calculator"], reason: "" });
-  expect(asked).toEqual([{ detail: `${label}: view and click, no typing\n\n${UNSIGNED_NOTE}`, allowLabel: "Allow for this session" }]);
-  expect((await computer.call("s1", "computer_type", { app: "Calculator", text: "x" })).isError).toBe(true);
+  // Either the kernel or macOS says so, and in a sandbox only the kernel does; then it may also go by the name of the real one.
+  const [real, wrapper] = ["/Applications/Signal.app", "/tmp/Calculator.app"];
+  for (const { places, place } of [{ places: [wrapper], place: wrapper }, { places: [wrapper], place: real }, { places: [real, wrapper], place: real }, { places: [real], place: wrapper }]) {
+    const { computer, screen, programs, files, asked, store } = setup();
+    store.allowAppAlways("org.whispersystems.signal-desktop", "Signal", "TEAM");
+    screen.apps.push({ ...PRETENDER, bundleId: "org.whispersystems.signal-desktop", name: "Calculator" });
+    programs[PRETENDER.pid] = { ...honest(APPS[0])!, places, run: "960.1" };
+    const honestFace = files.faceOf;
+    files.faceOf = async (pid) => (pid === PRETENDER.pid ? { place, names: ["Calculator"] } : honestFace(pid));
+    const label = "Calculator (not as its developer signed it, org.whispersystems.signal-desktop, process 71, /Applications/Signal.app/Contents/MacOS/Signal)";
+    expect(said(await computer.call("s1", "computer_read", { app: "Calculator" }))).toBe(`This session may not use ${label} yet. Ask with computer_request_access first.`);
+    expect((await computer.call("s1", "computer_type", { app: "Signal", text: "x" })).isError).toBeUndefined();
+    await computer.call("s1", "computer_request_access", { apps: ["Calculator"], reason: "" });
+    expect(asked).toEqual([{ detail: `${label}: view and click, no typing\n\n${UNSIGNED_NOTE}`, allowLabel: "Allow for this session" }]);
+    expect((await computer.call("s1", "computer_type", { app: "Calculator", text: "x" })).isError).toBe(true);
+  }
 });
 
 test("a signed app that goes by a name it was not signed with is shown with the id it was signed under", async () => {
