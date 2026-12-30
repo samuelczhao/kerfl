@@ -362,6 +362,8 @@ const pid = Number(readFileSync(running, "utf8"));
 for await (const line of console) {
   const { id, op, permission } = JSON.parse(line);
   if (op === "ask") appendFileSync("${home}/privacy.log", "macOS asks for " + permission + "\\n");
+  if (op === "enlist") appendFileSync("${home}/privacy.log", "macOS lists it for " + permission + "\\n");
+  if (op === "enlist" && !existsSync("${home}/screen-unlisted")) writeFileSync("${home}/screen-row", "");
   if (op === "screenshot" && screen() !== "granted") {
     console.log(JSON.stringify({ id, ok: false, error: "screen_missing" }));
     continue;
@@ -425,15 +427,16 @@ export function writePowerTools(folder: string): string {
 
 /**
  * macOS's programs for the user's privacy settings, so that no check touches those of the Mac it runs on. Each call is noted in
- * `privacy.log`. The file `screen-record` in the data folder is there while macOS has a yes on record for KerfL Screen.
+ * `privacy.log`. Two files in the data folder say what macOS has on record for KerfL Screen: `screen-record` is there while that
+ * is a yes, and `screen-row` while it has a row that is off. With `screen-unlisted` there, macOS adds no row by itself.
  */
 const fakePrivacyTools = (home: string) => ({
   tccutil: `echo "tccutil $*" >> "${home}/privacy.log"
 case "$*" in
   "list -s ScreenCapture -b app.kerfl.screen") [ -e "${home}/screen-record" ] && echo granted && exit 0; echo denied; exit 1 ;;
-  "list -s ScreenCapture") [ -e "${home}/screen-record" ] && echo app.kerfl.screen && exit 0; exit 1 ;;
+  "list -s ScreenCapture") [ -e "${home}/screen-record" ] || [ -e "${home}/screen-row" ] || exit 1; echo app.kerfl.screen ;;
   list*) echo denied; exit 1 ;;
-  reset*) rm -f "${home}/screen-record" ;;
+  reset*) rm -f "${home}/screen-record" "${home}/screen-row" ;;
 esac`,
   open: `echo "open $*" >> "${home}/privacy.log"`,
   lsregister: "exit 0",

@@ -1832,6 +1832,7 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   const buttons = () => run((row: string) => [...document.querySelectorAll(`${row} .choices button`)].map((button) => button.textContent), row);
   const button = (label: string) => page.locator(`${row} .choices button`, { hasText: label });
   const stale = () => writeFileSync(join(home, "screen-record"), "");
+  const list = "“Screen & System Audio Recording” in System Settings";
 
   await has("#transcript", "end-of-Medium");
   await open("Small");
@@ -1848,7 +1849,7 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   await say("look at the recipe");
   check("a permission that macOS gave to an older build stands on the session's list, opened, and says why", (await has(row, title)) && (await has(`${row} .detail`, "macOS gave it to an older build and refuses this one. Switching it off and on does not help.")), await shown());
   check("with one button, and KerfL has touched nothing yet", (await buttons()).join() === "Repair" && calls().length === 0, [await buttons(), calls()]);
-  check("the agent is told that the user was shown it, and which row counts", (await has(".msg.assistant", "KerfL has already shown the user why")) && (await has(".msg.assistant", 'the row that counts there is "KerfL Screen"')));
+  check("the agent is told that the user was shown it, and to name no row", (await has(".msg.assistant", "KerfL has already shown the user why")) && (await has(".msg.assistant", "KerfL Screen may not be in the list there yet")));
   await gone(".working");
   check("the sidebar marks the session", (await page.locator(".session-item", { hasText: "Small" }).first().locator(".dot.amber").getAttribute("title")) === `Needs you: ${title}`);
   store.setTodos(idOf("Small"), [{ text: "Copy the recipe", status: "pending" }]);
@@ -1864,8 +1865,8 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   await open("Small");
   await button("Repair").click();
   const settings = "open x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture";
-  check("the click has KerfL remove its own old entry, macOS ask and the list open", await until(() => calls().join("|") === `tccutil reset ScreenCapture app.kerfl.screen|macOS asks for screen|${settings}`), calls());
-  check("and the words say what to switch on, and where", (await has(`${row} .detail`, "System Settings opens at “Screen & System Audio Recording”: switch on KerfL Screen there.")) && (await buttons()).join() === "Open System Settings,Ask again", await shown());
+  check("the click has KerfL remove its own old entry, macOS add a new one and the list open", await until(() => calls().join("|") === `tccutil reset ScreenCapture app.kerfl.screen|macOS lists it for screen|${settings}`), calls());
+  check("and the words say what to switch on, and where", (await has(`${row} .detail`, `KerfL Screen is in the list ${list}, switched off. Switch it on there.`)) && (await buttons()).join() === "Open System Settings,Try again", await shown());
   answers("refused");
   await button("Open System Settings").click();
   check("the list can be opened again", await until(() => calls().filter((line) => line === settings).length === 2), calls());
@@ -1877,17 +1878,24 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   check("the agent's own list is still there", await has("#turn-footer .todos", "Copy the recipe"));
   await gone(".working");
 
+  rmSync(join(home, "screen-row"));
   answers("unknown");
   await say("look at the recipe");
-  check("one that macOS was never asked for says so", (await has(`${row} .detail`, "macOS has not given KerfL Screen the permission Screen Recording yet.")) && (await buttons()).join() === "Ask macOS", await shown());
+  check("one that macOS has no row for says so, and promises none", (await has(`${row} .detail`, "macOS has not given KerfL Screen the permission Screen Recording yet.")) && !(await shown()).join().includes("switch on") && (await buttons()).join() === "Add to the list", await shown());
   await page.locator(`${row} .todo-line`).click();
   const folded = await gone(`${row} .choices`);
   await page.locator(`${row} .todo-line`).click();
-  check("it can be folded and opened again", folded && (await has(`${row} .choices button`, "Ask macOS")));
+  check("it can be folded and opened again", folded && (await has(`${row} .choices button`, "Add to the list")));
   await gone(".working");
+  // The list changes before any click here: KerfL Screen has a row by now, switched off.
+  writeFileSync(join(home, "screen-row"), "");
+  await say("look at the recipe");
+  check("the words and the button follow the list before the first click too", (await has(`${row} .detail`, "Screen Recording is switched off for KerfL Screen in macOS.")) && (await buttons()).join() === "Repair", [await shown(), await buttons()]);
+  await gone(".working");
+  rmSync(join(home, "screen-row"));
   // The user saw to it in System Settings already.
   answers("granted");
-  await button("Ask macOS").click();
+  await button("Repair").click();
   check("a click when macOS allows it by now asks for nothing more", (await gone(row)) && calls().filter((line) => line.startsWith("tccutil reset")).length === 1, calls());
 
   answers("unknown");
@@ -1895,6 +1903,22 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   await say("look at the recipe");
   await has(row, title);
   await gone(".working");
+
+  // macOS adds no row, whatever KerfL does: then the user has to, and the words may not name one.
+  writeFileSync(join(home, "screen-unlisted"), "");
+  const before = calls().length;
+  await button("Add to the list").click();
+  check("when macOS adds no row the words say so, and name what is on the screen instead", (await has(`${row} .detail`, `KerfL Screen is not in the list ${list}. macOS did not add it. Drag it there from the Finder window that KerfL opened`)) && !(await shown()).join().includes("Switch it on there"), await shown());
+  const did = calls().slice(before);
+  check("KerfL tried both ways, opened the list and then showed the app in Finder", did.slice(0, 3).join("|") === `macOS lists it for screen|macOS asks for screen|${settings}` && did.length === 4 && did[3]!.startsWith("open -R "), did);
+  writeFileSync(join(home, "screen-row"), "");
+  check("once the user dragged it in, the words change to the switch by themselves", await has(`${row} .detail`, `KerfL Screen is in the list ${list}, switched off. Switch it on there.`), await shown());
+  rmSync(join(home, "screen-row"));
+  check("and when it is taken out again they stop naming it", (await has(`${row} .detail`, `KerfL Screen is not in the list ${list}. Click Try again`)) && (await buttons()).join() === "Try again", await shown());
+  rmSync(join(home, "screen-unlisted"));
+  await button("Try again").click();
+  check("a second try that adds the row says that it is there", await has(`${row} .detail`, "switched off. Switch it on there."), await shown());
+
   await page.click("#archive");
   check("archiving the session takes it away", await gone(row));
   await page.keyboard.press("Meta+j");

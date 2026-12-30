@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import XPC
 
 /// KerfL Screen: the engine's hands and eyes on this Mac. It reads one JSON request per line on stdin and writes
 /// one JSON reply per line on stdout, so only the process that started it can use it. macOS grants Screen Recording
@@ -62,7 +63,7 @@ func reply(_ id: Any, _ result: Result<[String: Any], Error>) {
 /// How macOS answers for one of its permissions: "granted", "refused" while it is switched off, and "unknown" when it has
 /// no answer that counts. That is so before it was ever asked, and also when what it has on record is for a build with
 /// another signature. Only a private call tells the last two from "refused"; without it that is "unknown" as well.
-/// It asks nothing of the user and leaves no row in System Settings.
+/// It asks nothing of the user. For Accessibility macOS adds a row that is switched off when there is none; see `enlist`.
 func standing(_ service: String, isAllowed: Bool) -> String {
     if isAllowed { return "granted" }
     typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int32
@@ -77,7 +78,37 @@ func permissions() -> [String: Any] {
     ]
 }
 
-/// Has macOS ask the user for one permission, in a window of its own. macOS does so only while its answer is "unknown".
+/// Has macOS put KerfL Screen in the list of one permission, switched off, if it is not there yet. It shows the user nothing.
+/// Whether it did has to be looked up: macOS does not answer.
+///
+/// Its public request, `CGRequestScreenCaptureAccess`, does not do that for sure. macOS adds the row only when it shows its own
+/// window, and shows one such window at a time, for all apps: while an older one waits unanswered, maybe on another space, the
+/// request waits behind it, without a window or a row. So this sends macOS what `AXIsProcessTrusted` sends it for Accessibility.
+func enlist(_ permission: String) throws -> [String: Any] {
+    switch permission {
+    case "screen":
+        let warner = xpc_connection_create_mach_service("com.apple.universalaccessAuthWarn", nil, 0)
+        xpc_connection_set_event_handler(warner) { _ in }
+        xpc_connection_resume(warner)
+        let message = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_int64(message, "pid", Int64(getpid()))
+        xpc_dictionary_set_int64(message, "responsiblePid", Int64(getpid()))
+        xpc_dictionary_set_string(message, "responsiblePidPath", Bundle.main.executablePath ?? CommandLine.arguments[0])
+        xpc_dictionary_set_int64(message, "accessType", 3) // Screen Recording
+        xpc_dictionary_set_int64(message, "displayType", 2) // add the row, show no window
+        xpc_connection_send_message(warner, message)
+        let sent = DispatchSemaphore(value: 0)
+        xpc_connection_send_barrier(warner) { sent.signal() }
+        _ = sent.wait(timeout: .now() + 2)
+        xpc_connection_cancel(warner)
+    case "accessibility": _ = AXIsProcessTrusted()
+    default: throw Failure("Unknown permission: \(permission)")
+    }
+    return [:]
+}
+
+/// Has macOS ask the user for one permission, in a window of its own. macOS does so only while its answer is "unknown", and only
+/// once no other app's window of that kind is open; see `enlist`.
 func askFor(_ permission: String) throws -> [String: Any] {
     switch permission {
     case "screen": _ = CGRequestScreenCaptureAccess()
@@ -500,6 +531,7 @@ func handle(_ request: [String: Any]) {
         done(Result {
             switch op {
             case "status": return permissions()
+            case "enlist": return try enlist(request["permission"] as? String ?? "")
             case "ask": return try DispatchQueue.main.sync { try askFor(request["permission"] as? String ?? "") }
             case "apps": return runningApps()
             case "installed": return try installedInfo(request["app"] as? String ?? "")

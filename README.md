@@ -1128,19 +1128,27 @@ told so, carries on with what does not need the app, and can read it again once 
 KerfL Screen needs two permissions of macOS: Accessibility to read apps, click and type, and Screen Recording for screenshots.
 You need not look for them. When an agent runs into one that is missing, **Let KerfL take screenshots of your apps** or **Let
 KerfL read and use your apps** stands under **Needs you** on that session's list, on its lead's and in the morning report. It says
-why, and has one button, **Ask macOS** or **Repair**. After the click System Settings opens at the right list, and there you switch
-on **KerfL Screen**. KerfL notices within seconds, takes the item away and tells the sessions that waited. Nothing has to be
-restarted.
+why, and has one button, **Add to the list** or **Repair**. After the click KerfL has macOS put **KerfL Screen** in the list for
+that permission, looks whether it is there, and opens System Settings at that list. The item then says what to do there, which is
+to switch **KerfL Screen** on. KerfL notices within seconds, takes the item away and tells the sessions that waited. Nothing has to
+be restarted.
 
 A sub-session that waits for a permission is not [archived by itself](#sub-sessions), however long that takes. When you or its
 lead archive one, it is told nothing more, and the item goes with the last session that ran into it.
 
 | What is wrong | What the button does |
 |---|---|
-| macOS never asked you | Has macOS ask, and opens the list. |
+| macOS has nothing on record for KerfL Screen | Has macOS add it, switched off, and opens the list. |
 | You refused, or switched it off | The same, after removing KerfL Screen's entry for this permission. |
-| The switch is on, but for an older build: macOS ties what you allow to a build's signature, and refuses one signed otherwise | Removes that entry, which switching it off and on would not do, and has macOS ask again. |
+| The switch is on, but for an older build: macOS ties what you allow to a build's signature, and refuses one signed otherwise | Removes that entry, which switching it off and on would not do, and has macOS add a new one. |
 
+- **KerfL sends you to a row only after it looked that it is there.** While the item is up it keeps looking, and the words change
+  with the list: within a minute before you click, within seconds after. When macOS adds no row, the item says so, and KerfL shows
+  KerfL Screen in Finder for you to drag into the list.
+- **macOS shows no window of its own for this,** and KerfL needs none. macOS's public way to ask for Screen Recording adds the row
+  only when its window comes up, and it shows one such window at a time, for all apps. While an older one waits for an answer,
+  perhaps on another space, a new request gets neither window nor row. So KerfL first has macOS add the row without a window, the
+  way macOS itself does it for Accessibility. That way is not documented. When it adds nothing, KerfL asks the public way.
 - **Nothing is removed before you click,** and then only the entry of KerfL Screen for that one permission. If macOS does not let
   KerfL remove it, the item says how to do it by hand.
 - **The row that counts is KerfL Screen,** in both lists. In earlier builds the helper was inside `KerfL.app`, and macOS then
@@ -1152,9 +1160,8 @@ lead archive one, it is told nothing more, and the item goes with the last sessi
   goes on to count.
 - **KerfL checks the helper each time it starts it.** It has to be signed as the build noted in `KerfL.app`, with nothing in it
   changed since. Otherwise KerfL does not start it, and says to build KerfL again.
-- **What KerfL cannot tell:** whether macOS never asked or has an old entry, on a macOS whose `tccutil` has no `list`; the one in
-  macOS 27.2 has it. The item then says that macOS gives no reason, and its button removes the entry and asks again, which is right
-  for both. Nor can KerfL flip the switch or see that you closed macOS's window: until the switch is on, the item stays.
+- **What KerfL cannot tell:** what is in the list, on a macOS whose `tccutil` has no `list`; the one in macOS 27.2 has it. The item
+  then says so, and what to do whether KerfL Screen is there or not. Nor can KerfL flip the switch: until it is on, the item stays.
 
 ## Your Chrome
 
