@@ -8,13 +8,12 @@
  * an engine, data and a page of its own. It ends with 1 when a check fails.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
-import { buildEngine, launch, option, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
+import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
 
 const root = resolve(option("root", join(import.meta.dir, "..")));
-const folder = join(tmpdir(), `kerfl-flows-${process.pid}`);
+const folder = runFolder("flows");
 
 interface Kit {
   page: any;
@@ -1757,16 +1756,18 @@ const PARTS = { talk, access, waits, unsent, look, manage, early, ahead, news, t
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
-  let engine = await startEngine(binary, home);
-  const { base } = engine;
+  let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+  let context: any;
   const tally = { passed: 0, failed: 0 };
   const check: Kit["check"] = (what, ok, detail = "") => {
     tally[ok ? "passed" : "failed"]++;
     if (!ok) console.log(`FAIL ${browserName} ${name}: ${what}`, detail);
   };
-  const store = new Store(join(home, "kerfl.sqlite"));
-  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   try {
+    engine = await startEngine(binary, home);
+    const { base } = engine;
+    const store = new Store(join(home, "kerfl.sqlite"));
+    context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const sessions = store.listSessions();
     const idOf = (title: string) => sessions.find((session) => session.title.startsWith(title))!.id;
     store.createSession({ title: "Codex one", cwd: join(seedDir, "repo"), vendor: "codex", accountId: "x", model: null, effort: null, access: "auto", parentId: null, createdAt: 1 });
@@ -1806,7 +1807,7 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
           return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 3;
         }),
       restart: async () => {
-        engine = await engine.restart();
+        engine = await engine!.restart();
       },
       claudes: (from = 0) => {
         const log = join(home, "claude.log");
@@ -1823,8 +1824,9 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
   } catch (error) {
     check("runs to its end", false, error);
   } finally {
-    await context.close();
-    await engine.stop();
+    // It cannot be closed when the browser is gone, and the engine has to stop all the same.
+    await context?.close().catch(() => {});
+    await engine?.stop();
   }
   return tally;
 }
@@ -1832,23 +1834,19 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
 const browsers = option("browser", "webkit,chromium").split(",") as BrowserName[];
 const parts = option("part", Object.keys(PARTS).join(",")).split(",") as (keyof typeof PARTS)[];
 let failed = 0;
-try {
-  seed();
-  const binary = await buildEngine(root, folder);
-  await Promise.all(
-    browsers.map(async (name) => {
-      const browser = await launch(name);
-      try {
-        const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
-        const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
-        failed += sum("failed");
-        console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
-      } finally {
-        await browser.close();
-      }
-    }),
-  );
-} finally {
-  rmSync(folder, { recursive: true, force: true });
-}
+seed();
+const binary = await buildEngine(root, folder);
+await Promise.all(
+  browsers.map(async (name) => {
+    const browser = await launch(name);
+    try {
+      const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
+      const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
+      failed += sum("failed");
+      console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
+    } finally {
+      await browser.close();
+    }
+  }),
+);
 process.exit(failed ? 1 : 0);

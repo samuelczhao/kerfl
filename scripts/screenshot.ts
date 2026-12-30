@@ -4,15 +4,14 @@
  *
  *   bun scripts/screenshot.ts [--out <file>] [--browser webkit|chromium]
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
 import type { Session } from "../src/server/types.ts";
-import { buildEngine, launch, option, startEngine, type BrowserName } from "./stand-in.ts";
+import { buildEngine, launch, option, runFolder, startEngine, type BrowserName } from "./stand-in.ts";
 
 const out = resolve(option("out", join(import.meta.dir, "../assets/screenshot.png")));
-const folder = join(tmpdir(), `kerfl-screenshot-${process.pid}`);
+const folder = runFolder("screenshot");
 /** The home folder the engine is given, so that it sees no real one. */
 const userHome = join(folder, "robin");
 const repo = join(userHome, "recipe-box");
@@ -141,5 +140,4 @@ try {
 } finally {
   await browser?.close();
   await engine?.stop();
-  rmSync(folder, { recursive: true, force: true });
 }

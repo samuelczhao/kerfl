@@ -92,6 +92,7 @@ macOS goes by them too.
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About a minute. |
 | `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
+| `bun scripts/flow-ends.ts` | That a run of the flows leaves no engine, browser or folder behind, however it ends: by itself, on an error, stopped or killed. Run it after a change to how `scripts/` starts programs. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 
