@@ -8,16 +8,23 @@ export const MAX_ANSWERS = 3;
 
 /**
  * Dates the items of a new list: one that the list before has with the same words and status has stood since then. An
- * item that needs the user also notes where it was asked: now, after message `lastSeq`, unless it did so before.
+ * item that needs the user also notes where it was asked: now, after message `lastSeq`, unless it did so before; and what
+ * its lead knows of it, which is out of date once its detail, links, files or answers say something else.
  */
 export function withSince(before: TodoItem[], steps: TodoStep[], now: number, lastSeq: number): TodoItem[] {
   return steps.map((step) => {
-    const stood = before.find(({ text, status }) => text === step.text && status === step.status);
+    const alike = before.filter(({ text, status }) => text === step.text && status === step.status);
+    const carries = forUserInWords([step]);
+    const stood = alike.find((item) => forUserInWords([item]) === carries) ?? alike[0];
     const item: TodoItem = { ...step, since: stood?.since ?? now };
     if (step.status !== "needs_user") return item;
-    return { ...item, askedAfter: stood?.askedAfter ?? lastSeq, ...(stood?.leadTold ? { leadTold: true } : {}) };
+    const told = stood?.leadTold === true ? forUserInWords([stood]) : stood?.leadTold;
+    return { ...item, askedAfter: stood?.askedAfter ?? lastSeq, ...(told ? { leadTold: told === carries || told } : {}) };
   });
 }
+
+/** Whether there is something about an item that its session's lead does not know: that it needs the user, or what it carries by now. */
+export const newToLead = ({ status, leadTold }: TodoItem): boolean => status === "needs_user" && leadTold !== true;
 
 /**
  * Reads a list as the store keeps it. Items from before KerfL noted when they changed have stood at least since their

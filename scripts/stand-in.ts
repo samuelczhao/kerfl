@@ -2,13 +2,15 @@
  * What `perf.ts` and `flows.ts` run KerfL against: made-up sessions, a stand-in `claude`, `codex` and `aws`, and an engine on a
  * spare port with a data folder of its own in the temp folder. Nothing real is read or used.
  */
-import { chmodSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
 
 const PLAYWRIGHT = "playwright-core@1.66.1";
-export const seedDir = join(tmpdir(), "kerfl-perf-seed-1");
+/** The Mac's own temp folder. `runFolder` gives this process another one. */
+const temp = tmpdir();
+export const seedDir = join(temp, "kerfl-perf-seed-1");
 
 export type BrowserName = "webkit" | "chromium";
 
@@ -23,6 +25,55 @@ const freePort = () => {
   void probe.stop(true);
   return port!;
 };
+
+/**
+ * Waits until the run that started it is over, then stops what still runs out of that run's folder, $1, and removes the
+ * folder. Its input is a pipe that only the run holds open, so it ends with the run, however that ends. The folder goes
+ * last: an engine without its stand-ins would find the real `claude` and `aws`. Signals to the run do not reach this.
+ */
+const CARETAKER = `
+trap '' HUP INT TERM
+set -m
+exec 3<&0
+of_run() {
+  ps -axww -o pid=,command= | OWN="$1/" awk '{
+    pid = $1; own = ENVIRON["OWN"]; sub(/^ *[0-9]+ +/, "")
+    if (index($0, own) == 1 || index($0, "bun " own) == 1 || index($0, "/bin/sh " own) == 1 || index($0, "--user-data-dir=" own)) print pid
+  }'
+}
+{
+  cat <&3 >/dev/null
+  for round in $(seq 50); do
+    left=$(of_run "$1")
+    [ -n "$left" ] || break
+    if [ "$round" -le 20 ]; then kill $left; else kill -9 $left; fi
+    sleep 0.1
+  done
+  rm -rf "$1"
+} >/dev/null 2>&1 &
+`;
+
+/**
+ * Makes the temp folder of this run of a script. Its engines run out of it, and its browsers have their profiles there. All
+ * of that stops and the folder goes within a few seconds after the script ends, also when it fails, is stopped or is killed.
+ */
+export function runFolder(name: string): string {
+  const folder = join(temp, `kerfl-${name}-${process.pid}`);
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(folder);
+  const pipe = join(folder, "run");
+  if (!Bun.spawnSync(["mkfifo", pipe]).success) throw new Error(`Could not make a pipe in ${folder}.`);
+  // This end stays open for as long as this process lives. No program it starts gets it.
+  openSync(pipe, "r+");
+  const input = openSync(pipe, "r");
+  const { success } = Bun.spawnSync(["/bin/sh", "-c", CARETAKER, "caretaker", folder], { stdin: input, stdout: "ignore", stderr: "ignore" });
+  closeSync(input);
+  if (!success) throw new Error("Could not start what clears up after this run.");
+  process.env.TMPDIR = folder;
+  // Playwright closes its browsers at some signals and lets the script run on without them. As the script exits, it stops them at once.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(128 + constants.signals[signal]));
+  return folder;
+}
 
 /* Made-up data, in the proportions of a real KerfL: 85 sessions, 2,600 messages, 29,000 steps. */
 
@@ -305,10 +356,30 @@ const GATEWAY_ENV = {
 /** A login that runs a model of its own under one of the names, as with a pinned version. */
 const PINNED_ENV = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up-haiku" };
 
+/** How long an engine may take to start, on a Mac that is busy. */
+const START_MS = 20_000;
+/** How often to try another port: a free one can be taken by the time the engine wants it. */
+const PORT_TRIES = 3;
+
+/** Whether the engine says that it runs; false when it ended without. An answer at its port could come from another program. */
+function saysItRuns({ stdout }: { stdout: ReadableStream<Uint8Array> }): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const read = async () => {
+    const words = new TextDecoder();
+    let said = "";
+    for await (const chunk of stdout) {
+      if (said.includes("is running at")) continue;
+      said += words.decode(chunk, { stream: true });
+      if (said.includes("is running at")) resolve(true);
+    }
+  };
+  void read().finally(() => resolve(false));
+  return promise;
+}
+
 /** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
 export async function startEngine(binary: string, home: string) {
   seed();
-  const port = freePort();
   const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
@@ -317,12 +388,10 @@ export async function startEngine(binary: string, home: string) {
     chmodSync(join(home, "bin", name), 0o755);
   }
   writeFileSync(join(home, "x/auth.json"), JSON.stringify({ OPENAI_API_KEY: "made-up" }));
-  writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: accounts.map((account) => ({ ...account, configDir: join(home, account.id) })) }));
-  const base = `http://127.0.0.1:${port}`;
-  const run = async () => {
+  const run = async (port: number) => {
     const engine = Bun.spawn([binary], {
-      env: { ...process.env, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_SCREEN_HELPER: join(home, "bin/screen"), KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
-      stdout: "ignore",
+      env: { ...process.env, TMPDIR: temp, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_SCREEN_HELPER: join(home, "bin/screen"), KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
+      stdout: "pipe",
       stderr: "inherit",
     });
     const end = async () => {
@@ -333,26 +402,37 @@ export async function startEngine(binary: string, home: string) {
       await end();
       rmSync(home, { recursive: true, force: true });
     };
-    for (let tries = 0; !(await fetch(`${base}/api/state`).then((r) => r.ok, () => false)); tries++) {
-      if (tries > 100) {
-        await stop();
-        throw new Error("The engine did not start.");
-      }
-      await Bun.sleep(50);
+    const tooLong = setTimeout(() => engine.kill("SIGKILL"), START_MS);
+    const runs = await saysItRuns(engine);
+    clearTimeout(tooLong);
+    if (!runs) {
+      await end();
+      throw new Error("The engine did not start.");
     }
     /** Ends the engine and starts it again on the same data and port. */
     const restart = async (): ReturnType<typeof run> => {
       await end();
-      return run();
+      return run(port);
     };
-    return { base, pid: engine.pid, stop, restart };
+    return { base: `http://127.0.0.1:${port}`, pid: engine.pid, stop, restart };
   };
-  return run();
+  for (let tries = 1; ; tries++) {
+    const port = freePort();
+    writeFileSync(join(home, "config.json"), JSON.stringify({ port, accounts: accounts.map((account) => ({ ...account, configDir: join(home, account.id) })) }));
+    try {
+      return await run(port);
+    } catch (error) {
+      if (tries === PORT_TRIES) throw error;
+      console.log(`An engine did not start on port ${port}. Trying another port.`);
+    }
+  }
 }
 
 /** Playwright is not a dependency of KerfL: it is taken from KERFL_PLAYWRIGHT, or else installed once in the temp folder. */
+export const playwrightFolder = () => process.env.KERFL_PLAYWRIGHT ?? join(temp, "kerfl-playwright");
+
 export async function launch(name: BrowserName): Promise<any> {
-  const folder = process.env.KERFL_PLAYWRIGHT ?? join(tmpdir(), "kerfl-playwright");
+  const folder = playwrightFolder();
   const run = (...command: string[]) => {
     if (!Bun.spawnSync(command, { cwd: folder, stdout: "ignore", stderr: "inherit" }).success) throw new Error(`${command.join(" ")} failed.`);
   };
@@ -365,5 +445,5 @@ export async function launch(name: BrowserName): Promise<any> {
   }
   const { [name]: launcher } = await import(join(folder, "node_modules/playwright-core/index.mjs"));
   if (!existsSync(launcher.executablePath())) run("bun", "node_modules/playwright-core/cli.js", "install", name);
-  return launcher.launch();
+  return launcher.launch({ env: { ...process.env, TMPDIR: temp } });
 }

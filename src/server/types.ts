@@ -436,8 +436,11 @@ export interface TodoItem extends TodoStep {
   since: number;
   /** For an item that needs the user: the last message there was when it came to do so, which is where it was asked. */
   askedAfter?: number;
-  /** Whether the session's lead was told that this needs the user. */
-  leadTold?: true;
+  /**
+   * What the session's lead was told of this item: true when that is the item as it is, the words it got (see
+   * `forUserInWords`) when the item carries something else by now, and nothing when it was not told of it.
+   */
+  leadTold?: true | string;
 }
 
 /** A file an agent showed the user, by its real path on this computer. */

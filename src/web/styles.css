@@ -2210,7 +2210,20 @@ dialog select {
   color: var(--text);
 }
 
+/* Above what scrolls, so that it is in view wherever in the report the user did what went wrong. */
 #report-problem {
+  flex: none;
+  margin: 10px 20px 0;
+}
+
+#report-problem > .words {
+  flex: 1;
+  min-width: 0;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+#report-unread {
   margin: 14px 0 0;
   color: var(--red);
 }

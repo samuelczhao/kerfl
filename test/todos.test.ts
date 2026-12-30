@@ -182,6 +182,20 @@ test("an item from before KerfL noted the place was asked after the last message
   expect(store.getTodos(id)).toEqual([{ text: "Pick a colour", status: "needs_user", detail: "Green or blue?", since: 2.5 * DAY, askedAfter: 2 }]);
 });
 
+test("what a lead was told of is new to it again once the item carries something else, and two items with the same words are kept apart", () => {
+  const { store, id } = list();
+  const [front, back]: TodoStep[] = [{ text: "Pick a colour", status: "needs_user", detail: "For the front." }, { text: "Pick a colour", status: "needs_user", detail: "For the back." }];
+  const untold = () => store.takeForLead(id).map((item) => [item.detail, Boolean(item.leadTold)]);
+  store.setTodos(id, [front!, back!]);
+  expect(untold()).toEqual([["For the front.", false], ["For the back.", false]]);
+  store.setTodos(id, [back!, front!]);
+  expect(untold()).toEqual([]);
+  store.setTodos(id, [{ ...front!, answers: ["Green"] }]);
+  store.setTodos(id, [{ ...front!, answers: ["Green"] }]);
+  expect(untold()).toEqual([["For the front.", true]]);
+  expect(untold()).toEqual([]);
+});
+
 test("another agent reads an item with all it carries, each part on a line of its own", () => {
   const file = { name: "cover.png", path: "/work/cover.png", contentType: "image/png", size: 20 };
   const item: TodoStep = { text: "Pick a cover", status: "needs_user", detail: "Say which one.\n\nI recommend green.", links: [{ label: "The preview", url: "https://a.example/" }], files: [file], answers: ["Green", "Blue"] };

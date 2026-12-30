@@ -9,17 +9,16 @@
  * `--only` takes one or more of open, switch, folder, type, send, stream, look and engine, separated by commas.
  */
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
-import { buildEngine, launch, option, startEngine, type BrowserName } from "./stand-in.ts";
+import { buildEngine, launch, option, runFolder, startEngine, type BrowserName } from "./stand-in.ts";
 
 const browserName = option("browser", "webkit") as BrowserName;
 const root = resolve(option("root", join(import.meta.dir, "..")));
 const runs = Number(option("runs", "5"));
 const only = option("only", "").split(",").filter(Boolean);
 const wants = (part: string) => only.length === 0 || only.includes(part);
-const home = join(tmpdir(), `kerfl-perf-${process.pid}`);
+const home = runFolder("perf");
 
 const at = (values: number[], share: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * share))] ?? Number.NaN;
 const results: Record<string, number> = {};

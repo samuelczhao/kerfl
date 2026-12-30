@@ -2,19 +2,18 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
-import { buildEngine, launch, option, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
+import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
 
 const root = resolve(option("root", join(import.meta.dir, "..")));
-const folder = join(tmpdir(), `kerfl-flows-${process.pid}`);
+const folder = runFolder("flows");
 
 interface Kit {
   page: any;
@@ -967,6 +966,125 @@ async function waits(kit: Kit): Promise<void> {
   await idle();
 }
 
+/** Why nothing started of what the user asked for in the morning report: there to read, and in the session's chat afterwards. */
+async function refused(kit: Kit): Promise<void> {
+  const { page, store, idOf, check, has, gone, open, say, run } = kit;
+  const { settled, startAt, press, handle } = await levels(kit);
+  const why = "Nothing was started, because the access level could not be changed. No space left.";
+  const small = idOf("Small");
+  const entry = page.locator(".report-entry", { has: page.locator(".report-row .title", { hasText: "Small" }) });
+  let reads = 0;
+  page.on("response", (response: any) => void (new URL(response.url()).pathname === "/api/report" && reads++));
+  /** What the report says went wrong, as far as it is in view, once the report was read again twice. */
+  const stays = async (): Promise<string> => {
+    for (let i = 0; i < 2; i++) {
+      const before = reads;
+      await patch(kit, "Medium", { title: `Medium ${before}` });
+      await until(() => reads > before);
+      await page.waitForTimeout(200);
+    }
+    return run(() => {
+      const node = document.querySelector<HTMLElement>("#report-problem")!;
+      const { top, bottom, height } = node.getBoundingClientRect();
+      return height > 0 && top >= 0 && bottom <= innerHeight ? node.textContent! : "";
+    });
+  };
+  const inChat = () => page.locator("#transcript .msg.system", { hasText: why }).count();
+  /** Does `act` in the report while a change of Small's level is under way that the engine does not take, and `before` in the chat. */
+  const refusing = async (act: () => Promise<unknown>, from = "Small", before = async () => {}) => {
+    await open("Small");
+    await startAt("auto");
+    handle({ waitMs: 2500, error: "No space left." });
+    await press(1);
+    await before();
+    if (from !== "Small") await open(from);
+    await page.keyboard.press("Meta+j");
+    await entry.waitFor();
+    await act();
+    await settled();
+  };
+  const leave = async () => {
+    await page.keyboard.press("Meta+j");
+    await gone("#report-view");
+  };
+  const retry = () => page.locator(`#report-list [data-retry="${small}"]`).click();
+
+  await open("Small");
+  await say("ask me");
+  await has(".approval", "touch approved.txt");
+  const allow = entry.locator(".approval button", { hasText: /^Allow$/ });
+  await refusing(() => allow.click());
+  const card = await stays();
+  check("why a step was not allowed in the report stays there to read, and its card stays", card === `“Small”: ${why}` && (await allow.isVisible()), card);
+  await leave();
+  check("and is in the chat above the card", (await inChat()) === 1 && (await has("#approvals .approval", "touch approved.txt")), await inChat());
+  await page.locator("#approvals button", { hasText: /^Deny$/ }).click();
+  await gone(".working");
+
+  await say("spend it all");
+  await has(".msg.error .retry");
+  await gone(".working");
+  // So many that the button to retry, which comes after them, is out of sight of the report's top.
+  for (let i = 1; i <= 9; i++) store.addItem(small, { kind: "proposal", title: `Dead code ${i}`, prompt: "short", worktree: false, status: "open", childId: null });
+  store.addItem(small, { kind: "next_step", recap: "It is built.", ask: "Ship it?", actions: ["short yes"] });
+
+  const acts = {
+    "a Retry": retry,
+    "a proposed task": () => entry.locator(".proposal", { hasText: "Dead code 9" }).locator("button", { hasText: "Start" }).click(),
+    "an answer to an agent's question": () => entry.locator("button", { hasText: "short yes" }).click(),
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    await refusing(act);
+    const read = await stays();
+    check(`why ${name} in the report did not start stays there to read, with the session's name`, read === `“Small”: ${why}`, read);
+    await leave();
+    check("and is in the session's chat afterwards", (await inChat()) === 1, await inChat());
+    // Opening another session draws the chat anew, without it.
+    await open("Big");
+  }
+  check("nothing was started", store.listChildren(small).length === 0 && store.lastMessage(small, "user")?.text === "spend it all");
+
+  await refusing(async () => {});
+  const alone = await stays();
+  check("a level that was not taken while the report is open says so there", alone === "The access level of “Small” could not be changed. No space left.", alone);
+  await leave();
+  check("and in the chat", await has("#transcript .msg.system", "The access level could not be changed. No space left."));
+
+  await refusing(retry, "Big");
+  const elsewhere = await stays();
+  await leave();
+  const inBig = await inChat();
+  await open("Small");
+  check("with another session open, it is in the chat of the one it is about", elsewhere === `“Small”: ${why}` && inBig === 0 && (await inChat()) === 1, [elsewhere, inBig, await inChat()]);
+
+  await refusing(retry);
+  await page.locator("#report-problem button").click();
+  check("it can be put away", (await stays()) === "" && (await gone("#report-problem")));
+  await leave();
+
+  const turns = (count: number) => until(() => store.listMessages(small).filter(({ error }) => error).length === count);
+  /** The last of what Small's chat says, once the report is closed. */
+  const chatEnd = async (): Promise<string[]> => {
+    await leave();
+    await gone(".working");
+    return run(() => [...document.querySelectorAll("#transcript .msg")].slice(-4).map((node) => `${node.className}: ${node.textContent!.slice(0, 120)}`));
+  };
+  const refusals = page.locator("#transcript .msg.system", { hasText: "access level could not be changed" });
+  await open("Big");
+  await refusing(retry);
+  await retry();
+  check("it goes once the user acts again, and that starts", (await turns(2)) && (await stays()) === "", await stays());
+  const end = await chatEnd();
+  check("and the chat ends with the turn that started, not with why the one before it did not", end.at(-1)!.startsWith("msg system error") && (await refusals.count()) === 0, end);
+
+  await open("Big");
+  await refusing(retry, "Small", () => say("short lost"));
+  await retry();
+  const third = await turns(3);
+  const rest = await chatEnd();
+  check("a message that is still in its box is still said not to be sent", third && rest.at(-1) === `msg system: Your message was not sent. ${why}` && (await refusals.count()) === 1, rest);
+}
+
 /** A message that could not be sent, when the user has gone on to another session by the time that shows. */
 async function unsent({ page, check, has, open, say }: Kit): Promise<void> {
   await open("Medium");
@@ -1668,7 +1786,7 @@ async function asks(kit: Kit): Promise<void> {
     detail: "Listen to the voice and pick a cover.\nI recommend <b>green</b>. After that I print it.",
     links: [{ label: "The <i>shop</i>", url: "https://shop.example/covers" }, { label: "The order", url: "https://shop.example/order" }],
     files: ["voice.wav", "cover.png", "notes.md"].map(file),
-    answers: ["The green one", "The blue one", "Neither"],
+    answers: ["The green one, short title", "The blue one", "Neither"],
   };
   const served = async (name: string) => (await fetch(`${base}/api/sessions/${idOf("Small")}/files${file(name)}`)).status;
   await open("Small");
@@ -1717,18 +1835,16 @@ async function asks(kit: Kit): Promise<void> {
   await has(".todo-about .detail", "I now recommend blue.");
   await say("ask me");
   await has(".approval", "touch approved.txt");
-  await about.locator("button", { hasText: "The green one" }).click();
-  check("a ready answer is sent as the user's message, word for word", await until(() => store.listMessages(idOf("Small")).some(({ role, text }) => role === "user" && text === "The green one")));
+  await about.locator("button", { hasText: "The green one, short title" }).click();
+  check("a ready answer is sent as the user's message, word for word", await until(() => store.listMessages(idOf("Small")).some(({ role, text }) => role === "user" && text === "The green one, short title")));
   check("it answers no card", (await page.locator(".approval").count()) === 1);
-  check("and it is sent once", (await has(".todo-about .answered", "You answered “The green one”.")) && (await about.locator(".choices").count()) === 0);
+  check("and it is sent once", (await has(".todo-about .answered", "You answered “The green one, short title”.")) && (await about.locator(".choices").count()) === 0);
   await page.locator(".approval button", { hasText: /^Deny$/ }).click();
   await gone(".working");
 
   await update([{ ...item, detail: "Here is a draft of the back.", files: [file("draft.mp4")] }]);
   await open("Medium");
   rmSync(file("draft.mp4"));
-  // The page reads the sessions again a moment after a change, which must not fall into the restart.
-  await page.waitForTimeout(500);
   await restart();
   await reload();
   const dot = page.locator(".session-item", { hasText: "Small" }).first().locator(".dot.amber");
@@ -1751,22 +1867,40 @@ async function asks(kit: Kit): Promise<void> {
   check("a click on its line there opens the session with the item open", (await has("#session-title", "Small")) && (await gone("#report-view")) && (await until(() => isOpen("Pick the cover"))));
   await update([{ text: "Print it", status: "done" }]);
   check("once it is off the list nothing of it is left, nor are its files served", (await gone(".todo-about")) && (await served("cover.png")) === 404);
+
+  // As when the engine restarts at that moment. An error that nothing in the page takes care of fails the part's last check.
+  const reads = ["**/api/state", "**/api/sessions/*/folder"];
+  const cut = new Set<string>();
+  for (const read of reads) {
+    await page.route(read, (route: any) => {
+      cut.add(read);
+      return route.abort();
+    });
+  }
+  await say("short last one");
+  await until(() => cut.size === reads.length);
+  await patch(kit, "Big", { title: "Big by then" });
+  await page.waitForTimeout(400);
+  for (const read of reads) await page.unroute(read);
+  check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
-  let engine = await startEngine(binary, home);
-  const { base } = engine;
+  let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+  let context: any;
   const tally = { passed: 0, failed: 0 };
   const check: Kit["check"] = (what, ok, detail = "") => {
     tally[ok ? "passed" : "failed"]++;
     if (!ok) console.log(`FAIL ${browserName} ${name}: ${what}`, detail);
   };
-  const store = new Store(join(home, "kerfl.sqlite"));
-  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
   try {
+    engine = await startEngine(binary, home);
+    const { base } = engine;
+    const store = new Store(join(home, "kerfl.sqlite"));
+    context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const sessions = store.listSessions();
     const idOf = (title: string) => sessions.find((session) => session.title.startsWith(title))!.id;
     store.createSession({ title: "Codex one", cwd: join(seedDir, "repo"), vendor: "codex", accountId: "x", model: null, effort: null, access: "auto", parentId: null, createdAt: 1 });
@@ -1806,7 +1940,7 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
           return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 3;
         }),
       restart: async () => {
-        engine = await engine.restart();
+        engine = await engine!.restart();
       },
       claudes: (from = 0) => {
         const log = join(home, "claude.log");
@@ -1823,8 +1957,9 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
   } catch (error) {
     check("runs to its end", false, error);
   } finally {
-    await context.close();
-    await engine.stop();
+    // It cannot be closed when the browser is gone, and the engine has to stop all the same.
+    await context?.close().catch(() => {});
+    await engine?.stop();
   }
   return tally;
 }
@@ -1832,23 +1967,19 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
 const browsers = option("browser", "webkit,chromium").split(",") as BrowserName[];
 const parts = option("part", Object.keys(PARTS).join(",")).split(",") as (keyof typeof PARTS)[];
 let failed = 0;
-try {
-  seed();
-  const binary = await buildEngine(root, folder);
-  await Promise.all(
-    browsers.map(async (name) => {
-      const browser = await launch(name);
-      try {
-        const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
-        const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
-        failed += sum("failed");
-        console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
-      } finally {
-        await browser.close();
-      }
-    }),
-  );
-} finally {
-  rmSync(folder, { recursive: true, force: true });
-}
+seed();
+const binary = await buildEngine(root, folder);
+await Promise.all(
+  browsers.map(async (name) => {
+    const browser = await launch(name);
+    try {
+      const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
+      const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
+      failed += sum("failed");
+      console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
+    } finally {
+      await browser.close();
+    }
+  }),
+);
 process.exit(failed ? 1 : 0);

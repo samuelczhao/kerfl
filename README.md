@@ -346,7 +346,7 @@ opened.
   before KerfL asked for these still opens, and leads to where it was asked.
 - What a [sub-session](#sub-sessions) puts there goes to its lead as well, with everything in it: along with the
   sub-session's report, or after a minute when it works on. The lead answers it if you have already settled it, or puts it
-  on its own list.
+  on its own list. When the explanation, links, files or answers change, the lead gets the item again, to change its own.
 - KerfL knows an item by its words. Once the agent words it anew, it counts as asked anew.
 
 ## Morning report
