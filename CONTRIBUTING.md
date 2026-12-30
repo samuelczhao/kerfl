@@ -117,10 +117,12 @@ something. On a laptop, put `caffeinate -s -i` in front: tests fail when the Mac
   those by hand and say that you did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a
   change there, also run `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are
   using for a moment.
-- **The windows in which macOS asks for a permission** come only from a real click. After a change to `src/server/permissions.ts` or to
-  `ask` in `mac/screen-helper.swift`, switch KerfL Screen off under Screen Recording, have an agent take a screenshot of an app and
-  click **Repair**. To see who macOS holds a request against, run `log stream --debug --predicate 'subsystem == "com.apple.TCC"'`
-  meanwhile and look for `AUTHREQ_SUBJECT`.
+- **What macOS does about a missing permission** shows only after a real click. After a change to `src/server/permissions.ts` or to
+  `enlist` or `ask` in `mac/screen-helper.swift`, remove KerfL Screen from the list under Screen Recording with the minus button,
+  have an agent take a screenshot of an app and click the item's button. `enlist` should put the row back, switched off, with no
+  window from macOS; it sends macOS a message that is not documented and that no automated test covers, so try it by hand, and on a
+  new macOS first. `ask`, the window in which macOS asks, is what KerfL falls back on. To see who macOS holds a request against,
+  run `log stream --debug --predicate 'subsystem == "com.apple.TCC"'` meanwhile and look for `AUTHREQ_SUBJECT`.
 
 ## How the code is written
 

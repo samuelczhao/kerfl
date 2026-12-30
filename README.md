@@ -1143,7 +1143,7 @@ lead archive one, it is told nothing more, and the item goes with the last sessi
 | The switch is on, but for an older build: macOS ties what you allow to a build's signature, and refuses one signed otherwise | Removes that entry, which switching it off and on would not do, and has macOS add a new one. |
 
 - **KerfL sends you to a row only after it looked that it is there.** While the item is up it keeps looking, and the words change
-  with the list: within a minute before you click, within seconds after. When macOS adds no row, the item says so, and KerfL shows
+  with the list: within seconds for the first 15 minutes after you click, within a minute otherwise. When macOS adds no row, the item says so, and KerfL shows
   KerfL Screen in Finder for you to drag into the list.
 - **macOS shows no window of its own for this,** and KerfL needs none. macOS's public way to ask for Screen Recording adds the row
   only when its window comes up, and it shows one such window at a time, for all apps. While an older one waits for an answer,
