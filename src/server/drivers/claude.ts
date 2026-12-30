@@ -280,19 +280,19 @@ function withoutOwnKeys(account: Account): Record<string, string> {
 }
 
 /**
- * Has a turn begin without waiting for the user's own tool servers. Claude Code waits for all of them once it is given
- * one with `--mcp-config`, as KerfL gives it, and the slowest can take 10 seconds. They connect while it works, as in a
- * terminal, and an agent that needs one before that waits for it then. KerfL's own are there from the start all the same:
- * this does not shorten the wait for the server that is asked for permission, nor for one with `alwaysLoad`.
+ * How long a turn that has its message may still wait for the user's own tool servers. Claude Code waits for all of them
+ * once it is given one with `--mcp-config`, as KerfL gives it: 30 seconds for one that hangs. Those that come later connect
+ * while the agent works, as in a terminal, and an agent that needs one before that waits for it then. KerfL's own are
+ * there from the start all the same: this does not shorten the wait for the server that is asked for permission.
+ *
+ * In a conversation that goes on the agent knows their tools, so Claude Code writes into it that those of each late server
+ * are gone, and lists them again once it is there. Hence some patience: the claude.ai connectors, whose lists are the long
+ * ones, give up after 5 seconds by themselves. In a new conversation, and in the copy that a side question is asked in and
+ * that is thrown away, there is nothing to write.
  */
-const NO_WAIT_FOR_SERVERS = { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0" };
-
-/**
- * Whether a turn may begin before the user's tool servers have connected. Not in a conversation that goes on: its agent
- * knows their tools, so Claude Code would write into it that those of each late server are gone, and list them all again
- * once it is there. With many servers that is tens of thousands of tokens a turn. A side question's copy is thrown away.
- */
-const needsNoServers = ({ nativeSessionId, forkNative, planOnly }: TurnSetup) => !nativeSessionId || (planOnly && forkNative);
+const serversWait = ({ nativeSessionId, forkNative, planOnly }: TurnSetup) => ({
+  CLAUDE_CODE_MCP_STARTUP_WAIT_MS: !nativeSessionId || (planOnly && forkNative) ? "0" : "6000",
+});
 
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
@@ -1001,7 +1001,7 @@ function turnCommand(request: TurnSetup): Command {
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-  const extra: Record<string, string> = { ...(needsNoServers(request) ? NO_WAIT_FOR_SERVERS : {}), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
+  const extra: Record<string, string> = { ...serversWait(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
   if (!request.planOnly && gatewayOf(request.account)) extra.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(GATEWAY_WAIT_MINUTES * 60 * 1000);
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   // A reviewer is not to know what the agent it reviews has noted for later sessions.
