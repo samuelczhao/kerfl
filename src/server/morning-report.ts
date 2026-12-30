@@ -2,6 +2,7 @@ import { heldUp, type CardRecord } from "./cards.ts";
 import { clock, duration } from "./clock.ts";
 import { EDIT_TOOLS, PROPOSAL_LIFETIME_MS, STOPPED, type ApprovalRequest, type Engine } from "./engine.ts";
 import { finishLineStatus, saysBlocked } from "./finish-line.ts";
+import { permissionViews, type PermissionView } from "./permissions.ts";
 import { keepEnd } from "./reports.ts";
 import { reviewStatus } from "./review.ts";
 import { signInViews, type SignInView } from "./sign-ins.ts";
@@ -95,6 +96,8 @@ export interface MorningReport {
   lastSentAt: number | null;
   /** The command-line sign-ins that have run out, whenever that was, for the user to renew. */
   signIns: SignInView[];
+  /** The macOS permissions that computer use is missing, whenever that was noticed, for the user to repair. */
+  permissions: PermissionView[];
   /** In the order of `REPORT_GROUPS`, and within a group the one to look at first on top. */
   entries: ReportEntry[];
   /** Sessions with nothing new that have waited on the user, or been stuck, since before the report's start. */
@@ -380,6 +383,7 @@ export function morningReport(store: Store, engine: ReportEngine, since: number,
     until: now,
     lastSentAt: lastSentAt >= since ? lastSentAt : null,
     signIns: signInViews(store),
+    permissions: permissionViews(store),
     entries: found.map(({ entry }) => entry),
     earlier: earlier.sort((a, b) => b.at - a.at),
     cards: store.cardsSince(since).filter(heldUp).reverse(),

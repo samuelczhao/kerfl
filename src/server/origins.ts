@@ -101,14 +101,20 @@ async function askMacOS(script: string, argument: string): Promise<any> {
   return JSON.parse(printed);
 }
 
+/**
+ * Whether what is at this path is signed as `requirement` says, in codesign's language for that, and nothing in it changed since.
+ * Null when macOS gave no answer.
+ */
+export async function satisfies(path: string, requirement: string, timeoutMs = ASK_TIMEOUT_MS): Promise<boolean | null> {
+  const proc = Bun.spawn([CODESIGN, "--verify", `-R=${requirement}`, path], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: timeoutMs });
+  const code = await proc.exited;
+  // 1 is a signature that does not hold and 3 one that `requirement` does not fit; anything else is no answer.
+  return code === 0 ? true : code === 1 || code === 3 ? false : null;
+}
+
 /** The real answers. They need no permission, and take 0.02 to 0.2 seconds for most apps. */
 export const macFiles: FileLookup = {
-  async isIntact(path) {
-    const proc = Bun.spawn([CODESIGN, "--verify", `-R=${KNOWN_TO_APPLE}`, path], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: VERIFY_TIMEOUT_MS });
-    const code = await proc.exited;
-    // 1 is a signature that does not hold and 3 one by nobody whom Apple knows; anything else is no answer.
-    return code === 0 ? true : code === 1 || code === 3 ? false : null;
-  },
+  isIntact: (path) => satisfies(path, KNOWN_TO_APPLE, VERIFY_TIMEOUT_MS),
   async signatureOf(path) {
     const said = (await askMacOS(SIGNATURE_SCRIPT, path)) as { signedAs: string | null; team: string | null; platform: string | null } | null;
     return said && { signer: said.platform ? APPLE : (said.team ?? NO_TEAM), signedAs: said.signedAs ?? "" };

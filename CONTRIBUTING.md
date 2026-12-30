@@ -35,6 +35,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | What that process does: download, windowless browser, steps, and what is left to Chrome | `src/server/page-read.ts` |
 | Which addresses may be opened, and HTML turned into Markdown | `src/server/page-address.ts`, `src/server/page-text.ts` |
 | Computer use: which apps a session may use, and how far | `src/server/computer.ts` |
+| The macOS permissions of KerfL Screen: why one is missing, what the user is shown, and the repair | `src/server/permissions.ts` |
 | Which apps count as browsers, or as websites saved from one, by what macOS and the apps themselves say | `src/server/browsers.ts` |
 | Who signed an app, whether it still is as they signed it, and which app a disguised copy really is | `src/server/origins.ts`, and `src/server/programs.ts` for what runs in a process |
 | The command-line sign-ins KerfL knows, the notice when one has run out, and what the sessions hear | `src/server/sign-ins.ts` |
@@ -86,14 +87,17 @@ allowed: run `bash scripts/make-signing-identity.sh` once, yourself, because mac
 [what it does](README.md#keep-what-you-allowed). Without one the build is signed ad hoc and otherwise works the same.
 `test/signing.test.ts` makes a certificate in a keychain of its own in the temp folder; no test should touch the login
 keychain. Keep the ids `app.kerfl.KerfL`, `app.kerfl.engine` and `app.kerfl.screen`, and keep the engine inside `KerfL.app`:
-macOS goes by them too.
+macOS goes by them too. Keep KerfL Screen outside it: macOS files Screen Recording under the outermost app around a program, but
+Accessibility under the program's own app, so inside `KerfL.app` its two permissions would be in two rows again. The build writes
+how it signed KerfL Screen into `KerfL.app`, as `kerfl-screen.requirement`, and the engine starts only one that fits. An engine you
+start with `bun dev` goes by the installed `KerfL.app`. One that `KERFL_SCREEN_HELPER` names is not checked, for stand-ins.
 
 ## Check your change
 
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a macOS permission that is missing, a gateway account. The first run downloads both browsers. |
 | `bun scripts/flow-ends.ts` | That a run of the flows leaves no engine, browser or folder behind, however it ends: by itself, on an error, stopped or killed. Run it after a change to how `scripts/` starts programs. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/turn-times.ts --account <id>` | How long each stage of a turn takes on the real `claude`, with KerfL and without it. Run it before and after a change to how a turn starts. |
@@ -102,7 +106,9 @@ macOS goes by them too.
 All but `turn-times.ts` run against stand-ins for `claude`, `codex` and `aws` with made-up data, so they need no account and use no
 plan. That one sends short messages on the login you name, which count towards its usage. A check that starts a whole engine also
 gives it stand-ins for `caffeinate`, `pmset`, `ioreg` and `sudo`, in a folder named by `KERFL_POWER_TOOLS`, so that none can
-change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep halfway.
+change how your Mac sleeps. One that uses desktop apps also gets `tccutil`, `open` and `lsregister`, in a folder named by
+`KERFL_PRIVACY_TOOLS`, and a stand-in for KerfL Screen: no check may change your privacy settings or have macOS ask you for
+something. On a laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep halfway.
 
 - **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
   would be a welcome change.
@@ -111,6 +117,10 @@ change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests 
   those by hand and say that you did. `bun test` does check that KerfL Screen sees apps that open and quit while it runs. After a
   change there, also run `KERFL_FRONT_TEST=1 bun test test/screen-helper.test.ts`, which takes the front from the app you are
   using for a moment.
+- **The windows in which macOS asks for a permission** come only from a real click. After a change to `src/server/permissions.ts` or to
+  `ask` in `mac/screen-helper.swift`, switch KerfL Screen off under Screen Recording, have an agent take a screenshot of an app and
+  click **Repair**. To see who macOS holds a request against, run `log stream --debug --predicate 'subsystem == "com.apple.TCC"'`
+  meanwhile and look for `AUTHREQ_SUBJECT`.
 
 ## How the code is written
 

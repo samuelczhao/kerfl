@@ -16,6 +16,7 @@ import { isCommand, nextSameVendorAccount, unseenAt, withCatchUp } from "./hando
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
 import type { PageReader } from "./page-reader.ts";
+import { isPermissionNote, type Permissions } from "./permissions.ts";
 import { memoryReminder, realPath } from "./real-paths.ts";
 import { FINISHED_TURN, keepEnd, reportBody } from "./reports.ts";
 import { ANSWERS_REVIEW, ASK_FOR_VERDICT, findingsText, readVerdict, reportedFindings, REVIEW_BRIEF, reviewRequest, reviewStatus } from "./review.ts";
@@ -400,6 +401,8 @@ export interface EngineOptions {
   chrome?: ChromeFinder;
   /** Tells the user, and the sessions that ran into it, of a command-line sign-in that has run out. */
   signIns?: SignIns;
+  /** Shows the user a macOS permission that computer use is missing, and tells the sessions that wait for it when it works. */
+  permissions?: Permissions;
   /** Whether the Mac has no room for work that may turn out not to be needed. */
   isMacBusy?: () => Promise<boolean>;
   /** The shell each session can open in the side panel, which its agent can read and type into. */
@@ -1026,14 +1029,15 @@ export class Engine {
 
   /**
    * Stops the running turn, or the wait for usage it is in, and clears what would start the next one: the wake-ups the
-   * session has set, and the news of a sign-in, both what waits for this turn to end and what is still to come.
+   * session has set, and the news of a sign-in or a permission, both what waits for this turn to end and what is still to come.
    */
   stop(sessionId: string): void {
     this.interrupt(sessionId);
     const wakeUps = this.wakeUps(sessionId);
     for (const wakeUp of wakeUps) this.store.deleteWakeUp(wakeUp.id);
     this.options.signIns?.forget(sessionId);
-    this.dropFromInbox(sessionId, isSignInNote);
+    this.options.permissions?.letGo(sessionId);
+    this.dropFromInbox(sessionId, (text) => isSignInNote(text) || isPermissionNote(text));
     if (wakeUps.length > 0) this.changed();
   }
 
@@ -2042,6 +2046,7 @@ export class Engine {
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
     this.options.signIns?.forget(sessionId);
+    this.options.permissions?.forget(sessionId);
   }
 
   private requireChild(fromId: string, childId: string): void {

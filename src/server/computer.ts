@@ -1,9 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { type AppKind, BrowserCheck } from "./browsers.ts";
 import type { ApprovalAnswer, KerflAsk } from "./engine.ts";
-import { type FileLookup, macFiles, type Origin, Origins } from "./origins.ts";
+import { type FileLookup, macFiles, type Origin, Origins, satisfies } from "./origins.ts";
+import type { Permission } from "./permissions.ts";
 import { type ProgramLookup, programOf } from "./programs.ts";
 import type { Store } from "./store.ts";
 import type { Access } from "./types.ts";
@@ -219,44 +220,83 @@ export interface ScreenPort {
   stop(): void;
 }
 
-/** The helper's own name for a missing macOS permission, which it sends as its error. */
-const PERMISSION_ERRORS = new Set(["screen_missing", "accessibility_missing"]);
+/** What to do when macOS does not let KerfL Screen do something: see `Permissions`. */
+export interface PermissionDesk {
+  /** Gives the words for the agent, or null when macOS allows it by now and the tool can be tried again. */
+  failed(sessionId: string, permission: Permission): Promise<string | null>;
+}
 
-/** Where KerfL Screen is installed: beside the compiled engine, else in the installed KerfL.app. */
+/** The helper's own names for a missing macOS permission, which it sends as its error. */
+const MISSING_PERMISSIONS: Record<string, Permission> = { screen_missing: "screen", accessibility_missing: "accessibility" };
+
+function missingPermission(error: unknown): Permission | null {
+  return error instanceof ComputerError ? (MISSING_PERMISSIONS[error.message] ?? null) : null;
+}
+
+/**
+ * Where KerfL Screen is installed: beside the KerfL.app that this engine is in, as in a build for another folder, else where
+ * `bun run app` puts it. It is never inside KerfL.app, for the reason that scripts/build-app.sh gives.
+ */
 export function findScreenHelper(): string | null {
   const fromEnv = process.env.KERFL_SCREEN_HELPER;
   if (fromEnv) return existsSync(fromEnv) ? fromEnv : null;
-  const inner = join("Helpers", "KerfL Screen.app", "Contents", "MacOS", "kerfl-screen");
-  for (const contents of [join(dirname(process.execPath), ".."), join(homedir(), "Applications", "KerfL.app", "Contents")]) {
-    const path = join(contents, inner);
+  const besideApp = join(dirname(process.execPath), "../../..");
+  for (const folder of [besideApp, join(homedir(), "Library", "Application Support", "KerfL")]) {
+    const path = join(folder, "KerfL Screen.app", "Contents", "MacOS", "kerfl-screen");
     if (existsSync(path)) return path;
   }
   return null;
 }
 
+/** The file in KerfL.app that says how the KerfL Screen built with it is signed. scripts/build-app.sh writes it. */
+const SCREEN_REQUIREMENT = "kerfl-screen.requirement";
+const BUILD_AGAIN = "The user has to build KerfL again, with `bun run app`.";
+
+/**
+ * Whether the KerfL Screen at this path is the one that was built with KerfL, and nothing in it changed since. It is outside
+ * KerfL.app, so KerfL.app's own signature says nothing of it. An engine that is not in an app goes by the installed KerfL.app.
+ * Null when macOS gave no answer. A stand-in named by KERFL_SCREEN_HELPER is taken as it is.
+ */
+export async function isOwnScreenHelper(
+  program: string,
+  resources = [dirname(process.execPath), join(homedir(), "Applications", "KerfL.app", "Contents", "Resources")],
+): Promise<boolean | null> {
+  if (program === process.env.KERFL_SCREEN_HELPER) return true;
+  const file = resources.map((folder) => join(folder, SCREEN_REQUIREMENT)).find((path) => existsSync(path));
+  const requirement = file ? readFileSync(file, "utf8").trim() : "";
+  return requirement === "" ? false : satisfies(dirname(dirname(dirname(program))), requirement);
+}
+
 /** Runs KerfL Screen on demand and talks to it one JSON line each way; it is started again if it stops. */
 export class ScreenHelper implements ScreenPort {
   private proc: Bun.Subprocess<"pipe", "pipe", "ignore"> | null = null;
-  private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pending = new Map<number, { proc: Bun.Subprocess; resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
   private next = 1;
+  private starting: Promise<Bun.Subprocess<"pipe", "pipe", "ignore">> | null = null;
+  /** Counts the calls of `stop`, so that one that is about to be started meanwhile is not left running. */
+  private stops = 0;
 
-  constructor(private readonly locate: () => string | null = findScreenHelper) {}
+  constructor(
+    private readonly locate: () => string | null = findScreenHelper,
+    private readonly isOwn: (program: string) => Promise<boolean | null> = isOwnScreenHelper,
+  ) {}
 
-  call(op: string, args: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> {
-    const proc = this.ensure();
+  async call(op: string, args: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> {
+    const proc = this.proc ?? (await (this.starting ??= this.start().finally(() => (this.starting = null))));
     const id = this.next++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new ComputerError(`KerfL Screen did not finish ${op} in time.`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { proc, resolve, reject, timer });
       proc.stdin.write(`${JSON.stringify({ ...args, id, op })}\n`);
       proc.stdin.flush();
     });
   }
 
   stop(): void {
+    this.stops++;
     const proc = this.proc;
     this.proc = null;
     if (!proc) return;
@@ -264,16 +304,27 @@ export class ScreenHelper implements ScreenPort {
     proc.kill();
   }
 
-  private ensure(): Bun.Subprocess<"pipe", "pipe", "ignore"> {
-    if (this.proc) return this.proc;
+  /** Has the next request start a new one. The one that runs answers what it was asked and ends. */
+  renew(): void {
+    this.proc?.stdin.end();
+    this.proc = null;
+  }
+
+  private async start(): Promise<Bun.Subprocess<"pipe", "pipe", "ignore">> {
     const path = this.locate();
-    if (!path) throw new ComputerError("KerfL Screen is not installed. Tell the user to rebuild KerfL with `bun run app`.");
+    if (!path) throw new ComputerError(`KerfL Screen is not installed. ${BUILD_AGAIN}`);
+    const stops = this.stops;
+    const isOwn = await this.isOwn(path);
+    if (isOwn === null) throw new ComputerError("macOS did not say whether KerfL Screen is the one that was built with KerfL, so KerfL did not start it. Try again.");
+    if (!isOwn) throw new ComputerError(`KerfL Screen is not the one that was built with KerfL, or was changed since, so KerfL does not start it. ${BUILD_AGAIN}`);
+    if (stops !== this.stops) throw new ComputerError("KerfL Screen stopped. Try again.");
     const proc = Bun.spawn([path], { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
     this.proc = proc;
     void this.read(proc);
     void proc.exited.then(() => {
       if (this.proc === proc) this.proc = null;
       for (const [id, waiting] of this.pending) {
+        if (waiting.proc !== proc) continue;
         clearTimeout(waiting.timer);
         waiting.reject(new ComputerError("KerfL Screen stopped. Try again."));
         this.pending.delete(id);
@@ -472,7 +523,6 @@ export class Computer {
   private readonly grants = new Map<string, Map<string, AppTier>>();
   private readonly shots = new Map<string, Shot>();
   private holder: { sessionId: string; until: number } | null = null;
-  private askedForPermissions = false;
   private readonly origins: Origins;
 
   constructor(
@@ -480,6 +530,7 @@ export class Computer {
     private readonly store: Store,
     private readonly ask: Ask,
     private readonly accessOf: (sessionId: string) => Access,
+    private readonly permissions: PermissionDesk,
     private readonly browserCheck = new BrowserCheck(),
     private readonly whichProgram: ProgramLookup = programOf,
     files: FileLookup = macFiles,
@@ -489,11 +540,19 @@ export class Computer {
   }
 
   async call(sessionId: string, name: string, args: Record<string, any>, signal?: AbortSignal): Promise<ToolReply> {
+    const failure = (error: unknown) => text(error instanceof Error ? error.message : String(error), true);
     try {
       return await this.run(sessionId, name, args, signal);
     } catch (error) {
-      if (error instanceof ComputerError && PERMISSION_ERRORS.has(error.message)) return text(await this.permissionHelp(error.message), true);
-      return text(error instanceof Error ? error.message : String(error), true);
+      const permission = missingPermission(error);
+      if (!permission) return failure(error);
+      try {
+        const help = await this.permissions.failed(sessionId, permission);
+        if (help !== null) return text(help, true);
+        return await this.run(sessionId, name, args, signal);
+      } catch (again) {
+        return missingPermission(again) ? text("macOS has only just allowed this. Try again in a moment.", true) : failure(again);
+      }
     }
   }
 
@@ -575,7 +634,7 @@ export class Computer {
           await this.screen.call("press", { pid: target.pid, element });
           return text(`Pressed ${element} in ${target.name}. Read or take a screenshot to see the result.`);
         } catch (error) {
-          if (error instanceof ComputerError && PERMISSION_ERRORS.has(error.message)) throw error;
+          if (missingPermission(error)) throw error;
         }
       }
       this.holdInput(sessionId);
@@ -813,19 +872,6 @@ export class Computer {
       throw new ComputerError(`Another KerfL session is using the mouse and keyboard. Try again in about ${seconds} seconds; reading and screenshots still work meanwhile.`);
     }
     this.holder = { sessionId, until: now + INPUT_HOLD_MS };
-  }
-
-  private async permissionHelp(missing: string): Promise<string> {
-    if (!this.askedForPermissions) {
-      this.askedForPermissions = true;
-      await this.screen.call("request_permissions").catch(() => undefined);
-    }
-    this.screen.stop();
-    const where =
-      missing === "screen_missing"
-        ? "Screen Recording: System Settings → Privacy & Security → Screen & System Audio Recording"
-        : "Accessibility: System Settings → Privacy & Security → Accessibility (on macOS 27.0 to 27.2 it is called Device Control and Data Access)";
-    return `KerfL Screen needs macOS permission for ${where}, then switch on KerfL Screen. Tell the user that and stop here; once it is on, try again.`;
   }
 }
 

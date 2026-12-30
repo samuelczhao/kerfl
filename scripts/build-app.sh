@@ -44,13 +44,32 @@ if [ ! -d "$helper" ]; then
   mkdir -p "$(dirname "$helper")"
   mv "$fresh" "$helper"
 fi
-mkdir -p "$app/Contents/Helpers"
-ditto "$helper" "$app/Contents/Helpers/KerfL Screen.app"
+# How it is signed, for the engine, which starts only a KerfL Screen that fits. KerfL.app's signature covers this file.
+screen_requirement=$(codesign -d -r- "$helper" 2>/dev/null | sed -nE 's/^(# )?designated => //p' || true)
+if [ -z "$screen_requirement" ]; then echo "codesign does not say how KerfL Screen is signed." >&2; exit 1; fi
+echo "$screen_requirement" > "$app/Contents/Resources/kerfl-screen.requirement"
 
 version="0.1.$(git rev-list --count HEAD)"
 sed "s/__VERSION__/$version/g" mac/Info.plist > "$app/Contents/Info.plist"
 sign --identifier "$label" "$app/Contents/Resources/kerfl-engine"
 sign "$app"
+
+# KerfL Screen goes outside KerfL.app. For Screen Recording macOS goes by the outermost app around a program, whatever that
+# program is signed as, and for Accessibility by the program's own app. Inside KerfL.app the user would have to switch on
+# KerfL for the one and KerfL Screen for the other. A build for another folder keeps it there, beside its KerfL.app.
+screen_dest="${KERFL_APP_DIR:-$HOME/Library/Application Support/KerfL}/KerfL Screen.app"
+if ! diff -rq "$helper" "$screen_dest" >/dev/null 2>&1; then
+  # Copied beside it first, so that a copy that fails halfway leaves the old one as it was.
+  mkdir -p "$(dirname "$screen_dest")"
+  rm -rf "$screen_dest.new"
+  ditto "$helper" "$screen_dest.new"
+  rm -rf "$screen_dest"
+  mv "$screen_dest.new" "$screen_dest"
+fi
+if ! codesign --verify "-R=$screen_requirement" "$screen_dest"; then
+  echo "KerfL Screen in \"$screen_dest\" is not as it was built. Remove it and build again." >&2
+  exit 1
+fi
 
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest"

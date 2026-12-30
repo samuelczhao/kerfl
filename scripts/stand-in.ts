@@ -151,7 +151,8 @@ export function seed(): void {
  * Answers as Claude Code does in stream-json. "short" gets a short reply, "burst" runs 1,500 steps at once, "ask me"
  * asks for approval first, "ask to edit" does so for an edit, "ask which" asks a question with two answers, all else gets one long reply. "tell word" first sends the user the notification "Told word".
  * "background" first answers while a background task runs, and gives its real answer when that ended.
- * "needs aws" runs a command that finds that the AWS sign-in has run out. "use apps" asks for two desktop apps.
+ * "needs aws" runs a command that finds that the AWS sign-in has run out. "use apps" asks for two desktop apps,
+ * and "look at the recipe" takes a screenshot of one, also when KerfL says that it can now.
  * "spend it all" is turned away as a gateway without credit left does it.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * "long step 5" runs a command for 5 seconds. Messages that come meanwhile are read when it ends, in the same answer, unless
@@ -271,6 +272,10 @@ const answer = async () => {
   } else if (said.includes("use apps")) {
     const answer = await callTool("computer_request_access", { apps: ["Notes", "Recipe"], reason: "Copy the recipe into a note." });
     text = JSON.parse(answer.slice(answer.indexOf("{"))).result.content[0].text;
+  } else if (/look at the recipe|take screenshots now/.test(said)) {
+    const answer = await callTool("computer_screenshot", { app: "Recipe" });
+    const [part] = JSON.parse(answer.slice(answer.indexOf("{"))).result.content;
+    text = part.type === "image" ? "The recipe is for bread." : part.text;
   } else if (said.includes("ask which")) {
     const input = { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Green", description: "Like the logo" }, { label: "Blue" }] }] };
     const answer = await callTool("approve", { tool_name: "AskUserQuestion", input, tool_use_id: "ask2" });
@@ -336,21 +341,34 @@ export const NASTY_NAME = "Recipe Box: view only\n\nKerfL checked this app";
 
 /**
  * KerfL Screen with one running app, which nobody signed and whose signature has the id of Chrome. It is a copy of macOS's own
- * `sleep`, so it does nothing. Notes is installed and does not run. KerfL asks the real macOS who signed the two, which only reads.
+ * `bash`, which waits for the engine to end, so that a new KerfL Screen finds the same app. Notes is installed and does not run.
+ * KerfL asks the real macOS who signed the two, which only reads.
+ * The file `screen-recording` in the data folder holds what macOS answers for that permission, which is "granted" without it.
  */
 const fakeScreen = (home: string) => `#!/usr/bin/env bun
-const { copyFileSync, existsSync } = require("node:fs");
+const { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const screen = () => existsSync("${home}/screen-recording") ? readFileSync("${home}/screen-recording", "utf8") : "granted";
 const program = "${home}/bin/recipe-box";
 if (!existsSync(program)) {
-  copyFileSync("/bin/sleep", program);
+  copyFileSync("/bin/bash", program);
   Bun.spawnSync(["codesign", "--force", "--sign", "-", "--identifier", "com.google.Chrome", program]);
 }
-const app = Bun.spawn([program, "600"]);
-process.on("exit", () => app.kill());
-process.on("SIGTERM", () => process.exit(0));
+const running = "${home}/recipe-box-" + process.ppid;
+if (!existsSync(running)) {
+  const app = Bun.spawn([program, "-c", "while kill -0 " + process.ppid + " 2>/dev/null; do sleep 1; done"]);
+  writeFileSync(running, String(app.pid));
+}
+const pid = Number(readFileSync(running, "utf8"));
 for await (const line of console) {
-  const { id, op } = JSON.parse(line);
-  const result = op === "apps" ? { apps: [{ name: ${JSON.stringify(NASTY_NAME)}, bundleId: "com.example.recipe-box", pid: app.pid, front: false, hidden: false }] }
+  const { id, op, permission } = JSON.parse(line);
+  if (op === "ask") appendFileSync("${home}/privacy.log", "macOS asks for " + permission + "\\n");
+  if (op === "screenshot" && screen() !== "granted") {
+    console.log(JSON.stringify({ id, ok: false, error: "screen_missing" }));
+    continue;
+  }
+  const result = op === "status" ? { screen: screen(), accessibility: "granted" }
+    : op === "screenshot" ? { image: "aGk=", width: 8, height: 6, windowId: 1, title: "Bread", frame: { x: 0, y: 0, width: 8, height: 6 } }
+    : op === "apps" ? { apps: [{ name: ${JSON.stringify(NASTY_NAME)}, bundleId: "com.example.recipe-box", pid, front: false, hidden: false }] }
     : op === "installed" ? { name: "Notes", bundleId: "com.apple.Notes", path: "/System/Applications/Notes.app" } : {};
   console.log(JSON.stringify({ id, ok: true, result }));
 }
@@ -405,6 +423,30 @@ export function writePowerTools(folder: string): string {
   return folder;
 }
 
+/**
+ * macOS's programs for the user's privacy settings, so that no check touches those of the Mac it runs on. Each call is noted in
+ * `privacy.log`. The file `screen-record` in the data folder is there while macOS has a yes on record for KerfL Screen.
+ */
+const fakePrivacyTools = (home: string) => ({
+  tccutil: `echo "tccutil $*" >> "${home}/privacy.log"
+case "$*" in
+  "list -s ScreenCapture -b app.kerfl.screen") [ -e "${home}/screen-record" ] && echo granted && exit 0; echo denied; exit 1 ;;
+  "list -s ScreenCapture") [ -e "${home}/screen-record" ] && echo app.kerfl.screen && exit 0; exit 1 ;;
+  list*) echo denied; exit 1 ;;
+  reset*) rm -f "${home}/screen-record" ;;
+esac`,
+  open: `echo "open $*" >> "${home}/privacy.log"`,
+  lsregister: "exit 0",
+});
+
+/** Writes them into a folder, for an engine that gets it as KERFL_PRIVACY_TOOLS. */
+export function writePrivacyTools(home: string): string {
+  const folder = join(home, "privacy-tools");
+  mkdirSync(folder, { recursive: true });
+  for (const [name, script] of Object.entries(fakePrivacyTools(home))) writeFileSync(join(folder, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return folder;
+}
+
 /** An account that runs other models through a gateway. Nothing listens at its address, and the stand-in does not go there. */
 const GATEWAY_ENV = {
   ANTHROPIC_BASE_URL: "https://gateway.example/api",
@@ -451,7 +493,7 @@ export async function startEngine(binary: string, home: string) {
   writeFileSync(join(home, "x/auth.json"), JSON.stringify({ OPENAI_API_KEY: "made-up" }));
   const run = async (port: number) => {
     const engine = Bun.spawn([binary], {
-      env: { ...process.env, TMPDIR: temp, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_SCREEN_HELPER: join(home, "bin/screen"), KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), PORT: String(port), NODE_ENV: "production" },
+      env: { ...process.env, TMPDIR: temp, PATH: `${join(home, "bin")}:${process.env.PATH}`, SHELL: join(home, "bin/shell"), KERFL_HOME: home, KERFL_SCREEN_HELPER: join(home, "bin/screen"), KERFL_POWER_TOOLS: writePowerTools(join(home, "power")), KERFL_PRIVACY_TOOLS: writePrivacyTools(home), PORT: String(port), NODE_ENV: "production" },
       stdout: "pipe",
       stderr: "inherit",
     });

@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|permission|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers, a few at a time, each
  * with an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -1822,6 +1822,75 @@ async function signin({ page, base, home, store, idOf, check, has, gone, run, op
   aws("works");
 }
 
+/** A macOS permission that KerfL Screen is missing: on the list of the session that ran into it, with the button that repairs it. */
+async function permission({ page, home, store, idOf, check, has, gone, run, open, say, reload }: Kit): Promise<void> {
+  const row = "#turn-footer .todo-group.for-user .needs_user";
+  const title = "Let KerfL take screenshots of your apps";
+  const answers = (state: "granted" | "refused" | "unknown") => writeFileSync(join(home, "screen-recording"), state);
+  const calls = () => (existsSync(join(home, "privacy.log")) ? readFileSync(join(home, "privacy.log"), "utf8").trim().split("\n") : []).filter((line) => !line.startsWith("tccutil list"));
+  const shown = () => run((row: string) => [...document.querySelectorAll(row)].map((node) => node.textContent), row);
+  const buttons = () => run((row: string) => [...document.querySelectorAll(`${row} .choices button`)].map((button) => button.textContent), row);
+  const button = (label: string) => page.locator(`${row} .choices button`, { hasText: label });
+  const stale = () => writeFileSync(join(home, "screen-record"), "");
+
+  await has("#transcript", "end-of-Medium");
+  await open("Small");
+  await say("use apps");
+  await has(".approval", "Why: Copy the recipe into a note.");
+  await page.locator(".approval button", { hasText: "Allow for this session" }).click();
+  await gone(".working");
+  await say("look at the recipe");
+  check("with the permission a screenshot works, and nothing is asked of the user", (await has(".msg.assistant", "The recipe is for bread.")) && (await shown()).length === 0 && calls().length === 0, await shown());
+  await gone(".working");
+
+  answers("unknown");
+  stale();
+  await say("look at the recipe");
+  check("a permission that macOS gave to an older build stands on the session's list, opened, and says why", (await has(row, title)) && (await has(`${row} .detail`, "macOS gave it to an older build and refuses this one. Switching it off and on does not help.")), await shown());
+  check("with one button, and KerfL has touched nothing yet", (await buttons()).join() === "Repair" && calls().length === 0, [await buttons(), calls()]);
+  check("the agent is told that the user was shown it, and which row counts", (await has(".msg.assistant", "KerfL has already shown the user why")) && (await has(".msg.assistant", 'the row that counts there is "KerfL Screen"')));
+  await gone(".working");
+  check("the sidebar marks the session", (await page.locator(".session-item", { hasText: "Small" }).first().locator(".dot.amber").getAttribute("title")) === `Needs you: ${title}`);
+  store.setTodos(idOf("Small"), [{ text: "Copy the recipe", status: "pending" }]);
+  await reload();
+  check("it is there after a reload, above what the agent has on its list", (await has(row, title)) && (await has("#turn-footer .todos", "Copy the recipe")) && (await has("#turn-footer .count", "1 needs you · 1 to do")));
+  await open("Big");
+  check("a session that did not run into it does not show it", (await shown()).length === 0, await shown());
+
+  await page.keyboard.press("Meta+j");
+  check("the morning report has it too, with its button", (await has("#report-list h2", "KerfL is missing a macOS permission")) && (await has("#report-list .choices button", "Repair")));
+  await page.keyboard.press("Escape");
+
+  await open("Small");
+  await button("Repair").click();
+  const settings = "open x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ScreenCapture";
+  check("the click has KerfL remove its own old entry, macOS ask and the list open", await until(() => calls().join("|") === `tccutil reset ScreenCapture app.kerfl.screen|macOS asks for screen|${settings}`), calls());
+  check("and the words say what to switch on, and where", (await has(`${row} .detail`, "System Settings opens at “Screen & System Audio Recording”: switch on KerfL Screen there.")) && (await buttons()).join() === "Open System Settings,Ask again", await shown());
+  answers("refused");
+  await button("Open System Settings").click();
+  check("the list can be opened again", await until(() => calls().filter((line) => line === settings).length === 2), calls());
+  await page.waitForTimeout(3500);
+  check("it stays until the switch is on", (await shown()).length === 1);
+  answers("granted");
+  check("switched on, it goes within seconds", await gone(row));
+  check("and the session goes on by itself, with a screenshot", await until(() => store.listMessages(idOf("Small")).at(-1)?.text === "The recipe is for bread."), store.listMessages(idOf("Small")).at(-1)?.text);
+  check("the agent's own list is still there", await has("#turn-footer .todos", "Copy the recipe"));
+  await gone(".working");
+
+  answers("unknown");
+  await say("look at the recipe");
+  check("one that macOS was never asked for says so", (await has(`${row} .detail`, "macOS has not given KerfL Screen the permission Screen Recording yet.")) && (await buttons()).join() === "Ask macOS", await shown());
+  await page.locator(`${row} .todo-line`).click();
+  const folded = await gone(`${row} .choices`);
+  await page.locator(`${row} .todo-line`).click();
+  check("it can be folded and opened again", folded && (await has(`${row} .choices button`, "Ask macOS")));
+  await gone(".working");
+  // The user saw to it in System Settings already.
+  answers("granted");
+  await button("Ask macOS").click();
+  check("a click when macOS allows it by now asks for nothing more", (await gone(row)) && calls().filter((line) => line.startsWith("tccutil reset")).length === 1, calls());
+}
+
 /** An account that runs other models through a gateway: chosen by hand only, named for what it runs, and without Auto. */
 async function gateway({ page, home, store, check, has, gone, run, say, restart, reload }: Kit): Promise<void> {
   const options = (select: string) => run((select: string) => [...document.querySelectorAll<HTMLOptionElement>(`${select} option`)].filter((option) => !option.disabled).map((option) => option.textContent), select);
@@ -2072,7 +2141,7 @@ async function asks(kit: Kit): Promise<void> {
   check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, permission, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

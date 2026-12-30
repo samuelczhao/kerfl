@@ -6,6 +6,7 @@ import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
 import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../server/morning-report.ts";
 import type { Refusal } from "../server/notices.ts";
+import type { PermissionAction, PermissionView } from "../server/permissions.ts";
 import type { SignInView } from "../server/sign-ins.ts";
 import type { Notice } from "../server/store.ts";
 import { waitWords, webAddress } from "../server/todos.ts";
@@ -50,6 +51,8 @@ interface AppState {
   notificationsBlocked?: string | null;
   /** The command-line sign-ins on this Mac that have run out, the oldest first. */
   signIns: SignInView[];
+  /** The macOS permissions that computer use is missing, the oldest first. */
+  permissions: PermissionView[];
   /** Why KerfL keeps the Mac awake and what closing the lid does, or null when there is nothing to say. */
   awake: AwakeLine | null;
 }
@@ -184,7 +187,7 @@ const reportProblem = $("report-problem");
 const reportUnread = $("report-unread");
 const reportList = $("report-list");
 
-let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", signIns: [], awake: null };
+let app: AppState = { accounts: [], vendors: [], sessions: [], home: "", worktreeRoot: "", signIns: [], permissions: [], awake: null };
 let current: Session | null = null;
 /** What git says about the open session's folder: null when it is not a repository, undefined until that is read. */
 let folder: FolderStatus | null | undefined;
@@ -2487,6 +2490,67 @@ function forUserRow(sessionId: string, item: TodoItem): HTMLElement {
   return row;
 }
 
+/** The missing permissions whose explanation the user folded away. They start open, as they hold the session up. */
+const foldedPermissions = new Set<string>();
+/** The permissions whose repair is under way, whose buttons wait for it. */
+const repairing = new Set<string>();
+/** What stood in the way of a repair, by permission. */
+const repairProblems = new Map<string, string>();
+/** One that is missing again later is another one, so folding it once does not fold it then. */
+const permissionKey = ({ permission, since }: PermissionView) => `${permission} ${since}`;
+
+const permissionItem = ({ text, since }: PermissionView): TodoItem => ({ text, since, status: "needs_user" });
+
+function redrawPermissions(): void {
+  renderTodos();
+  if (!reportView.hidden) renderReport();
+}
+
+/** A macOS permission that is missing, as an item that needs the user. It is KerfL's own, so the agent cannot take it off the list. */
+function permissionRow(view: PermissionView): HTMLElement {
+  const key = permissionKey(view);
+  const row = el("li", "needs_user");
+  row.dataset.part = `item ${view.text}`;
+  const line = todoLine(permissionItem(view), () => {
+    if (!foldedPermissions.delete(key)) foldedPermissions.add(key);
+    redrawPermissions();
+  });
+  line.dataset.part = `line ${key}`;
+  line.setAttribute("aria-expanded", String(!foldedPermissions.has(key)));
+  row.append(line);
+  if (!foldedPermissions.has(key)) row.append(permissionAbout(view));
+  return row;
+}
+
+/** Why a permission is missing, and the buttons that repair it. */
+function permissionAbout(view: PermissionView): HTMLElement {
+  const about = el("div", "todo-about");
+  about.dataset.part = `about ${permissionKey(view)}`;
+  const problem = repairProblems.get(permissionKey(view));
+  const choices = answerButtons(view.buttons.map(({ label }) => label), (label) => {
+    const { action } = view.buttons.find((button) => button.label === label)!;
+    void seeToPermission(view, action);
+  });
+  for (const button of choices.querySelectorAll("button")) button.disabled = repairing.has(view.permission);
+  about.append(el("p", "detail", view.detail), ...(problem ? [el("p", "detail problem", problem)] : []), choices);
+  return about;
+}
+
+async function seeToPermission(view: PermissionView, action: PermissionAction): Promise<void> {
+  const key = permissionKey(view);
+  repairing.add(view.permission);
+  repairProblems.delete(key);
+  redrawPermissions();
+  try {
+    await api(`/api/permissions/${view.permission}`, "POST", { action });
+  } catch (error) {
+    repairProblems.set(key, errorText(error));
+  }
+  repairing.delete(view.permission);
+  await refresh().catch(() => {});
+  redrawPermissions();
+}
+
 /** What an opened item shows: the explanation, the files, the links, the ready answers, and the way to where it was asked. */
 function todoAbout(sessionId: string, item: TodoItem): HTMLElement {
   const { detail, files = [], links = [], answers = [], askedAfter = 0 } = item;
@@ -2534,6 +2598,7 @@ function toggleTodo(sessionId: string, text: string): void {
 /** Opens a session with one item of its to-do list opened, for the places outside it that name the item. */
 async function openTodo(sessionId: string, text: string): Promise<void> {
   openTodos.add(todoKey(sessionId, text));
+  for (const permission of app.permissions) if (permission.text === text) foldedPermissions.delete(permissionKey(permission));
   todoFolds.set(`${sessionId} list`, true);
   await openSession(sessionId);
   if (current?.id === sessionId) revealTodo(text);
@@ -2646,28 +2711,30 @@ function todoList(items: TodoItem[], working: boolean): HTMLElement {
  * once nothing on it is open.
  */
 function todoCard(): HTMLElement | null {
-  if (todos.length === 0) return null;
+  const permissions = app.permissions.filter(({ sessions }) => current && sessions.includes(current.id));
+  if (todos.length + permissions.length === 0) return null;
   const working = isAtWork();
   const having = (...statuses: TodoItem["status"][]) => statuses.flatMap((status) => todos.filter((item) => item.status === status));
   const [forUser, steps, waiting, later, done] = [having("needs_user"), having("in_progress", "pending"), having("waiting"), having("later"), having("done")];
 
   const summary = el("summary");
   const counts = el("span", "count");
-  todoCounts(todos, working).forEach((count, index) => counts.append(index > 0 ? " · " : "", el("span", count.forUser ? "for-user" : undefined, count.words)));
+  todoCounts([...permissions.map(permissionItem), ...todos], working).forEach((count, index) => counts.append(index > 0 ? " · " : "", el("span", count.forUser ? "for-user" : undefined, count.words)));
   summary.append(el("span", "grow", "Tasks"), counts);
-  const card = todoFold("list", "todo-card tasks", forUser.length + steps.length + waiting.length > 0, summary);
+  const card = todoFold("list", "todo-card tasks", permissions.length + forUser.length + steps.length + waiting.length > 0, summary);
   card.dataset.part = `list ${current?.id}`;
 
-  const group = (name: string, heading: string, items: TodoItem[]) => {
-    if (items.length === 0) return;
+  const group = (name: string, heading: string, items: TodoItem[], first: HTMLElement[] = []) => {
+    if (items.length + first.length === 0) return;
     const node = el("div", `todo-group ${name}`);
     const list = todoList(items, working);
+    list.prepend(...first);
     node.dataset.part = name;
     list.dataset.part = "items";
     node.append(el("p", "label", heading), list);
     card.append(node);
   };
-  group("for-user", "Needs you", forUser);
+  group("for-user", "Needs you", forUser, permissions.map(permissionRow));
   if (steps.length > 0) card.append(todoList(steps, working));
   group("waiting", "Waiting", waiting);
   for (const [name, words, items] of [["later", "for later", later], ["done", "done", done]] as const) {
@@ -2683,12 +2750,16 @@ function todoCard(): HTMLElement | null {
 
 /**
  * Draws the to-do list again when it reads differently by now: the user opened something on it, someone started or stopped
- * working on it, or a day went by. What stays as it is stays in place, such as a video that plays.
+ * working on it, a day went by, or macOS came to hold something up. What stays as it is stays in place, such as a video that plays.
  */
 function renderTodos(): void {
   const shown = turnFooter.querySelector<HTMLElement>(".todo-card.tasks");
-  const card = shown && todoCard();
-  if (!card || shown.isEqualNode(card)) return;
+  const card = todoCard();
+  if (!card || !shown) {
+    if (card || shown) renderFooter();
+    return;
+  }
+  if (shown.isEqualNode(card)) return;
   if (shown.dataset.part === card.dataset.part) updateParts(shown, card);
   else shown.replaceWith(card);
   followIfPinned();
@@ -5521,6 +5592,14 @@ function earlierRows(earlier: MorningReport["earlier"]): HTMLElement[] {
   ];
 }
 
+/** The macOS permissions that are missing, as on the lists of the sessions that ran into them. */
+function permissionRows(permissions: MorningReport["permissions"]): HTMLElement[] {
+  if (permissions.length === 0) return [];
+  const list = el("ol", "todos");
+  list.append(...permissions.map(permissionRow));
+  return [el("h2", undefined, "KerfL is missing a macOS permission"), list];
+}
+
 /** The sign-ins that have run out, with the same button as above the sessions. */
 function signInRows(signIns: MorningReport["signIns"]): HTMLElement[] {
   return signIns.length === 0 ? [] : [el("h2", undefined, signIns.length === 1 ? "A sign-in ran out" : "Sign-ins that ran out"), ...signIns.map(signInRow)];
@@ -5545,7 +5624,7 @@ function renderReport(): void {
     return inGroup.length > 0 ? [el("h2", undefined, GROUP_TITLES[group]), ...inGroup.map((entry) => reportEntry(entry, cards))] : [];
   });
   const nothing = el("p", "empty", "No session did anything in that time. Pick an earlier start to see more.");
-  showRows(reportList, [...signInRows(report.signIns), ...(entries.length > 0 ? groups : [nothing]), ...cardRows(report.cards), ...earlierRows(earlier)]);
+  showRows(reportList, [...signInRows(report.signIns), ...permissionRows(report.permissions), ...(entries.length > 0 ? groups : [nothing]), ...cardRows(report.cards), ...earlierRows(earlier)]);
   reportCards = cards;
   // A card that is kept moves into the entry drawn anew, which takes the focus from it.
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });

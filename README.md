@@ -87,7 +87,7 @@ either can break it.
   ```bash
   launchctl bootout gui/$(id -u)/app.kerfl.engine
   rm ~/Library/LaunchAgents/app.kerfl.engine.plist
-  rm -r ~/Applications/KerfL.app
+  rm -r ~/Applications/KerfL.app ~/Library/Application\ Support/KerfL
   ```
 
 ## Use it
@@ -772,7 +772,7 @@ every build is the same program to macOS, and it asks once.
    one last time for anything you had allowed before and step 3 does not cover.
 
 Some things stay separate, and with the certificate each is asked once: the microphone and speech recognition; and
-Accessibility and Screen Recording for KerfL Screen, the helper that lets agents use desktop apps. Controlling another app
+Accessibility and Screen Recording for [KerfL Screen](#what-macos-has-to-allow), the helper that lets agents use desktop apps. Controlling another app
 with Apple events is separate too; whether macOS asks for it or refuses it without asking has not been tested.
 
 `codesign -d -r- ~/Applications/KerfL.app` shows what macOS goes by. It should name a `certificate`, not a `cdhash`.
@@ -1118,6 +1118,36 @@ A session in **Read only** or **Plan first** only looks, in every app.
 - **When macOS gives no answer,** or an app cannot be read, agents cannot click or type in an app KerfL does not know, nor ask
   you for it, until that changes. Apps KerfL knows are not held up. An app of many gigabytes can take a few tries, because macOS reads
   all its files before it says that they are as the developer signed them.
+
+### What macOS has to allow
+
+KerfL Screen needs two permissions of macOS: Accessibility to read apps, click and type, and Screen Recording for screenshots.
+You need not look for them. When an agent runs into one that is missing, **Let KerfL take screenshots of your apps** or **Let
+KerfL read and use your apps** stands under **Needs you** on that session's list, on its lead's and in the morning report. It says
+why, and has one button, **Ask macOS** or **Repair**. After the click System Settings opens at the right list, and there you switch
+on **KerfL Screen**. KerfL notices within seconds, takes the item away and tells the sessions that waited. Nothing has to be
+restarted.
+
+| What is wrong | What the button does |
+|---|---|
+| macOS never asked you | Has macOS ask, and opens the list. |
+| You refused, or switched it off | The same, after removing KerfL Screen's entry for this permission. |
+| The switch is on, but for an older build: macOS ties what you allow to a build's signature, and refuses one signed otherwise | Removes that entry, which switching it off and on would not do, and has macOS ask again. |
+
+- **Nothing is removed before you click,** and then only the entry of KerfL Screen for that one permission. If macOS does not let
+  KerfL remove it, the item says how to do it by hand.
+- **The row that counts is KerfL Screen,** in both lists. In earlier builds the helper was inside `KerfL.app`, and macOS then
+  filed its Screen Recording under **KerfL**, but its Accessibility under **KerfL Screen**. A row **KerfL** under Screen Recording
+  does nothing for screenshots of apps any more. KerfL leaves it alone, as it also covers a command that an agent runs, such as
+  `screencapture`.
+- **The helper is in `~/Library/Application Support/KerfL`.** `bun run app` signs it like KerfL itself, puts it there, and replaces
+  it only when it changed or is not as it was built. With a certificate the new one is the same app to macOS, so what you allowed
+  goes on to count.
+- **KerfL checks the helper each time it starts it.** It has to be signed as the build noted in `KerfL.app`, with nothing in it
+  changed since. Otherwise KerfL does not start it, and says to build KerfL again.
+- **What KerfL cannot tell:** whether macOS never asked or has an old entry, on a macOS whose `tccutil` has no `list`; the one in
+  macOS 27.2 has it. The item then says that macOS gives no reason, and its button removes the entry and asks again, which is right
+  for both. Nor can KerfL flip the switch or see that you closed macOS's window: until the switch is on, the item stays.
 
 ## Your Chrome
 

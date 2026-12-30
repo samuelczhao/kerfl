@@ -1956,6 +1956,10 @@ button.panel-row:hover {
   white-space: pre-line;
 }
 
+.todo-about .problem {
+  color: var(--red);
+}
+
 .todo-about .none,
 .todo-about .answered {
   margin: 0;

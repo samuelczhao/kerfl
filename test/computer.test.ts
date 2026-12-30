@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AppFacts, BrowserCheck } from "../src/server/browsers.ts";
-import { appTier, Computer, ComputerError, matchApp, screenPoint, type ScreenPort, shown } from "../src/server/computer.ts";
+import { appTier, Computer, ComputerError, matchApp, type PermissionDesk, screenPoint, type ScreenPort, shown } from "../src/server/computer.ts";
 import { type ApprovalAnswer, KERFL_ASK_CHARS, type KerflAsk } from "../src/server/engine.ts";
 import type { FileLookup } from "../src/server/origins.ts";
 import { appOf, type Program, type ProgramLookup } from "../src/server/programs.ts";
@@ -65,7 +65,6 @@ class FakeScreen implements ScreenPort {
   failWith: string | null = null;
   staysBehind = false;
   apps = [...APPS];
-  stopped = 0;
   async call(op: string, args: Record<string, unknown> = {}): Promise<any> {
     this.calls.push({ op, args });
     if (op === "apps") return { apps: this.apps };
@@ -79,17 +78,17 @@ class FakeScreen implements ScreenPort {
     if (op === "read") return { text: '[e1] Window "Signal"\n  [e2] StaticText "hello"', elements: 2, truncated: false };
     return {};
   }
-  stop(): void {
-    this.stopped++;
-  }
+  stop(): void {}
   ops(): string[] {
     return this.calls.map((call) => call.op).filter((op) => op !== "apps");
   }
 }
 
 const PATIENCE_MS = 50;
+/** macOS allows everything here, unless a test says otherwise. */
+const NOTHING_MISSING: PermissionDesk = { failed: async () => null };
 
-function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = "full") {
+function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = "full", permissions = NOTHING_MISSING) {
   const screen = new FakeScreen();
   const store = new Store(":memory:");
   const asked: KerflAsk[] = [];
@@ -115,6 +114,7 @@ function setup(answer: ApprovalAnswer = { behavior: "allow" }, access: Access = 
       return answer;
     },
     () => access,
+    permissions,
     browserCheck,
     whichProgram,
     files,
@@ -424,15 +424,38 @@ test("one session at a time holds the mouse and keyboard", async () => {
   expect((await computer.call("s2", "computer_key", { app: "Signal", keys: "cmd+f" })).isError).toBeUndefined();
 });
 
-test("a missing macOS permission asks macOS once and tells the agent where the switch is", async () => {
-  const { computer, screen } = setup();
+test("a tool that macOS did not let work tells the agent what KerfL says of it, for the permission that is missing", async () => {
+  const failed: string[] = [];
+  const { computer, screen } = setup(undefined, undefined, { failed: async (...missing) => `KerfL shows the user ${failed.push(missing.join(" "))}.` });
   await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "x" });
   screen.failWith = "screen_missing";
-  const first = await computer.call("s1", "computer_screenshot", { app: "Signal" });
-  expect(said(first)).toContain("Screen & System Audio Recording");
-  await computer.call("s1", "computer_screenshot", { app: "Signal" });
-  expect(screen.ops().filter((op) => op === "request_permissions")).toHaveLength(1);
-  expect(screen.stopped).toBe(2);
+  expect(await computer.call("s1", "computer_screenshot", { app: "Signal" })).toEqual({ content: [{ type: "text", text: "KerfL shows the user 1." }], isError: true });
+  screen.failWith = "accessibility_missing";
+  for (const [tool, args] of USES.filter(([tool]) => tool !== "computer_screenshot")) expect(said(await computer.call("s1", tool, { app: "Signal", ...args }))).toContain("KerfL shows the user");
+  expect(failed).toEqual(["s1 screen", ...Array(6).fill("s1 accessibility")]);
+  expect(screen.ops()).not.toContain("ask");
+  screen.failWith = "Another window covers that point.";
+  expect(said(await computer.call("s1", "computer_click", { app: "Signal", element: "e1", button: "right" }))).toBe("Another window covers that point.");
+  expect(failed).toHaveLength(7);
+});
+
+test("a tool is tried again at once when macOS allows it by now, and only once", async () => {
+  const { computer, screen } = setup(undefined, undefined, { failed: async () => ((screen.failWith = lasting), null) });
+  let lasting: string | null = null;
+  await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "x" });
+  screen.failWith = "screen_missing";
+  expect((await computer.call("s1", "computer_screenshot", { app: "Signal" })).content[0]).toMatchObject({ type: "image" });
+  screen.failWith = lasting = "screen_missing";
+  const before = screen.ops().length;
+  expect(await computer.call("s1", "computer_screenshot", { app: "Signal" })).toEqual({ content: [{ type: "text", text: "macOS has only just allowed this. Try again in a moment." }], isError: true });
+  expect(screen.ops()).toHaveLength(before + 2);
+});
+
+test("why macOS holds a tool up is told when it cannot be found out either", async () => {
+  const { computer, screen } = setup(undefined, undefined, { failed: async () => Promise.reject(new ComputerError("KerfL Screen stopped. Try again.")) });
+  await computer.call("s1", "computer_request_access", { apps: ["Signal"], reason: "x" });
+  screen.failWith = "screen_missing";
+  expect(await computer.call("s1", "computer_screenshot", { app: "Signal" })).toEqual({ content: [{ type: "text", text: "KerfL Screen stopped. Try again." }], isError: true });
 });
 
 test("allowing a program without a bundle id allows no other such program, for the session or with an answer for good", async () => {
@@ -517,7 +540,7 @@ test("the user's yes is for the program that was on the card, not for one that t
   };
   const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
   const whichProgram: ProgramLookup = (pid) => programs[pid] ?? null;
-  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", check, whichProgram, honestFiles(screen, whichProgram));
+  const computer = new Computer(screen, new Store(":memory:"), whileAsked, () => "full", NOTHING_MISSING, check, whichProgram, honestFiles(screen, whichProgram));
   await computer.call("s1", "computer_request_access", { apps: ["Tool"], reason: "" });
   expect((await computer.call("s1", "computer_read", { app: "Tool" })).isError).toBe(true);
 });
@@ -600,7 +623,7 @@ test("a grant for good that an earlier KerfL saved for a program without a bundl
     screen.apps.push(TOOL, GAME);
     const check = new BrowserCheck(async (apps) => ({ offered: ["com.apple.Safari"], facts: apps.map(() => PLAIN) }));
     const whichProgram: ProgramLookup = (pid) => RUNS[pid] ?? honest(APPS.find((app) => app.pid === pid));
-    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", check, whichProgram, honestFiles(screen, whichProgram));
+    const computer = new Computer(screen, store, async () => ({ behavior: "allow" }), () => "full", NOTHING_MISSING, check, whichProgram, honestFiles(screen, whichProgram));
     for (const app of ["Tool", "Game"]) expect((await computer.call("s1", "computer_read", { app })).isError).toBe(true);
     expect((await computer.call("s1", "computer_read", { app: "Signal" })).isError).toBeUndefined();
   } finally {
