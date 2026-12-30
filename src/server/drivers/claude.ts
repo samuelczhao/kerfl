@@ -294,6 +294,12 @@ const serversWait = ({ nativeSessionId, forkNative, planOnly }: TurnSetup) => ({
   CLAUDE_CODE_MCP_STARTUP_WAIT_MS: !nativeSessionId || (planOnly && forkNative) ? "0" : "6000",
 });
 
+/**
+ * A question on the side is asked in a copy of the conversation that is thrown away. Claude Code would summarize that copy
+ * first when the conversation is as long as the user lets it get, which takes a minute or more, so it does not there.
+ */
+const withoutCompaction = ({ forkNative, planOnly }: TurnSetup) => (planOnly && forkNative ? { DISABLE_AUTO_COMPACT: "1" } : {});
+
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
@@ -1001,7 +1007,7 @@ function turnCommand(request: TurnSetup): Command {
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-  const extra: Record<string, string> = { ...serversWait(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
+  const extra: Record<string, string> = { ...serversWait(request), ...withoutCompaction(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
   if (!request.planOnly && gatewayOf(request.account)) extra.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(GATEWAY_WAIT_MINUTES * 60 * 1000);
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   // A reviewer is not to know what the agent it reviews has noted for later sessions.

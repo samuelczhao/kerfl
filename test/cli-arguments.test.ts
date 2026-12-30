@@ -115,6 +115,13 @@ test("a turn waits 6 seconds at most for the user's tool servers, and not at all
   expect(await waits({ nativeSessionId: "native-1", forkNative: true })).toBe("6000");
 });
 
+test("only the copy a quick question is asked in is not summarized first, however long the conversation is", async () => {
+  const compacts = async (overrides: Partial<TurnRequest>) => (await runOf(claudeDriver, overrides)).env.DISABLE_AUTO_COMPACT === undefined;
+  expect(await compacts({ nativeSessionId: "native-1", forkNative: true, planOnly: true })).toBe(false);
+  expect(await compacts({ nativeSessionId: "native-1", forkNative: true })).toBe(true);
+  expect(await compacts({ nativeSessionId: "native-1" })).toBe(true);
+});
+
 test("KerfL's own tools are loaded from the start, in a turn, a side question and the terminal", async () => {
   const toolServerUrl = "http://127.0.0.1:1/mcp/s1";
   const terminal = claudeTerminalCommand({ ...terminalRequest, toolServerUrl });

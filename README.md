@@ -269,7 +269,8 @@ the checks, the conventions, and how to send a change.
   side panel's Quick questions tab, where you can ask the next one; with an empty box the button and the keys take you there.
   Your question has a bubble there, as your messages in the conversation do, and the answer stands below it like a reply. A
   question of more than about six lines folds, so that its answer stays in sight; **Show more** opens it. Files in the message
-  box are not sent along. Claude answers from a fork of its own conversation, in plan mode.
+  box are not sent along. Claude answers from a fork of its own conversation, in plan mode, and does not compact that first
+  when the conversation is due for it.
 - **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
   forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where
