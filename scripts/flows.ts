@@ -616,9 +616,9 @@ async function early({ page, check, has, gone, run, open, say, atEnd, reload }: 
 /** Starting `claude` ahead of the next message: when, and that the message is answered by the process that waits. */
 async function ahead(kit: Kit): Promise<void> {
   const { page, check, has, run, open, claudes } = kit;
-  /** Waits for `count` more notes than `from`. */
+  /** Waits for `count` more notes than `from`. All parts start at once, and then the first process can take 8 seconds. */
   const since = async (from: number, count: number) => {
-    for (let tries = 0; tries < 80 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
+    for (let tries = 0; tries < 150 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
     return claudes(from);
   };
   const ended = async () => {
