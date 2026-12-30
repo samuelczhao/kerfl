@@ -27,7 +27,7 @@ iconutil -c icns -o "$app/Contents/Resources/KerfL.icns" "$build/KerfL.iconset"
 
 # KerfL Screen keeps its own signature from build to build: macOS ties its Screen Recording and
 # Accessibility permissions to that signature, so it is rebuilt only when its source or its signer changes.
-helper_hash=$(cat mac/screen-helper.swift mac/ScreenInfo.plist | shasum -a 256 | cut -c1-16)
+helper_hash=$(cat mac/screen-helper.swift mac/screen-tree.swift mac/ScreenInfo.plist | shasum -a 256 | cut -c1-16)
 if [ "$sign_identity" != "-" ]; then helper_hash="$helper_hash-${sign_identity:0:8}"; fi
 helper="$build/screen/$helper_hash/KerfL Screen.app"
 if [ ! -d "$helper" ]; then
@@ -36,7 +36,7 @@ if [ ! -d "$helper" ]; then
   fresh="$build/screen-unsigned/KerfL Screen.app"
   rm -rf "$build/screen-unsigned"
   mkdir -p "$fresh/Contents/MacOS" "$fresh/Contents/Resources"
-  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$fresh/Contents/MacOS/kerfl-screen" mac/screen-helper.swift
+  swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o "$fresh/Contents/MacOS/kerfl-screen" mac/screen-helper.swift mac/screen-tree.swift
   cp mac/ScreenInfo.plist "$fresh/Contents/Info.plist"
   cp "$app/Contents/Resources/KerfL.icns" "$fresh/Contents/Resources/KerfL.icns"
   sign --identifier app.kerfl.screen "$fresh"

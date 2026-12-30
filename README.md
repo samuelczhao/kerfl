@@ -1076,6 +1076,9 @@ you allow it for the session or for good. How far that goes depends on the app, 
 
 A session in **Read only** or **Plan first** only looks, in every app.
 
+**While the screen is locked, agents cannot read apps.** macOS then keeps what is in their windows to itself. An agent that tries is
+told so, carries on with what does not need the app, and can read it again once you have unlocked the screen.
+
 - **What counts as a browser:** any app that opens both `http` and `https` links, by what macOS has registered and what a running
   app says of itself, so a browser KerfL has never heard of counts too. A list of known browsers is a second check. Chat and mail
   apps show web pages but do not register for such links, so they are not browsers.
