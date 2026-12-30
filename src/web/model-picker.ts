@@ -101,9 +101,14 @@ export class ModelPicker {
       if (event.key === "Escape") this.close();
       else (document.activeElement === search ? again : search).focus();
     });
-    menu.addEventListener("focusout", (event) => {
-      if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) this.close(false);
+    /** The button with its label, where a click opens the menu and closes it again. */
+    const anchor = button.closest("label") ?? button;
+    menu.addEventListener("focusout", ({ relatedTarget: to }) => {
+      if (to instanceof Node && !menu.contains(to) && !anchor.contains(to)) this.close(false);
     });
+    // Pressing the button would move the focus, in WebKit to the dialog around it. The menu would close for that, and the
+    // click that follows would open it again.
+    anchor.addEventListener("mousedown", (event) => this.view && event.preventDefault());
     // The search box keeps the focus, so that the keys go on working after a click elsewhere in the menu. WebKit gives a
     // clicked button no focus but takes it away from the search box, which would close the menu.
     menu.addEventListener("mousedown", (event) => event.target !== search && event.preventDefault());
@@ -112,7 +117,6 @@ export class ModelPicker {
       search.focus();
       void this.read(true);
     });
-    const anchor = button.closest("label") ?? button;
     document.addEventListener("pointerdown", ({ target }) => {
       if (this.view && target instanceof Node && !menu.contains(target) && !anchor.contains(target)) this.close(false);
     });

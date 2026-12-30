@@ -2018,7 +2018,7 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
 }
 
 /** The menu of a gateway's own models: finding one among hundreds, with the mouse and the keys, in a session and in the dialog for a new one. */
-async function models({ page, store, check, has, gone, run, open, reload, standIn, picture }: Kit): Promise<void> {
+async function models({ page, base, store, check, has, gone, run, open, reload, standIn, picture }: Kit): Promise<void> {
   const MENU = ".model-menu:popover-open";
   const search = page.locator(`${MENU} .model-search`);
   const row = (id: string) => page.locator(`${MENU} .model-row`, { has: page.locator(".model-id", { hasText: new RegExp(`^${id.replace(/[/.()]/g, "\\$&")}$`) }) });
@@ -2031,6 +2031,7 @@ async function models({ page, store, check, has, gone, run, open, reload, standI
       return box!.top >= list!.top && box!.bottom <= other!.top + 1;
     }, MENU);
   const isClosed = () => gone(MENU);
+  const isOpen = () => run((menu: string) => document.querySelector(menu) !== null, MENU);
   const lists = () => standIn.asked.filter(({ path }) => path === "/api/v1/models").length;
   const session = () => store.listSessions().find(({ title }) => title.startsWith("Small"))!;
   const answerPrompt = (answer: string | null) => {
@@ -2100,6 +2101,12 @@ async function models({ page, store, check, has, gone, run, open, reload, standI
   await page.click("#model-button");
   await page.mouse.click(600, 300);
   check("so does a click beside it", (await isClosed()) && session().model === "birch/mini-2");
+  await page.click("#model-button");
+  const shown = await isOpen();
+  await page.click("#model-button");
+  check("and one on the menu's own button, which opens it again the next time", shown && (await isClosed()) && (await page.click("#model-button"), await isOpen()));
+  await page.keyboard.press("Escape");
+  await isClosed();
   check("the list is asked for once, not at every opening", lists() === 1, lists());
 
   await page.click("#model-button");
@@ -2122,6 +2129,11 @@ async function models({ page, store, check, has, gone, run, open, reload, standI
   check("when that fails the list stays, and the menu says why there is no newer one", (await says("a newer one could not be had: it answered with an error (503)")) && (await ids()).length === 362);
   await page.keyboard.press("Meta+Shift+]");
   check("opening another session closes the menu", await isClosed());
+  await open("Small");
+  await page.click("#model-button");
+  const openBefore = await isOpen();
+  await fetch(`${base}/api/sessions/${session().id}/switch`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ vendor: "claude", accountId: "a" }) });
+  check("so does moving the session to a login from elsewhere, which brings the plain menu back", openBefore && (await isClosed()) && (await has("#model-select")) && (await gone("#model-button")), openBefore);
 
   await reload();
   await page.click("#new-session", { modifiers: ["Shift"] });
@@ -2135,6 +2147,16 @@ async function models({ page, store, check, has, gone, run, open, reload, standI
   await picture("model-menu-new-session");
   await page.keyboard.press("Escape");
   check("Escape closes the menu and leaves the dialog open", (await isClosed()) && (await has("#new-dialog h2", "New session")));
+  const button = await page.locator("#new-model").boundingBox();
+  // The open menu covers the label's words, but not the strip between them and the button.
+  for (const [what, y] of [["the button", button.y + button.height / 2], ["its label", button.y - 3]] as const) {
+    const click = () => page.mouse.click(button.x + 20, y);
+    await click();
+    const shown = await isOpen();
+    await click();
+    check(`a click on ${what} opens the menu there and another closes it`, shown && (await isClosed()) && (await has("#new-dialog h2", "New session")), shown);
+    if (await isOpen()) await page.keyboard.press("Escape");
+  }
   await page.click("#new-model");
   await search.fill("dogwood pro 3");
   await row("dogwood/pro-3").click();
@@ -2374,9 +2396,10 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
       store,
       idOf,
       check,
+      // What is `position: fixed`, as an open dialog or menu is, has no offsetParent on screen either, but it has boxes.
       has: (selector, text = "") =>
-        waited(([selector, text]: [string, string]) => [...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.textContent!.includes(text) && node.offsetParent !== null), [selector, text]),
-      gone: (selector) => waited((selector: string) => ![...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.offsetParent !== null), selector),
+        waited(([selector, text]: [string, string]) => [...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.textContent!.includes(text) && (node.offsetParent !== null || node.getClientRects().length > 0)), [selector, text]),
+      gone: (selector) => waited((selector: string) => ![...document.querySelectorAll<HTMLElement>(selector)].some((node) => node.offsetParent !== null || node.getClientRects().length > 0), selector),
       run: (script, argument) => page.evaluate(script, argument),
       open: async (title) => {
         await page.locator(".session-item", { hasText: title }).first().click();
