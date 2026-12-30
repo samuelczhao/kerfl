@@ -330,7 +330,8 @@ const SELDOM_NEEDED_BY_SUBS = new Set<string>(["start_session", "stop_session", 
 
 /**
  * The tools as a session's agent is told of them. Claude Code gives it only the names of those marked here, and their words
- * once it looks them up, which it does in one step before it first uses them. Codex has no such mark, and gets all in full.
+ * once it looks them up, which it does in one step before it first uses them. So the guidance has to say when to use each of
+ * them. Codex has no such mark, and gets all in full.
  */
 function toolsFor(session: Pick<Session, "vendor" | "parentId"> | null): object[] {
   if (session?.vendor !== "claude") return [...TOOLS];

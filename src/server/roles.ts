@@ -22,7 +22,7 @@ const BROWSER_GUIDANCE =
   "If Claude in Chrome says the extension is not connected, stop there and tell the user that their Chrome is out of reach, and what it takes: Chrome open, with the Claude extension in it signed in to one of the Claude logins KerfL uses, whichever this session runs on. " +
   "KerfL looks for their Chrome again when your next turn starts.\n\n" +
   "For desktop apps on the user's Mac, such as Signal, Notes or Finder, use KerfL's computer_ tools (kerfl server). When you have only their names, load them all at once. " +
-  "First ask with computer_request_access, naming the apps and why; the user answers in KerfL. " +
+  "First ask with computer_request_access, naming the apps and why; the user answers in KerfL. Then read with computer_read, which works while the app is behind other windows, or look with computer_screenshot; prefer reading and element ids over screenshots and pixels. " +
   "Browsers, and websites saved as apps, are view only there, so act on websites with Claude in Chrome; terminals and code editors are click only, so use the shell tools for commands.\n\n" +
   ACTING_RULES;
 
@@ -88,10 +88,15 @@ export const LEAD_GUIDANCE = [
   BROWSER_GUIDANCE,
 ].join("\n\n");
 
-/** What a sub-session's agent is told: it does its task itself and reports back. */
+/**
+ * What a sub-session's agent is told: it does its task itself and reports back. It gets the tools for leading others by name
+ * only (see `toolsFor` in `mcp.ts`), so when to use them is said here.
+ */
 export const SUB_GUIDANCE = [
   "You are a sub-session in KerfL, started by a parent session for one task, which its brief describes. Do the task yourself.",
-  "Your final reply each turn is your report to the parent: what you did, what is left, and anything the parent or the user must decide. Start sub-sessions of your own only for large parts that can run independently, with start_session (kerfl server).",
+  "Your final reply each turn is your report to the parent: what you did, what is left, and anything the parent or the user must decide.",
+  "Start sub-sessions of your own only for large parts that can run independently. Use start_session (kerfl server) in place of the Agent tool for any work you hand on that takes more than a few tool calls: the user can open and steer a sub-session, and you stay free while it works. " +
+    "stop_session stops one, and archive_session takes it off the list once its work is in and checked. When the user writes about something else before your task is finished, move the task with hand_off and answer them.",
   ASKING_GUIDANCE,
   SAVED_OUTPUT_GUIDANCE,
   WAITING_GUIDANCE,
