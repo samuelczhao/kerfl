@@ -175,8 +175,6 @@ async function startKerfl() {
   }
   reader.releaseLock();
   const base = said.match(/http:\/\/[^\s]+?(?=\/?\s)/)![0];
-  // The app has run for a while when a message comes: its first look for the user's Chrome is over.
-  await Bun.sleep(READY_MS);
   const post = async (path: string, body: object) => {
     const answer = await fetch(`${base}/api/sessions${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     if (!answer.ok) throw new Error(await answer.text());
@@ -186,6 +184,10 @@ async function startKerfl() {
     const answer = await fetch(`${base}/api/sessions/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(change) });
     if (!answer.ok) throw new Error(await answer.text());
   };
+  // The app has run for a while when a message comes, so its first look for the user's Chrome is over: a head start brings that about.
+  const { id } = await post("", { cwd: folder, accountId: account.id, model, effort });
+  await post(`/${id}/prepare`, { typing: true });
+  await Bun.sleep(READY_MS);
   return { engine, base, post, patch };
 }
 type Kerfl = Awaited<ReturnType<typeof startKerfl>>;
