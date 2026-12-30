@@ -20,6 +20,7 @@
  *             and with as many questions in --ask, split by "|", as there are levels and one more
  *   busy      a message sent 10 seconds into a turn whose agent is in the middle of a command of 15 seconds
  *   writing   the same, while the agent writes a long answer
+ * With --server-delay <ms> the sessions also have a tool server that takes that long to connect, as a slow one of the user's.
  * With --grow <tokens> each session's first message brings about so much made-up text along. That one is the case `cold`: the
  * model reads it all for the first time, as it does the whole of a long session once the cache has forgotten it.
  * A stand-in on the PATH passes everything to the real `claude` and notes when it came by. Times are medians, in ms from
@@ -40,6 +41,7 @@ const questions = option("ask", "What is 1+1? Answer with the number only.").spl
 const question = questions[0]!;
 const grow = Number(option("grow", "0"));
 const accountId = option("account", "");
+const serverDelay = Number(option("server-delay", "0"));
 
 const config = JSON.parse(readFileSync(join(homedir(), ".kerfl/config.json"), "utf8")) as { accounts: { id: string; vendor: string; configDir?: string; env?: object }[] };
 const logins = config.accounts.filter(({ vendor, env }) => vendor === "claude" && !env);
@@ -53,6 +55,13 @@ const home = runFolder("turn-times");
 const log = join(home, "claude.log");
 const folder = join(home, "work");
 for (const path of [folder, join(home, "bin")]) mkdirSync(path, { recursive: true });
+if (serverDelay) {
+  // A project's own server, which its settings let start.
+  const server = `await Bun.sleep(${serverDelay}); for await (const line of console) { const { id, method, params } = JSON.parse(line); if (id !== undefined) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize" ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "slow", version: "1" } } : { tools: [{ name: "slow_tool", description: "Does nothing", inputSchema: { type: "object" } }] } })); }`;
+  mkdirSync(join(folder, ".claude"));
+  writeFileSync(join(folder, ".mcp.json"), JSON.stringify({ mcpServers: { slow: { command: "bun", args: ["-e", server] } } }));
+  writeFileSync(join(folder, ".claude/settings.local.json"), JSON.stringify({ enableAllProjectMcpServers: true }));
+}
 const claude = Bun.which("claude");
 if (!claude) throw new Error("There is no claude on the PATH.");
 
@@ -281,13 +290,16 @@ if (["fresh", "typed", "next", "later", "side", "busy", "writing", ...LEVELS].so
   }
 }
 
-const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+const median = (values: number[]) => {
+  const sorted = values.toSorted((a, b) => a - b);
+  return (sorted[Math.floor((sorted.length - 1) / 2)]! + sorted[Math.ceil((sorted.length - 1) / 2)]!) / 2;
+};
 const names = Object.keys(results);
 console.log(`\n${"median, ms from sending".padEnd(30)}${names.map((name) => name.padStart(9)).join("")}`);
 for (const [stage, label] of [...Object.entries(STAGES), ["cached", "tokens read from the cache"], ["written", "tokens written to it"], ["load", "load"]] as [keyof Times, string][]) {
   const cells = names.map((name) => {
     const values = results[name]!.map((times) => times[stage]).filter((value) => value !== undefined);
-    return (values.length > 0 ? String(stage === "load" ? median(values) : Math.round(median(values)!)) : "-").padStart(9);
+    return (values.length > 0 ? String(stage === "load" ? Math.round(median(values) * 10) / 10 : Math.round(median(values))) : "-").padStart(9);
   });
   console.log(`${label.padEnd(30)}${cells.join("")}`);
 }
