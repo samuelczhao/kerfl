@@ -81,6 +81,7 @@ const ICONS: Record<string, string> = {
   search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8-4 1z"/>',
   archive: '<rect x="3" y="4" width="14" height="4" rx="1"/><path d="M4.5 8v7a1 1 0 001 1h9a1 1 0 001-1V8M8.5 11h3"/>',
+  bolt: '<path d="M11 2.5L4.5 11.5H10L9 17.5l6.5-9H10z"/>',
   mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.5 10a5.5 5.5 0 0011 0M10 15.5V18"/>',
   "arrow-up": '<path d="M10 16V4M5 9l5-5 5 5"/>',
   paperclip: '<path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/>',
@@ -145,6 +146,7 @@ const statusEl = $("session-status");
 const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
 const suggestHint = $<HTMLButtonElement>("suggest-hint");
+const quickButton = $<HTMLButtonElement>("quick");
 const stopButton = $<HTMLButtonElement>("stop");
 const micButton = $<HTMLButtonElement>("mic");
 const attachButton = $<HTMLButtonElement>("attach");
@@ -772,6 +774,12 @@ function renderPrompt(): void {
   }
   const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
   suggestHint.hidden = !offeredSuggestion() || hasInput;
+  // Its name shows when it matters most: what is sent now may wait for the agent's step, and this does not.
+  const named = running && Boolean(promptEl.value.trim());
+  if (quickButton.classList.contains("named") !== named) {
+    quickButton.classList.toggle("named", named);
+    growPrompt();
+  }
   sendButton.hidden = running && !hasInput;
   stopButton.hidden = !running || hasInput;
 }
@@ -801,6 +809,7 @@ function renderControls(): void {
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
+  quickButton.disabled = !current || terminalOpen;
   accountSelect.disabled = !current || (running && !usageWait) || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
@@ -3906,18 +3915,21 @@ async function forkCurrent(): Promise<void> {
 }
 
 const sideThreads = new Map<string, HTMLElement>();
+/** What a quick question is, said where one can be asked. */
+const QUICK_QUESTION_IS = "Answered from this conversation within seconds, also while the agent works. It cannot use tools, and it stays out of the conversation.";
+$("quick-is").textContent = QUICK_QUESTION_IS;
 /** A side question higher than this folds, so that its answer stays in sight. It is a little more than the fold in styles.css leaves. */
 const LONG_SIDE_QUESTION_PX = 160;
 
-/** The Side questions tab of a session: each question with its answer, and a box to ask another. */
+/** The Quick questions tab of a session: each question with its answer, and a box to ask another. */
 function sideThread(sessionId: string): HTMLElement {
   const existing = sideThreads.get(sessionId);
   if (existing) return existing;
   const thread = el("div", "panel-doc side-thread");
   const form = el("form", "side-ask");
   const input = el("input");
-  input.placeholder = "Ask another side question";
-  input.setAttribute("aria-label", "Side question");
+  input.placeholder = "Ask a quick question";
+  input.setAttribute("aria-label", "Quick question");
   form.append(input);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -3925,13 +3937,32 @@ function sideThread(sessionId: string): HTMLElement {
     input.value = "";
     if (question) void askOnTheSide(question);
   });
-  thread.append(el("p", "panel-empty", "Answered from this session's context. Not added to the session."), form);
+  thread.append(el("p", "panel-empty", QUICK_QUESTION_IS), form);
   sideThreads.set(sessionId, thread);
   return thread;
 }
 
+function showSideThread(thread: HTMLElement): void {
+  openPanelTab({ id: "side", title: "Quick questions", body: thread });
+}
+
+/** Asks what is in the message box as a quick question, or shows where to ask one when the box is empty. */
+function askQuickly(): void {
+  if (!current || terminalOpen) return;
+  const question = promptEl.value.trim().replace(/^\/btw(\s+|$)/, "");
+  if (!question) {
+    const thread = sideThread(current.id);
+    showSideThread(thread);
+    thread.querySelector("input")!.focus();
+    return;
+  }
+  emptyPrompt();
+  if (attachedFiles().length > 0) footNote.textContent = "A quick question cannot take files along, so they are still here.";
+  void askOnTheSide(question);
+}
+
 /**
- * Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. The
+ * Asks a question on the side: the answer shows in the panel's Quick questions tab and is not added to the session. The
  * question looks like the user's messages in the conversation and the answer like the agent's replies.
  */
 async function askOnTheSide(question: string): Promise<void> {
@@ -3945,7 +3976,7 @@ async function askOnTheSide(question: string): Promise<void> {
   asked.append(bubble);
   entry.append(asked, thinking);
   thread.insertBefore(entry, thread.querySelector(".side-ask"));
-  openPanelTab({ id: "side", title: "Side questions", body: thread });
+  showSideThread(thread);
   if (bubble.clientHeight > LONG_SIDE_QUESTION_PX) asked.append(foldToggle(bubble));
   entry.scrollIntoView({ block: "nearest" });
   const answer = el("div", "msg assistant");
@@ -3994,7 +4025,7 @@ interface MenuCommand {
 }
 
 const KERFL_COMMANDS: MenuCommand[] = [
-  { name: "btw", argumentHint: "<question>", description: "Ask a side question; the answer stays out of the conversation" },
+  { name: "btw", argumentHint: "<question>", description: "Ask a quick question; the answer stays out of the conversation" },
   { name: "fork", argumentHint: "", description: "Copy this session into a new one" },
   { name: "terminal", argumentHint: "", description: "Open this session in the app's own terminal view" },
   { name: "rename", argumentHint: "[title]", description: "Rename this session" },
@@ -4356,12 +4387,8 @@ function attachmentStrip(attachments: Attachment[]): HTMLElement {
   return strip;
 }
 
-async function submitPrompt(): Promise<void> {
-  const text = promptEl.value.trim();
-  const files = attachedFiles();
-  if (!current || (!text && files.length === 0)) return;
-  const handled = files.length === 0 && runCommand(text);
-  if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
+/** Empties the message box once what was in it is on its way. */
+function emptyPrompt(): void {
   recallAt = -1;
   prepared.at = 0;
   promptEl.value = "";
@@ -4369,6 +4396,15 @@ async function submitPrompt(): Promise<void> {
   footNote.textContent = "";
   growPrompt();
   renderControls();
+}
+
+async function submitPrompt(): Promise<void> {
+  const text = promptEl.value.trim();
+  const files = attachedFiles();
+  if (!current || (!text && files.length === 0)) return;
+  const handled = files.length === 0 && runCommand(text);
+  if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
+  emptyPrompt();
   if (handled) return;
   toBottom();
   const sessionId = current.id;
@@ -4563,6 +4599,11 @@ promptEl.addEventListener("keydown", (event) => {
 });
 
 stopButton.addEventListener("click", stopTurn);
+quickButton.addEventListener("click", () => {
+  quickButton.classList.add("used");
+  askQuickly();
+});
+quickButton.addEventListener("pointerleave", () => quickButton.classList.remove("used"));
 suggestHint.addEventListener("mousedown", (event) => event.preventDefault());
 suggestHint.addEventListener("click", () => void acceptSuggestion());
 let lastScrollTop = 0;
@@ -4626,6 +4667,8 @@ document.addEventListener(
       stepSession(event.code === "BracketRight" ? 1 : -1);
     } else if (mod && event.shiftKey && key === "n") {
       showFolderDialog();
+    } else if (event.metaKey && event.shiftKey && key === "enter" && reportView.hidden && !(event.target as Element).closest?.(".side-ask, dialog")) {
+      askQuickly();
     } else if (mod && event.shiftKey) {
       handled = false;
     } else if (mod && key === "n") {
@@ -4653,8 +4696,8 @@ document.addEventListener(
   },
   true,
 );
-(window as { __kerflShortcut?: (key: string) => void }).__kerflShortcut = (key) =>
-  document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true }));
+(window as { __kerflShortcut?: (key: string, shiftKey?: boolean) => void }).__kerflShortcut = (key, shiftKey = false) =>
+  document.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, metaKey: true, bubbles: true, cancelable: true }));
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);

@@ -1549,6 +1549,77 @@ code {
   color: inherit;
 }
 
+.quick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 15px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.quick svg {
+  width: 17px;
+  height: 17px;
+}
+
+.quick:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.quick.named {
+  padding: 0 11px 0 8px;
+  background: var(--hover);
+  color: var(--text);
+}
+
+.quick:not(.named) .label {
+  display: none;
+}
+
+.quick-hint {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 5;
+  display: none;
+  width: 320px;
+  max-width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.quick-hint kbd {
+  margin-left: 4px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.quick-hint span {
+  color: var(--muted);
+}
+
+.quick:not(:disabled, .used):hover + .quick-hint,
+.quick:not(.used):focus-visible + .quick-hint {
+  display: block;
+}
+
 .round-button {
   display: inline-grid;
   place-items: center;

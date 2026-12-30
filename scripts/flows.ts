@@ -905,7 +905,7 @@ async function waits(kit: Kit): Promise<void> {
   await idle();
 
   await startAt("auto");
-  await waitsFor("a side question", "side-question", () => say("/btw short why"));
+  await waitsFor("a quick question", "side-question", () => say("/btw short why"));
   await startAt("auto");
   await waitsFor("a move to another account", "switch", () => page.selectOption("#account-select", "b"));
 
@@ -1359,8 +1359,8 @@ async function tasks(kit: Kit): Promise<void> {
   check("another click folds the note again", same(await wakeUps(), [["Wakes itself at …", label]]), await wakeUps());
 }
 
-/** Side questions: who said what, a long question that folds, and an answer that comes into view. */
-async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit): Promise<void> {
+/** Quick questions: from the box and its button and keys, who said what, a long question that folds, and an answer that comes into view. */
+async function side({ page, store, idOf, check, has, gone, run, open, say, claudes }: Kit): Promise<void> {
   await open("Small");
   const said = () => store.listMessages(idOf("Small")).length;
   const before = await said();
@@ -1381,7 +1381,7 @@ async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit
   await page.click("#toggle-panel");
   await gone("#panel");
   await say("/btw slowly, which is the short one?");
-  check("a side question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
+  check("a quick question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
   check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")));
   const [asked, answered] = [await looks(question), await looks(reply)];
   check("the question looks like the user's messages and the answer like the agent's replies", asked === (await looks("#transcript .msg.user > .bubble")) && answered === (await looks("#transcript .msg.assistant")) && asked !== answered, [asked, answered]);
@@ -1409,7 +1409,43 @@ async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit
   await page.route("**/side-question", (route: any) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "No usage left." }) }));
   await say("/btw one more");
   check("one that fails says why, and not as a reply of the agent", (await has(".side-entry:last-of-type .msg.system.error", "No usage left.")) && (await gone(reply)));
+  await page.unroute("**/side-question");
   check("nothing of it is added to the session", (await said()) === before);
+
+  const box = () => page.inputValue("#prompt");
+  const isIt = "Answered from this conversation within seconds, also while the agent works. It cannot use tools, and it stays out of the conversation.";
+  await gone("#quick-hint");
+  await page.hover("#quick");
+  check("the button beside Send says what a quick question is", await has("#quick-hint", isIt));
+  await page.mouse.move(700, 300);
+  await page.click("#quick");
+  check("with an empty box it shows where to ask one", (await gone("#quick-hint")) && (await run(() => document.activeElement?.closest(".side-ask") !== null)) && (await has(".side-thread .panel-empty", isIt)));
+
+  await say("long step 6");
+  await has(".tool", "Build everything");
+  check("while the agent works, an empty box keeps the button small", await gone("#quick .label"));
+  await page.fill("#prompt", "short, which file was it?");
+  check("with something in the box, the button says its name, beside Send", (await has("#quick .label", "Quick question")) && (await has("#send")));
+  const started = claudes().length;
+  await page.click("#quick");
+  const byClick = (await has(question, "short, which file was it?")) && (await has(reply, "A short answer."));
+  const atWork = async () => (await has(".working")) && !(await run(() => document.querySelector("#transcript")!.textContent!.includes("The build is done.")));
+  check("it asks what is in the box, and answers before the agent's step has ended", byClick && (await atWork()) && (await box()) === "", claudes(started));
+  await page.fill("#prompt", "short, and which folder?");
+  await page.press("#prompt", "Meta+Shift+Enter");
+  check("so do the keys", (await has(question, "short, and which folder?")) && (await has(reply, "A short answer.")) && (await atWork()) && (await box()) === "");
+  await page.fill("#prompt", "short, from the menu");
+  await run(() => (window as unknown as { __kerflShortcut(key: string, shift: boolean): void }).__kerflShortcut("Enter", true));
+  check("and the item in the Mac app's menu", (await has(question, "short, from the menu")) && (await has(reply, "A short answer.")));
+  await has(".msg.assistant", "The build is done.");
+  await gone(".working");
+  check("the turn went on, and the conversation has only its own message and answer", (await said()) === before + 2, (await said()) - before);
+
+  await page.setInputFiles("#attach-input", { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await has("#attached", "shot.png");
+  await page.fill("#prompt", "/btw short, with a file");
+  await page.click("#quick");
+  check("a file stays in the box, which says so, and a typed /btw is not part of the question", (await has("#foot-note", "cannot take files")) && (await has("#attached", "shot.png")) && (await has(question)) && (await page.locator(question).textContent()) === "short, with a file");
 }
 
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */

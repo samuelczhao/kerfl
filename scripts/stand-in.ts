@@ -154,6 +154,8 @@ export function seed(): void {
  * "needs aws" runs a command that finds that the AWS sign-in has run out. "use apps" asks for two desktop apps.
  * "spend it all" is turned away as a gateway without credit left does it.
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
+ * "long step 5" runs a command for 5 seconds. Messages that come meanwhile are read when it ends, in the same answer, unless
+ * they are taken back; one that is to be read at once stops the command, and is answered next.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
@@ -182,15 +184,33 @@ let answered = false;
 process.on("SIGTERM", () => { note("stopped"); process.exit(143); });
 const long = ${JSON.stringify(Array.from({ length: 7 }, (_, i) => reply(i * 6)).join("\n\n"))};
 const delta = (text) => out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
-const answer = async (line) => {
-  const { uuid, message } = JSON.parse(line);
+/** The messages that have come and were not read yet, and what ends the command that runs now. */
+const waiting = [];
+let stopStep = () => {};
+const read = ({ uuid, message }) => out({ type: "user", isReplay: true, uuid, message });
+/** What Claude Code answers KerfL itself, also in the middle of a turn. */
+const control = ({ request_id, request }) => {
+  const respond = (response) => out({ type: "control_response", response: { subtype: "success", request_id, response } });
+  const at = waiting.findIndex(({ uuid }) => uuid === request.message_uuid);
+  if (request.subtype === "cancel_async_message") {
+    if (at !== -1) waiting.splice(at, 1);
+    respond({ cancelled: at !== -1 });
+  } else if (request.subtype === "interrupt" && request.send_now) {
+    respond({ send_now: at === -1 ? "nothing_waiting" : "stopped" });
+    if (at !== -1) stopStep();
+  } else respond({});
+};
+const answer = async () => {
+  if (waiting.length === 0) return;
+  const { uuid, message } = waiting.shift();
   answered = true;
   note("answer");
-  out({ type: "system", subtype: "init" });
-  out({ type: "user", isReplay: true, uuid, message });
+  out({ type: "system", subtype: "init", capabilities: ["interrupt_send_now_v1"] });
+  read({ uuid, message });
   const usage = { input_tokens: 1000, output_tokens: 10 };
   let text = "ok";
-  const said = JSON.stringify(message.content);
+  // A side question comes after what its session said meanwhile, which is not what is asked.
+  const said = JSON.stringify(message.content).split("[Side question from the user").at(-1);
   linger ||= said.includes("linger");
   const news = said.match(/tell (\\w+)/);
   if (news) await callTool("notify", { message: "Told " + news[1] });
@@ -210,7 +230,20 @@ const answer = async (line) => {
     out({ type: "result", subtype: "success", is_error: true, api_error_status: 402, result: "API Error: 402 Insufficient credits." });
     return;
   }
-  if (/ask me|ask to edit/.test(said)) {
+  const step = said.match(/long step (\\d+)/);
+  if (step) {
+    const id = "step" + crypto.randomUUID();
+    out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id, name: "Bash", input: { command: "make all", description: "Build everything" } }] } });
+    const ended = await Promise.race([Bun.sleep(step[1] * 1000).then(() => "built"), new Promise((stop) => (stopStep = () => stop("stopped")))]);
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: ended === "stopped", content: ended }] } });
+    if (ended === "stopped") {
+      out({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_tools" });
+      return;
+    }
+    const meanwhile = waiting.splice(0);
+    meanwhile.forEach(read);
+    text = ["The build is done.", ...meanwhile.map(({ message }) => "Also read: " + message.content)].join("\\n\\n");
+  } else if (/ask me|ask to edit/.test(said)) {
     const [name, input] = said.includes("ask me") ? ["Bash", { command: "touch approved.txt", description: "Touch a file" }] : ["Edit", { file_path: "approved.txt", old_string: "a", new_string: "b" }];
     out({ type: "assistant", message: { model: "opus", usage, content: [{ type: "tool_use", id: "ask1", name, input }] } });
     const answer = await callTool("approve", { tool_name: name, input, tool_use_id: "ask1" });
@@ -236,7 +269,7 @@ const answer = async (line) => {
       out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" + i + process.pid, content: "done " + i }] } });
     }
   } else {
-    const reply = String(message.content).match(/short|linger/) ? "A short answer." : long;
+    const reply = said.match(/short|linger/) ? "A short answer." : long;
     text = "";
     for (let at = 0, n = 0; at < reply.length; at += 18, n++) {
       const part = reply.slice(at, at + 18) + (n % 8 === 0 ? " at" + Date.now() + " " : "");
@@ -253,7 +286,15 @@ let buffer = "";
 let turn = Promise.resolve();
 for await (const chunk of process.stdin) {
   buffer += chunk;
-  for (let at = buffer.indexOf("\\n"); at !== -1; at = buffer.indexOf("\\n")) { { const line = buffer.slice(0, at); turn = turn.then(() => answer(line)); } buffer = buffer.slice(at + 1); }
+  for (let at = buffer.indexOf("\\n"); at !== -1; at = buffer.indexOf("\\n")) {
+    const sent = JSON.parse(buffer.slice(0, at));
+    buffer = buffer.slice(at + 1);
+    if (sent.type === "control_request") control(sent);
+    else {
+      waiting.push(sent);
+      turn = turn.then(answer);
+    }
+  }
 }
 await turn;
 if (linger) await Bun.sleep(2500);

@@ -263,11 +263,13 @@ the checks, the conventions, and how to send a change.
 - **Context**: the ring under the message box shows how full the conversation is, measured against the point where
   Claude Code or Codex compacts it by itself.
 - **Stop**: the button in the message box, Esc, or `/stop`.
-- **Side question**: `/btw your question`, also while a turn is running. The answer opens in the side panel's
-  Side questions tab, where you can ask the next one, and is not added to the session. Your question has a bubble there, as
-  your messages in the conversation do, and the answer stands below it like a reply. A question of more than about six lines
-  folds, so that its answer stays in sight; **Show more** opens it. Claude answers from a fork of its own conversation, in
-  plan mode.
+- **Quick question**: the lightning button beside Send, ⌘ ⇧ Enter, or `/btw your question`. It asks what is in the message box
+  on the side: the answer comes from what the conversation already holds, within seconds, also while the agent is in the middle
+  of a long step. It cannot use tools, and neither the question nor the answer is added to the session. The answer opens in the
+  side panel's Quick questions tab, where you can ask the next one; with an empty box the button and the keys take you there.
+  Your question has a bubble there, as your messages in the conversation do, and the answer stands below it like a reply. A
+  question of more than about six lines folds, so that its answer stays in sight; **Show more** opens it. Files in the message
+  box are not sent along. Claude answers from a fork of its own conversation, in plan mode.
 - **Fork**: the fork button, or `/fork`. The copy has the whole transcript and carries on separately; Claude
   forks its native conversation (`--fork-session`), Codex starts the copy from the transcript.
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where
@@ -277,7 +279,7 @@ the checks, the conventions, and how to send a change.
   for your next message ahead of time: when you make a session, when a turn ends in the session you are looking at, when
   you click into the message box, and when you type. Your message then goes to the process that waits. Where none
   waits, a turn in a conversation that goes on waits 6 seconds at most for your own tool servers, not the 30 a server
-  that hangs would cost; a new session's first turn and a side question do not wait for them at all. A server that
+  that hangs would cost; a new session's first turn and a quick question do not wait for them at all. A server that
   comes late connects while the agent works, and its tools are there from then on.
   There is one at most, for five minutes. It is not used when the turn needs another model, effort, access level or
   account by then, or when the conversation was carried on elsewhere. On a Mac at its limit only typing starts one.

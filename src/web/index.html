@@ -85,6 +85,8 @@
               <input id="attach-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" multiple hidden />
               <button id="attach" class="icon-button" type="button" title="Attach images or PDFs (or paste or drop them)" data-icon="paperclip" disabled></button>
               <button id="mic" class="icon-button" type="button" title="Dictate" data-icon="mic" disabled></button>
+              <button id="quick" class="quick" type="button" aria-label="Ask as a quick question" aria-describedby="quick-hint" data-icon="bolt" disabled><span class="label">Quick question</span></button>
+              <p id="quick-hint" class="quick-hint" role="tooltip"><strong>Quick question</strong> <kbd>⌘ ⇧ Enter</kbd><br /><span id="quick-is"></span></p>
               <button id="stop" class="round-button" type="button" title="Stop (Esc)" data-icon="stop" hidden></button>
               <button id="send" class="round-button" type="submit" title="Send (Enter)" data-icon="arrow-up" disabled></button>
             </div>
@@ -152,6 +154,7 @@
       <dl class="keys">
         <dt>Enter</dt><dd>Send, or queue while it works</dd>
         <dt>Shift Enter</dt><dd>New line</dd>
+        <dt>⌘ ⇧ Enter</dt><dd>Ask as a quick question, also while it works</dd>
         <dt>Esc</dt><dd>Stop the turn</dd>
         <dt>↑ &nbsp;/&nbsp; ↓</dt><dd>Earlier messages, in an empty box</dd>
         <dt>⇧ Tab</dt><dd>Next mode: ask first, edit freely, plan first, auto</dd>
