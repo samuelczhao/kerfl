@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import type { CardEnding, CardRecord } from "./cards.ts";
 import type { SignInNotice } from "./sign-ins.ts";
-import { readTodos, withSince } from "./todos.ts";
+import { newToLead, readTodos, withSince } from "./todos.ts";
 import type {
   Access,
   Attachment,
@@ -272,10 +272,13 @@ export class Store {
     return readTodos(row.todos, row.updated_at).map((item) => (item.status === "needs_user" && item.askedAfter === undefined ? { ...item, askedAfter: this.lastSeqAt(id, item.since) } : item));
   }
 
-  /** What on a session's list needs the user and its lead was not told of. From then on it counts as told. */
+  /**
+   * What on a session's list needs the user and its lead does not know as it is: items it was not told of, and those that
+   * carry something else than what it was told, which have that in `leadTold`. From then on they count as told.
+   */
   takeForLead(id: string): TodoItem[] {
     const items = this.getTodos(id);
-    const untold = items.filter((item) => item.status === "needs_user" && !item.leadTold);
+    const untold = items.filter(newToLead);
     if (untold.length > 0) this.keepTodos(id, items.map((item) => (untold.includes(item) ? { ...item, leadTold: true } : item)));
     return untold;
   }

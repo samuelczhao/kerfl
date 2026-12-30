@@ -24,7 +24,7 @@ import { hideSecretsIn, namesSecrets, withSecrets } from "./secrets.ts";
 import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
-import { carriedOver, forUserInWords } from "./todos.ts";
+import { carriedOver, forUserInWords, newToLead } from "./todos.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
 import { FOLDER_REMOVED, worktreeBranch, Worktrees, type ArchivedWorktrees, type Removal } from "./worktrees.ts";
 import type {
@@ -284,6 +284,10 @@ function wantedOfUser(request: ApprovalRequest): string {
 /** Ends what a lead is told of a sub-session's list, so that the user is asked once and where they look first. */
 const ANSWER_OR_PASS_ON =
   "Answer it with send_message if the user has already settled it or left it to you. Else put it on your own list as needs_user with the same detail, links, files and answers, and pass the user's answer on.";
+
+/** Ends what a lead is told of an item it already has, so that its own list does not get a second one beside the old. */
+const UPDATE_YOUR_OWN =
+  "What you put on your own list for this, change there to the same detail, links, files and answers; do not add a second item. If the user has already settled it as it is now, or left it to you, answer it with send_message instead.";
 
 /** Ends each notice to a lead that its sub-session waits on the user. */
 const LEAVE_IT_RUNNING = "It is not stuck: only the user can answer that, in KerfL, and its turn goes on once they do. Leave it running.]";
@@ -708,7 +712,7 @@ export class Engine {
     const items = this.store.setTodos(sessionId, steps);
     this.emit(sessionId, { kind: "todos", items });
     this.changed();
-    if (!session.parentId || !items.some((item) => item.status === "needs_user" && !item.leadTold)) return;
+    if (!session.parentId || !items.some(newToLead)) return;
     if (!this.isRunning(sessionId)) this.tellLeadForUser(session);
     else if (!this.heldForLead.has(sessionId)) this.heldForLead.set(sessionId, Date.now());
   }
@@ -1163,13 +1167,19 @@ export class Engine {
   }
 
   /**
-   * What a sub-session has put on its list for the user that its lead does not know yet, in words, or null when there is
-   * nothing. The lead counts as told of it from then on.
+   * What a sub-session has put on its list for the user that its lead does not know yet, and what it changed about items
+   * the lead was told of, in words, or null when there is nothing. The lead counts as told of it from then on.
    */
   private newForLead({ id, parentId, reviewOf }: Session): string | null {
     this.heldForLead.delete(id);
     const items = parentId && !reviewOf ? this.store.takeForLead(id) : [];
-    return items.length > 0 ? `has put this on its to-do list for the user:\n${forUserInWords(items)}\n${ANSWER_OR_PASS_ON}` : null;
+    const added = items.filter((item) => !item.leadTold);
+    const changed = items.filter((item) => item.leadTold);
+    const news = [
+      ...(added.length > 0 ? [`has put this on its to-do list for the user:\n${forUserInWords(added)}\n${ANSWER_OR_PASS_ON}`] : []),
+      ...(changed.length > 0 ? [`has changed ${changed.length === 1 ? "an item" : `${changed.length} items`} on its to-do list for the user that you were already told of. In full, as ${changed.length === 1 ? "it is" : "they are"} now:\n${forUserInWords(changed)}\n${UPDATE_YOUR_OWN}`] : []),
+    ];
+    return news.length > 0 ? news.join("\n\nIt also ") : null;
   }
 
   /** Tells a sub-session's lead what is new on its list for the user, when that did not go with a report. */

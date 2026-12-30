@@ -181,7 +181,7 @@ test("a sub-session that works on tells its lead within a minute or so what it h
   ctx.pass(1);
   expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
   expect(ctx.notes(ctx.lead.id)[0]).toStartWith(`[From KerfL: your sub-session "Audit" (${ctx.sub.id}) has put this on its to-do list for the user:\n${FOR_USER_LINES}\n`);
-  await ctx.tool(ctx.sub.id, "update_todos", { items: [{ ...FOR_USER, detail: "Green or blue?" }, { text: "Print it", status: "in_progress" }] });
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER, { text: "Print it", status: "in_progress" }] });
   ctx.pass(5);
   expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
   await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER, { ...FOR_USER, text: "Pick the paper" }] });
@@ -189,6 +189,61 @@ test("a sub-session that works on tells its lead within a minute or so what it h
   expect(ctx.notes(ctx.lead.id)).toHaveLength(2);
   expect(ctx.notes(ctx.lead.id)[1]).toContain("- Pick the paper");
   expect(ctx.notes(ctx.lead.id)[1]).not.toContain("- Pick a cover");
+});
+
+const CHANGES = {
+  detail: { change: { detail: "Green or blue? I now recommend blue." }, line: "  detail: Green or blue? I now recommend blue." },
+  links: { change: { links: [{ label: "The new preview", url: "https://b.example/" }] }, line: "  link: The new preview: https://b.example/" },
+  files: { change: { files: [join(folder, "second.md")] }, line: "/second.md" },
+  answers: { change: { answers: ["Blue", "Neither"] }, line: "  answers: “Blue”, “Neither”" },
+};
+
+test.each(Object.entries(CHANGES))("a lead is told once more, in full and as a change, when an item it knows gets other %s", async (_, { change, line }) => {
+  const ctx = await working();
+  for (const name of ["first.md", "second.md"]) writeFileSync(join(folder, name), "# Covers");
+  const item = { ...FOR_USER, files: [join(folder, "first.md")] };
+  const send = (...items: object[]) => ctx.tool(ctx.sub.id, "update_todos", { items });
+  await send(item);
+  ctx.pass(2);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
+
+  await send({ ...item, ...change }, { text: "Print it", status: "in_progress" });
+  ctx.pass(2);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(2);
+  const told = ctx.notes(ctx.lead.id)[1]!;
+  expect(told).toStartWith(`[From KerfL: your sub-session "Audit" (${ctx.sub.id}) has changed an item on its to-do list for the user that you were already told of. In full, as it is now:\n- Pick a cover\n  detail: `);
+  expect(told).toContain(line);
+  for (const part of ["  detail: ", "  link: ", "  file: ", "  answers: "]) expect(told.split(part)).toHaveLength(2);
+  expect(told).toContain("do not add a second item");
+  expect(told).not.toContain("has put this on");
+
+  await send({ ...item, ...change }, { text: "Print it", status: "done" });
+  ctx.pass(5);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(2);
+});
+
+test("a new item and a changed one reach the lead in one message, each as what it is", async () => {
+  const ctx = await working();
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER] });
+  ctx.pass(2);
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [{ ...FOR_USER, detail: "Blue it is?" }, { text: "Pick the paper", status: "needs_user", detail: "Matt or glossy?" }] });
+  ctx.pass(2);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(2);
+  const [added, changed] = ctx.notes(ctx.lead.id)[1]!.split("It also has changed an item");
+  expect(added).toContain("has put this on its to-do list for the user:\n- Pick the paper\n  detail: Matt or glossy?");
+  expect(added).not.toContain("- Pick a cover");
+  expect(changed).toContain("- Pick a cover\n  detail: Blue it is?");
+  expect(changed).not.toContain("- Pick the paper");
+});
+
+test("a change that a sub-session takes back before its lead heard of it is not passed on", async () => {
+  const ctx = await working();
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER] });
+  ctx.pass(2);
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [{ ...FOR_USER, detail: "Blue it is?" }] });
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER] });
+  ctx.pass(5);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
 });
 
 test("what a sub-session took off its list before its lead heard of it is not passed on", async () => {
