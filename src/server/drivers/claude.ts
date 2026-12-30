@@ -468,7 +468,7 @@ export class ClaudeStream {
         if (event.origin?.kind === "task-notification") {
           this.finishedMidAnswer = false;
           this.onMoreNews();
-        } else this.taken++;
+        } else if (!event.local_command_run) this.taken++; // A command such as /compact is echoed twice: this one is what it printed.
         this.backToWork();
       }
     } else if (event.type === "user") {

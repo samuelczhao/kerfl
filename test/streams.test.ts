@@ -599,6 +599,23 @@ test("a reply handler gets no empty part, and a failed turn's text stays with it
   expect(stream.text).toBe("Partway");
 });
 
+test("Claude: a message sent while /compact runs is still to be read when that ends, though the command is echoed twice", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "system", subtype: "status", status: "compacting" });
+  stream.noteSent();
+  line({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 27403, post_tokens: 4438 } });
+  line({ type: "user", isReplay: true, local_command_run: { command: "compact", args: "" }, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
+  line({ type: "user", isReplay: true, message: { role: "user", content: "<command-name>/compact</command-name>" } });
+  line({ type: "result", subtype: "success", is_error: false, result: "" });
+  expect([stream.unread, inputEnded, stream.done]).toEqual([1, 0, false]);
+
+  line({ type: "user", isReplay: true, message: { role: "user", content: "What is 2+2?" } });
+  line({ type: "result", subtype: "success", is_error: false, result: "4" });
+  expect([stream.unread, inputEnded, stream.done]).toEqual([0, 1, true]);
+});
+
 test("Claude: a request the account turns away ends the turn at once, whatever background tasks are running", () => {
   const events: AgentEvent[] = [];
   let inputEnded = 0;
