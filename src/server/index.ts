@@ -21,6 +21,7 @@ import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
 import { READ_FLAG, readOnePage } from "./page-read.ts";
 import { PageReader } from "./page-reader.ts";
+import { PERMISSION_ACTIONS, Permissions, permissionViews } from "./permissions.ts";
 import { previewFile, previewHeaders } from "./preview.ts";
 import { bashHookReply } from "./real-paths.ts";
 import { SignIns, signInViews } from "./sign-ins.ts";
@@ -44,11 +45,18 @@ if (await fetch(`http://127.0.0.1:${port}/api/state`, { signal: AbortSignal.time
   console.error(`Another KerfL is already running on port ${port}, so this one is stopping.`);
   process.exit(0);
 }
+const screenHelper = new ScreenHelper();
+const permissions = new Permissions(store, {
+  tell: (sessionId, text) => engine.tell(sessionId, text),
+  renew: () => screenHelper.renew(),
+  changed: () => engine.notifyChanged(),
+});
 const computer = new Computer(
-  new ScreenHelper(),
+  screenHelper,
   store,
   (sessionId, tool, ask, signal) => engine.requestApproval(sessionId, tool, {}, signal, { ask }),
   (sessionId) => store.requireSession(sessionId).access,
+  permissions,
 );
 const shells = new Terminals();
 const worktreeRoot = join(kerflHome(), "worktrees");
@@ -83,6 +91,7 @@ const engine = new Engine(store, config, drivers, {
   chrome: new ChromeLogins(config.accounts),
   notices,
   signIns,
+  permissions,
   notifyUrl: (sessionId) => `http://127.0.0.1:${port}/api/sessions/${sessionId}/notify`,
   shell: {
     read: (sessionId, lines) => {
@@ -243,6 +252,11 @@ setInterval(() => {
     console.error("Could not look after the sign-ins:", error);
   }
   try {
+    permissions.look();
+  } catch (error) {
+    console.error("Could not look after the macOS permissions:", error);
+  }
+  try {
     if (Date.now() - tidiedAt >= TIDY_EVERY_MS) {
       tidiedAt = Date.now();
       tidySubSessions(store, engine);
@@ -359,6 +373,7 @@ const server = Bun.serve({
         const imported = store.importedUntilTimes();
         const wakeUps = store.listWakeUps();
         const forUser = store.todosForUser();
+        const missing = permissionViews(store);
         return json({
           accounts: engine.accounts(),
           vendors: Object.keys(drivers),
@@ -375,13 +390,14 @@ const server = Bun.serve({
               usageWait: engine.usageWait(session.id),
               wakeUps: wakeUps.filter((wakeUp) => wakeUp.sessionId === session.id),
               notice: notices.latest(session.id),
-              forUser: (forUser.get(session.id) ?? []).map((item) => item.text),
+              forUser: [...missing.filter((notice) => notice.sessions.includes(session.id)), ...(forUser.get(session.id) ?? [])].map((item) => item.text),
             };
           }),
           home: homedir(),
           worktreeRoot,
           notificationsBlocked: notices.blocked,
           signIns: signInViews(store),
+          permissions: missing,
           awake: awake.line,
         });
       }),
@@ -404,6 +420,21 @@ const server = Bun.serve({
         guardWrite(request);
         const removals = await engine.sweepArchivedWorktrees();
         return json({ removed: removals.filter(({ reason }) => reason === null).map(({ path }) => path), kept: removals.filter(({ reason }) => reason !== null) });
+      }),
+    },
+
+    /**
+     * What the buttons of a missing macOS permission do: "repair" removes what macOS has on record for KerfL Screen and that
+     * permission and has it ask again, and "settings" opens System Settings at the switch.
+     */
+    "/api/permissions/:permission": {
+      POST: handle(async (request) => {
+        const { action } = await body(request);
+        const { permission } = request.params;
+        if (permission !== "screen" && permission !== "accessibility") throw new HttpError(400, "Unknown permission.");
+        if (!(PERMISSION_ACTIONS as readonly unknown[]).includes(action)) throw new HttpError(400, "Unknown action.");
+        await (action === "repair" ? permissions.repair(permission) : permissions.openSettings(permission));
+        return json({ ok: true });
       }),
     },
 

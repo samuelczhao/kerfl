@@ -1,7 +1,8 @@
 /**
  * Compiles KerfL Screen and a small app, and opens and quits that app while the helper runs. Both have ids of their own
- * and live in the temp folder, so KerfL Screen's macOS permissions are not touched. The helper is never told to ask for
- * permissions, so nothing pops up; without them it cannot read an app's text, so a stand-in answers that one request.
+ * and live in the temp folder, so KerfL Screen's macOS permissions are not touched. The helper is only ever told to do what
+ * needs no permission, so nothing pops up and it gets no row in the privacy lists of whoever runs the tests. Reading an app's
+ * text needs one, so a stand-in answers that. Should macOS list the helper all the same, its name says that it is a test's.
  *
  * The app has no window and opens behind the others, so only its Dock icon shows for a moment. The same program is also
  * started from outside an app, as a program without a bundle id. None of them is signed by a developer. The test of the front app
@@ -76,12 +77,15 @@ async function buildApp(app: string, info: string, source: string, program: stri
   await run("codesign", "--force", "--sign", "-", app);
 }
 
+/** What the helper does without a permission: it neither looks into an app nor acts in one. macOS lists an app that tries. */
+const NEEDS_NO_PERMISSION = new Set(["apps", "installed", "open", "front"]);
+
 /** The real helper, except that reading an app's text, which needs a permission, only says which process it was for. */
 class HelperWithoutPermissions implements ScreenPort {
-  readonly helper = new ScreenHelper(() => helperProgram);
+  readonly helper = new ScreenHelper(() => helperProgram, async () => true);
   async call(op: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<any> {
     if (op === "read") return { text: `text of process ${args.pid}`, elements: 1, truncated: false };
-    if (op === "request_permissions") throw new Error("This test must not make macOS ask the user for a permission.");
+    if (!NEEDS_NO_PERMISSION.has(op)) throw new Error(`This test must not have the helper do "${op}": macOS would list it under its privacy settings, or ask the user.`);
     return this.helper.call(op, args, timeoutMs);
   }
   stop(): void {
@@ -90,7 +94,7 @@ class HelperWithoutPermissions implements ScreenPort {
 }
 
 const screen = new HelperWithoutPermissions();
-const computer = new Computer(screen, new Store(":memory:"), async () => ({ behavior: "allow" }), () => "full");
+const computer = new Computer(screen, new Store(":memory:"), async () => ({ behavior: "allow" }), () => "full", { failed: async () => "A permission is missing." });
 
 async function use(tool: string, args: Record<string, unknown> = {}): Promise<string> {
   const reply = await computer.call("s1", tool, args);
@@ -135,7 +139,7 @@ beforeAll(async () => {
   if (!onMac) return;
   const laterSource = join(folder, "later.swift");
   writeFileSync(laterSource, LATER_SOURCE);
-  const helperInfo = readFileSync(join(mac, "ScreenInfo.plist"), "utf8").replace("app.kerfl.screen", "app.kerfl.screen.test");
+  const helperInfo = readFileSync(join(mac, "ScreenInfo.plist"), "utf8").replace("app.kerfl.screen", "app.kerfl.screen.test").replaceAll("KerfL Screen", "KerfL Test Helper (safe to remove)");
   await Promise.all([
     buildApp(helperApp, helperInfo, join(mac, "screen-helper.swift"), helperProgram),
     buildApp(laterApp, LATER_INFO, laterSource, join(laterApp, "Contents", "MacOS", "later")),

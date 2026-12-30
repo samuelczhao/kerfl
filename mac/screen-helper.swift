@@ -6,7 +6,9 @@ import ScreenCaptureKit
 
 /// KerfL Screen: the engine's hands and eyes on this Mac. It reads one JSON request per line on stdin and writes
 /// one JSON reply per line on stdout, so only the process that started it can use it. macOS grants Screen Recording
-/// and Accessibility to this app on its own, so the grants survive rebuilds of KerfL itself.
+/// and Accessibility to this app on its own, so the grants survive rebuilds of KerfL itself. For that it has to be
+/// installed outside KerfL.app: for Screen Recording macOS goes by the outermost app around a program, and for
+/// Accessibility by the program's own, so inside KerfL.app the two would be filed under two different apps.
 
 let ownEnv = "KERFL_SCREEN_OWN"
 
@@ -57,13 +59,31 @@ func reply(_ id: Any, _ result: Result<[String: Any], Error>) {
 
 // MARK: Permissions and apps
 
-func permissions() -> [String: Any] {
-    ["screen": CGPreflightScreenCaptureAccess(), "accessibility": AXIsProcessTrusted()]
+/// How macOS answers for one of its permissions: "granted", "refused" while it is switched off, and "unknown" when it has
+/// no answer that counts. That is so before it was ever asked, and also when what it has on record is for a build with
+/// another signature. Only a private call tells the last two from "refused"; without it that is "unknown" as well.
+/// It asks nothing of the user and leaves no row in System Settings.
+func standing(_ service: String, isAllowed: Bool) -> String {
+    if isAllowed { return "granted" }
+    typealias Preflight = @convention(c) (CFString, CFDictionary?) -> Int32
+    guard let tcc = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_LAZY), let symbol = dlsym(tcc, "TCCAccessPreflight") else { return "unknown" }
+    return unsafeBitCast(symbol, to: Preflight.self)(service as CFString, nil) == 1 ? "refused" : "unknown"
 }
 
-func askForPermissions() -> [String: Any] {
-    if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-    if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+func permissions() -> [String: Any] {
+    [
+        "screen": standing("kTCCServiceScreenCapture", isAllowed: CGPreflightScreenCaptureAccess()),
+        "accessibility": standing("kTCCServiceAccessibility", isAllowed: AXIsProcessTrusted()),
+    ]
+}
+
+/// Has macOS ask the user for one permission, in a window of its own. macOS does so only while its answer is "unknown".
+func askFor(_ permission: String) throws -> [String: Any] {
+    switch permission {
+    case "screen": _ = CGRequestScreenCaptureAccess()
+    case "accessibility": _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    default: throw Failure("Unknown permission: \(permission)")
+    }
     return permissions()
 }
 
@@ -490,7 +510,7 @@ func handle(_ request: [String: Any]) {
         done(Result {
             switch op {
             case "status": return permissions()
-            case "request_permissions": return DispatchQueue.main.sync { askForPermissions() }
+            case "ask": return try DispatchQueue.main.sync { try askFor(request["permission"] as? String ?? "") }
             case "apps": return runningApps()
             case "installed": return try installedInfo(request["app"] as? String ?? "")
             case "windows": return ["windows": appWindows(try pidOf(request))]

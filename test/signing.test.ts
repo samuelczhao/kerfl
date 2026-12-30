@@ -4,9 +4,10 @@
  * and macOS asks nothing.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isOwnScreenHelper } from "../src/server/computer.ts";
 
 const onMac = process.platform === "darwin";
 const folder = mkdtempSync(join(tmpdir(), "kerfl-signing-test-"));
@@ -84,10 +85,15 @@ test.if(onMac)("making the identity again keeps the one there is", () => {
   expect(run(["security", "find-identity", "-p", "codesigning", keychain]).stdout).toBe(before);
 });
 
-test.if(onMac)("KerfL Screen is signed by the next build when its signature was refused in this one", () => {
+/** Where `buildApp` installs, and a file that has codesign refuse while it is there. */
+const installed = join(folder, "installed", "KerfL.app");
+const screen = join(folder, "installed", "KerfL Screen.app");
+const refuse = join(folder, "refuse");
+
+/** Runs the real build with stand-ins for the compilers. */
+function buildApp(env: Record<string, string> = {}) {
   const bin = join(folder, "bin");
-  const refuse = join(folder, "refuse");
-  mkdirSync(bin);
+  mkdirSync(bin, { recursive: true });
   const standIn = (program: string, script: string) => {
     writeFileSync(join(bin, program), `#!/bin/bash\n${script}\n`);
     chmodSync(join(bin, program), 0o755);
@@ -96,17 +102,64 @@ test.if(onMac)("KerfL Screen is signed by the next build when its signature was 
   const compile = `while [ $# -gt 1 ]; do case "$1" in -o|--outfile) cp /usr/bin/true "$2" ;; esac; shift; done`;
   for (const program of ["bun", "swiftc", "iconutil"]) standIn(program, compile);
   standIn("codesign", `if [ -e "${refuse}" ]; then echo "errSecInternalComponent" >&2; exit 1; fi\nexec /usr/bin/codesign "$@"`);
-  const installed = join(folder, "installed", "KerfL.app");
-  const buildApp = () =>
-    run(["bash", "scripts/build-app.sh"], { PATH: `${bin}:${process.env.PATH}`, KERFL_APP_DIR: join(folder, "installed") });
+  return run(["bash", "scripts/build-app.sh"], { PATH: `${bin}:${process.env.PATH}`, KERFL_APP_DIR: join(folder, "installed"), ...env });
+}
 
+/** Whether the engine in the installed KerfL.app would start the installed KerfL Screen. */
+const isOwn = () => isOwnScreenHelper(join(screen, "Contents", "MacOS", "kerfl-screen"), [join(installed, "Contents", "Resources")]);
+
+test.if(onMac)("KerfL Screen is signed by the next build when its signature was refused in this one", () => {
   writeFileSync(refuse, "");
   expect(buildApp().exitCode).not.toBe(0);
   expect(existsSync(installed)).toBe(false);
 
   rmSync(refuse);
   expect(buildApp().exitCode).toBe(0);
-  const screen = join(installed, "Contents", "Helpers", "KerfL Screen.app");
+  // Beside KerfL.app and not in it, or macOS would file Screen Recording under KerfL and Accessibility under KerfL Screen.
+  expect(existsSync(join(installed, "Contents", "Helpers"))).toBe(false);
   expect(run(["codesign", "-d", "-r-", screen]).stdout).toContain('identifier "app.kerfl.screen" and certificate');
   expect(run(["codesign", "--verify", "--strict", screen]).exitCode).toBe(0);
 });
+
+test.if(onMac)("the engine starts only the KerfL Screen that was built with it, and the next build puts that one back", async () => {
+  expect(buildApp().exitCode).toBe(0);
+  expect(await isOwn()).toBe(true);
+
+  // Another program under the same id, and the right one with a file changed.
+  const program = join(screen, "Contents", "MacOS", "kerfl-screen");
+  cpSync("/usr/bin/false", program);
+  run(["codesign", "--force", "--sign", "-", "--identifier", "app.kerfl.screen", screen]);
+  expect(run(["codesign", "--verify", screen]).exitCode).toBe(0);
+  expect(await isOwn()).toBe(false);
+  expect(buildApp().exitCode).toBe(0);
+  expect(await isOwn()).toBe(true);
+  writeFileSync(join(screen, "Contents", "Resources", "KerfL.icns"), "changed");
+  expect(await isOwn()).toBe(false);
+  expect(buildApp().exitCode).toBe(0);
+  expect(await isOwn()).toBe(true);
+
+  // Without the word of a KerfL.app there is nothing to go by.
+  expect(await isOwnScreenHelper(program, [join(folder, "nowhere")])).toBe(false);
+}, 30_000);
+
+test.if(onMac)("a build replaces the installed KerfL Screen when it changed, and only then", async () => {
+  expect(buildApp().exitCode).toBe(0);
+  const requirement = run(["codesign", "-d", "-r-", screen]).stdout;
+  const before = statSync(screen).ino;
+  expect(buildApp().exitCode).toBe(0);
+  expect(statSync(screen).ino).toBe(before);
+
+  const info = join(folder, "mac", "ScreenInfo.plist");
+  writeFileSync(info, readFileSync(info, "utf8").replace("</dict>", "<key>KerfLTest</key><string>newer</string></dict>"));
+  expect(buildApp().exitCode).toBe(0);
+  expect(readFileSync(join(screen, "Contents", "Info.plist"), "utf8")).toContain("newer");
+  expect(existsSync(`${screen}.new`)).toBe(false);
+  expect(await isOwn()).toBe(true);
+  // The same to macOS as before, so what the user allowed goes on to count.
+  expect(run(["codesign", "-d", "-r-", screen]).stdout).toBe(requirement);
+
+  // Signed ad hoc it is this one build that counts, for the engine too.
+  expect(buildApp({ KERFL_SIGN_IDENTITY: "-" }).exitCode).toBe(0);
+  expect(readFileSync(join(installed, "Contents", "Resources", "kerfl-screen.requirement"), "utf8")).toMatch(/^cdhash H"/);
+  expect(await isOwn()).toBe(true);
+}, 30_000);

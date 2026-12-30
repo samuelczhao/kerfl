@@ -7,6 +7,7 @@ import { Engine, PROPOSAL_LIFETIME_MS, type ChildRequest, type EngineOptions, ty
 import { addWorktree, removeWorktree } from "../src/server/git.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { morningReport } from "../src/server/morning-report.ts";
+import { type Answer, Permissions, type PrivacyPort } from "../src/server/permissions.ts";
 import { Store } from "../src/server/store.ts";
 import { TIDY_AFTER_MS, tidySubSessions, type TidyEngine } from "../src/server/tidy.ts";
 import type { Driver, FinishLine, QueuedMessage, SessionItemBody, TurnRequest, TurnResult } from "../src/server/types.ts";
@@ -142,6 +143,11 @@ const KEPT_BY: Record<string, (ctx: Context) => Promise<unknown>> = {
     await ctx.settle();
     await ctx.tool(id, "update_todos", { items: [{ text: "Pick a colour", status: "needs_user", detail: "Green or blue?" }] });
   },
+  "it waits for a macOS permission": async (ctx) => {
+    const id = await ctx.start("Kept");
+    await ctx.settle();
+    await permissionsOf(ctx).permissions.failed(id, "screen");
+  },
   "it set itself a wake-up": async (ctx) => {
     const id = await ctx.start("Kept");
     await ctx.settle();
@@ -194,6 +200,13 @@ const KEPT_BY: Record<string, (ctx: Context) => Promise<unknown>> = {
   },
 };
 
+/** What KerfL does about macOS's permissions, on a Mac that refuses them until `mac.answer` says otherwise. */
+function permissionsOf({ store, engine }: Context) {
+  const mac = { answer: "unknown" as Answer, now: Date.now() };
+  const privacy = { check: async () => mac.answer, onRecord: async () => "nothing", endAsking: () => {} } as unknown as PrivacyPort;
+  return { mac, permissions: new Permissions(store, { tell: (id, text) => engine.tell(id, text), renew: () => {}, changed: () => engine.notifyChanged() }, privacy, () => mac.now) };
+}
+
 async function withItem(ctx: Context, item: SessionItemBody): Promise<void> {
   const id = await ctx.start("Kept");
   await ctx.settle();
@@ -210,6 +223,26 @@ test.each(Object.keys(KEPT_BY))("a sub-session stays in the list when %s", async
   ctx.tidy();
   expect(ctx.open()).toContain("Kept");
   expect(ctx.open()).not.toContain("Done");
+});
+
+test("a sub-session that waits for a macOS permission goes on when the user sees to it days later, and is tidied a day after that", async () => {
+  const ctx = setup();
+  const { mac, permissions } = permissionsOf(ctx);
+  const id = await ctx.start("Part");
+  await ctx.settle();
+  await permissions.failed(id, "screen");
+  ctx.tidy(72);
+  expect(ctx.isArchived(id)).toBe(false);
+
+  const before = ctx.calls.length;
+  Object.assign(mac, { answer: "granted", now: mac.now + 72 * HOUR });
+  permissions.look();
+  await Bun.sleep(5);
+  await ctx.settle();
+  expect(ctx.store.listPermissionNotices()).toEqual([]);
+  expect(ctx.calls[before]!.prompt).toContain("[From KerfL: macOS lets KerfL Screen take screenshots now.");
+  ctx.tidy();
+  expect(ctx.isArchived(id)).toBe(true);
 });
 
 test("a finish line keeps a sub-session by itself, and one that is met does not, nor does a review it passed", async () => {
