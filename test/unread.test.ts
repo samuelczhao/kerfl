@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine, type UiEvent } from "../src/server/engine.ts";
+import { isCommand } from "../src/server/handoff.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, TurnRequest, TurnResult } from "../src/server/types.ts";
 
@@ -173,4 +174,36 @@ test("a message the agent had not read when the user stopped it, or when its tur
     await engine.send(id, "and now?");
     expect(calls[2]!.prompt).toBe("and now?");
   }
+});
+
+test("a slash command runs as one whatever is still unread, and the next message brings that along", async () => {
+  const stopped = endsUnread(async (request) => {
+    stopped.engine.stop(stopped.id);
+    if (!request.signal.aborted) await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+    return { status: "stopped" };
+  });
+  const failed = endsUnread(async () => ({ status: "error", detail: "The model is not available." }));
+  for (const { engine, id, calls } of [stopped, failed]) {
+    await engine.send(id, "build it");
+    await engine.send(id, "/compact");
+    await engine.send(id, "/plugin:check src/a.ts");
+    expect(calls.slice(1).map(({ prompt }) => prompt)).toEqual(["/compact", "/plugin:check src/a.ts"]);
+    await engine.send(id, "go on");
+    expect(calls[3]!.prompt.match(/User: use the short names/g)).toHaveLength(1);
+    expect(calls[3]!.prompt).toEndWith("go on");
+    await engine.send(id, "/compact");
+    await engine.send(id, "and now?");
+    expect(calls.slice(4).map(({ prompt }) => prompt)).toEqual(["/compact", "and now?"]);
+  }
+});
+
+test("what only begins like a command brings what is unread along, as any message does", async () => {
+  for (const text of ["/Users/me/app.log says why", "/src/a.ts:12 fails", "/ is full"]) {
+    const { engine, id, calls } = endsUnread(async () => ({ status: "error", detail: "The model is not available." }));
+    await engine.send(id, "build it");
+    await engine.send(id, text);
+    expect(calls[1]!.prompt).toContain("User: use the short names");
+    expect(calls[1]!.prompt).toEndWith(text);
+  }
+  expect(["/compact", "/compact keep the plan", "/plugin:skill", "/apps/web:deploy now", "/mcp__docs__find a\nb"].every(isCommand)).toBe(true);
 });

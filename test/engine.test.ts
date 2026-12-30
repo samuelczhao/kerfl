@@ -1069,6 +1069,27 @@ test("sending a queued message now puts it into the turn when it can, and otherw
   finish();
 });
 
+test("a command that moves to another account still runs as one, and what the agent has not seen comes with the next message", async () => {
+  const ctx = setup((request) =>
+    request.account.id === "claude-a" ? { outcome: { status: "limit", resetsAt: 9_999_999_999, detail: "limit" }, nativeSessionId: "native", text: "" } : reply("done", "native"),
+  );
+  ctx.store.appendMessage(ctx.session.id, { role: "assistant", vendor: "codex", accountId: "codex-a", text: "The parser is written." });
+  await ctx.engine.send(ctx.session.id, "/check src");
+  await ctx.engine.send(ctx.session.id, "go on");
+  expect(ctx.claudeCalls.map(({ prompt }) => prompt).slice(0, 2)).toEqual(["/check src", "/check src"]);
+  expect(ctx.claudeCalls).toHaveLength(3);
+  expect(ctx.claudeCalls[2]!.prompt).toContain("The parser is written.");
+});
+
+test("Codex, which has no commands, gets what it has not seen with a message that begins like one", async () => {
+  const ctx = setup(() => reply("The parser is written.", "native"));
+  await ctx.engine.send(ctx.session.id, "write the parser");
+  ctx.store.updateSession(ctx.session.id, { vendor: "codex", accountId: "codex-a" });
+  await ctx.engine.send(ctx.session.id, "/check src");
+  expect(ctx.codexCalls[0]!.prompt).toContain("The parser is written.");
+  expect(ctx.codexCalls[0]!.prompt).toEndWith("/check src");
+});
+
 test("a queued message has its files with it: it goes out with them alone, and takes them along when it leaves the queue", async () => {
   const [shot, plan] = ["shot.png", "plan.png"].map((name) => ({ name, mediaType: "image/png" as const, path: `/tmp/attachments/${name}` }));
   const names = (files: { name: string }[]) => files.map(({ name }) => name);

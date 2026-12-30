@@ -1582,6 +1582,12 @@ async function summary({ page, check, has, gone, run, open, say, reload }: Kit):
   await say("got long 1, in vain, long step 4");
   await has("#transcript .working", why);
   check("a summary that comes to nothing is over too, while the turn goes on", (await has("#transcript .working", "Working · ")) && (await has(".tool", "Build everything")) && (await gone("#transcript .working .after")));
+
+  await page.click("#stop");
+  await gone("#transcript .working");
+  await say("/compact");
+  const summed = async () => (await page.locator(".msg.system", { hasText: "Conversation compacted (401k → 21k tokens)." }).count()) === 2;
+  check("/compact runs right after a stopped turn too", (await until(summed)) && (await gone("#transcript .working")));
 }
 
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */

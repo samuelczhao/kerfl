@@ -12,7 +12,7 @@ import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatu
 import { removedTip, type RemovedWorktree, type WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
 import { gatewayOf, hasAuto, inPool, realModels } from "./gateway.ts";
-import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
+import { isCommand, nextSameVendorAccount, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
 import type { PageReader } from "./page-reader.ts";
@@ -2865,7 +2865,7 @@ export class Engine {
    * the command's arguments. A reviewer keeps no notes.
    */
   private afterSummary(session: Session, prompt: string, messages: Message[]): string | null {
-    if (session.vendor !== "claude" || session.reviewOf || prompt.startsWith("/")) return null;
+    if (session.vendor !== "claude" || session.reviewOf || isCommand(prompt)) return null;
     if (!messages.some(({ role, text }) => role === "system" && COMPACTED_NOTE.test(text))) return null;
     return memoryReminder(this.account(session.accountId), this.config.accounts, session.cwd);
   }
@@ -2913,6 +2913,9 @@ export class Engine {
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
     const messages = this.store.listMessages(sessionId);
     const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const command = session.vendor === "claude" && isCommand(prompt);
+    // Words before a command would keep it from running. A turn of their own might take up work that the user has just stopped.
+    const leftOut = command && unseen.some(({ role }) => role !== "system");
     const reminder = this.afterSummary(session, prompt, messages);
     const steered: Steered[] = [];
     this.steered.set(sessionId, steered);
@@ -2931,11 +2934,11 @@ export class Engine {
     const noChrome = reviewed ? null : chromeNote(setup.chrome);
     // What follows a command is taken as its arguments.
     // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
-    const news = prompt.startsWith("/") || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
-    const folderNews = prompt.startsWith("/") ? null : this.store.folderNews(sessionId);
+    const news = command || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
+    const folderNews = command ? null : this.store.folderNews(sessionId);
     const result = await driver.runTurn({
       ...setup,
-      prompt: [withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
+      prompt: [command ? prompt : withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
@@ -3034,6 +3037,8 @@ export class Engine {
     } else if (handedOverSeq !== null) {
       seenSeq = handedOverSeq;
     }
+    // The next message that is no command brings what was left out, and with it what was said since.
+    if (leftOut) seenSeq = cursor.seenSeq;
     // All it showed is in the conversation now. The turn may go on for hours, so a page opened by then would show it twice.
     this.live.set(sessionId, []);
     const stillBorrowed = Boolean(cursor.forkOnResume) && result.nativeSessionId === cursor.nativeSessionId;
@@ -3073,7 +3078,7 @@ export class Engine {
       this.changed();
     }
     const lastRead = steered.at(-1 - neverRead.length)?.message;
-    if (lastRead && lastRead.seq > seenSeq) {
+    if (lastRead && !leftOut && lastRead.seq > seenSeq) {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
     }
     const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };

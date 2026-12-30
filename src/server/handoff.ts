@@ -38,6 +38,12 @@ export function withCatchUp(prompt: string, unseen: Message[]): string {
   ].join("\n");
 }
 
+/**
+ * Whether Claude Code takes a message for one of its commands, such as `/compact`, `/plugin:skill` or `/folder/of:skill`,
+ * and what follows for the command's arguments. It does so only when nothing stands before it. A path is none.
+ */
+export const isCommand = (prompt: string): boolean => /^\/([\w.-]+|[\w.\/-]+(:[a-z][\w.-]*)+)(?=\s|$)/i.test(prompt);
+
 function speaker(message: Message): string {
   if (message.role === "user") return "User";
   if (message.role === "note") return "Note from another session or KerfL";
