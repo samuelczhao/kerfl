@@ -241,3 +241,23 @@ test("what a command went out without comes next, however much was said during t
   expect(given).not.toContain("late 1");
   expect(given).not.toContain("left out");
 });
+
+test("a file that came with a message the agent had not read goes along with it, after a command too", async () => {
+  const [shot, plan] = ["shot.png", "plan.png"].map((name) => ({ name, mediaType: "image/png" as const, path: join(dir, name) }));
+  const given: [string, string[]][] = [];
+  const { engine, id } = setup({
+    vendor: "claude",
+    runTurn: async (request): Promise<TurnResult> => {
+      given.push([request.prompt.split("\n").at(-1)!, request.attachments.map(({ name }) => name)]);
+      request.onSteerable?.(() => true);
+      if (given.length > 1) return { outcome: { status: "ok" }, nativeSessionId: "native", text: "Noted." };
+      await engine.send(id, "what is on this?", [shot!]);
+      return { outcome: { status: "error", detail: "The model is not available." }, nativeSessionId: "native", text: "It said this before it looked.", unread: 1 };
+    },
+  });
+  await engine.send(id, "build it");
+  await engine.send(id, "/check");
+  await engine.send(id, "and follow this", [plan!]);
+  await engine.send(id, "go on");
+  expect(given).toEqual([["build it", []], ["/check", []], ["and follow this", ["shot.png", "plan.png"]], ["go on", []]]);
+});

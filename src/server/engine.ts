@@ -2948,7 +2948,7 @@ export class Engine {
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
       signal,
-      attachments,
+      attachments: command ? attachments : [...unseen.flatMap((message) => (message.unread && message.attachments) || []), ...attachments],
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onActivity: () => this.noteActivity(sessionId),
       onMoreNews: () => this.options.notices?.moreNews(sessionId),
