@@ -92,6 +92,14 @@ export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_ou
  */
 export type CommandRun = { id: string; command: string } | { id: string; passed: boolean };
 
+/** What can be done with a message that was handed to an agent at work and that it has not read yet. */
+export interface UnreadMessages {
+  /** Takes it back, so that the agent never reads it; false when it was read by then, or cannot be taken back. */
+  takeBack(id: string): Promise<boolean>;
+  /** Has the agent read it at once. What it is doing is cut off for that, such as a command that runs. False when it cannot be asked. */
+  readNow(id: string): boolean;
+}
+
 export interface TurnRequest extends TurnSetup {
   prompt: string;
   signal: AbortSignal;
@@ -100,9 +108,12 @@ export interface TurnRequest extends TurnSetup {
   attachments?: Attachment[];
   /**
    * Called with a way to hand the agent another user message while this turn runs, and with null once it can
-   * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it.
+   * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it. `id` is a
+   * uuid that names the message from then on, and `unread` is what can be done with one until it is read.
    */
-  onSteerable?(send: ((text: string, attachments: Attachment[]) => boolean) | null): void;
+  onSteerable?(send: ((text: string, attachments: Attachment[], id: string) => boolean) | null, unread?: UnreadMessages): void;
+  /** Called with the ids of the messages handed in that the agent has not read yet, the oldest first, each time they change. */
+  onUnread?(ids: string[]): void;
   /**
    * Called with each finished part of the reply while the turn runs: an answer as soon as it is complete, and what
    * was said before the user sent another message into the turn. Text handed over here is left out of the

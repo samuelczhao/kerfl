@@ -455,6 +455,7 @@ const server = Bun.serve({
           live: engine.liveEvents(session.id),
           eventCount: engine.eventCount(session.id),
           queued: engine.queuedTexts(session.id),
+          unread: engine.unreadSeqs(session.id),
           terminal: engine.hasTerminal(session.id),
           todos: store.getTodos(session.id),
           items: store.listItems(session.id),
@@ -501,6 +502,20 @@ const server = Bun.serve({
         store.requireSession(request.params.id);
         engine.unqueue(request.params.id, Number(request.params.index));
         return json({ ok: true });
+      }),
+    },
+
+    /** A message of the user's that the agent at work has not read yet: POST has it read now, DELETE takes it back. */
+    "/api/sessions/:id/unread/:seq": {
+      POST: handle(async (request) => {
+        guardWrite(request);
+        store.requireSession(request.params.id);
+        return json({ done: engine.readNow(request.params.id, Number(request.params.seq)) });
+      }),
+      DELETE: handle(async (request) => {
+        guardWrite(request);
+        store.requireSession(request.params.id);
+        return json({ done: await engine.takeBack(request.params.id, Number(request.params.seq)) });
       }),
     },
 

@@ -14,6 +14,7 @@ import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
 import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
+import { isQuestion } from "./questions.ts";
 import { settledEnd } from "./settled.ts";
 import { updateParts } from "./parts.ts";
 import { forUserWords, standsFor, todoCounts } from "./todo-words.ts";
@@ -68,6 +69,8 @@ interface SessionDetail {
   /** The `n` of the last event sent before this detail was read. */
   eventCount: number;
   queued: string[];
+  /** The user's messages that the agent at work has not read yet, by `seq`. */
+  unread: number[];
   terminal: boolean;
   todos: TodoItem[];
   items: SessionItem[];
@@ -200,6 +203,8 @@ let draft: { node: HTMLElement; text: string; frame: number; settled: number; ke
 let thinking = false;
 let approvals: ApprovalRequest[] = [];
 let queued: string[] = [];
+/** The user's messages that the agent at work has not read yet, by `seq`. */
+let unread: number[] = [];
 let todos: TodoItem[] = [];
 let items: SessionItem[] = [];
 /** The newest message the user sent in the open session, which hides an end-of-turn box from before it. */
@@ -819,6 +824,7 @@ function renderControls(): void {
   renderWorking();
   renderUsageBanner();
   renderQueue();
+  renderUnread();
   renderAccountChip();
   renderPanel();
 }
@@ -1157,7 +1163,7 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
   flush();
 }
 
-const sentText = new WeakMap<Element, string>();
+const sentMessages = new WeakMap<Element, Message>();
 const LONG_MESSAGE_LINES = 12;
 const LONG_MESSAGE_CHARS = 1200;
 /** How far back Up has gone through the open session's sent messages; -1 while not recalling. */
@@ -1172,7 +1178,7 @@ function recallKey(event: KeyboardEvent): boolean {
   const caret = promptEl.selectionStart ?? 0;
   if (up ? promptEl.value.slice(0, caret).includes("\n") : promptEl.value.slice(caret).includes("\n")) return false;
   drawEarlier();
-  const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentText.get(node)).filter((text): text is string => Boolean(text)).reverse();
+  const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentMessages.get(node)?.text).filter((text): text is string => Boolean(text)).reverse();
   const next = recallAt + (up ? 1 : -1);
   if (next >= sent.length) return up;
   recallAt = next;
@@ -1239,7 +1245,7 @@ function messageNode(message: Message): HTMLElement {
     retry.addEventListener("click", () => void retryTurn(retry));
     node.append(icon("alert"), el("span", "grow", message.text), retry);
   } else if (message.role === "user") {
-    sentText.set(node, message.text);
+    sentMessages.set(node, message);
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
@@ -1254,6 +1260,7 @@ function messageNode(message: Message): HTMLElement {
     time.title = at.toLocaleString();
     bar.append(time, copyButton(() => message.text, "Copy message", "icon-button small"));
     node.append(bar);
+    markUnread(node, message);
   } else if (message.role === "assistant" || message.role === "note") {
     const bar = el("div", "msg-actions");
     const time = el("span", "msg-time", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
@@ -1262,6 +1269,79 @@ function messageNode(message: Message): HTMLElement {
     node.append(bar);
   } else node.title = at.toLocaleString();
   return node;
+}
+
+/** How long a message has to wait before the page says so: the agent often reads one at once. */
+const WAITING_SIGN_AFTER_MS = 700;
+
+/** Says below a message of the user's that the agent has not read it yet, when it will, and what can be done instead. */
+function markUnread(node: HTMLElement, message: Message): void {
+  const shown = node.querySelector<HTMLElement>(".waiting-sign");
+  if (!running || !unread.includes(message.seq)) return shown?.remove();
+  const early = message.createdAt + WAITING_SIGN_AFTER_MS - Date.now();
+  if (early > 0) {
+    setTimeout(renderUnread, early);
+    return;
+  }
+  const usageWait = Boolean(currentRow()?.usageWait);
+  const until = usageWait
+    ? "once there is usage again"
+    : compactingSince
+      ? "once the conversation is summarized"
+      : approvals.length > 0
+        ? "once you have answered what it asks below"
+        : "when its current step ends";
+  const state = [until, message.seq].join();
+  if (shown?.dataset.state === state) return;
+  const sign = el("div", "waiting-sign");
+  sign.dataset.state = state;
+  const offers = el("span", "offers");
+  sign.append(icon("clock"), el("span", undefined, `Waiting. The agent reads this ${until}.`), offers);
+  const offer = (words: string, title: string, act: () => Promise<void>) => {
+    const button = el("button", "link", words);
+    button.type = "button";
+    button.title = title;
+    button.addEventListener("click", () => {
+      sign.querySelectorAll("button").forEach((other) => (other.disabled = true));
+      void act();
+    });
+    offers.append(button);
+  };
+  if (!usageWait && !compactingSince) {
+    offer("Stop the step and read it now", "Cuts off what the agent is doing, such as a command that runs, and has it read this next.", () => readNow(message, sign));
+  }
+  if (!usageWait && !message.attachments?.length && isQuestion(message.text)) {
+    offer("Ask it as a quick question", `${QUICK_QUESTION_IS} The agent does not get this message then.`, () => askInstead(message));
+  }
+  if (shown) shown.replaceWith(sign);
+  else node.querySelector(".msg-actions")!.before(sign);
+  followIfPinned();
+}
+
+/** Marks the messages that wait, and takes the sign off those that were read. */
+function renderUnread(): void {
+  for (const node of transcript.querySelectorAll<HTMLElement>(".msg.user")) {
+    const message = sentMessages.get(node);
+    if (message && (unread.includes(message.seq) || node.querySelector(".waiting-sign"))) markUnread(node, message);
+  }
+}
+
+async function readNow(message: Message, sign: HTMLElement): Promise<void> {
+  if (!current) return;
+  try {
+    await api(`/api/sessions/${current.id}/unread/${message.seq}`, "POST");
+  } catch (error) {
+    sign.querySelectorAll("button").forEach((button) => (button.disabled = false));
+    note(errorText(error));
+  }
+}
+
+/** Asks a message that waits as a quick question instead. When the agent has just read it, it answers it as well. */
+async function askInstead(message: Message): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  await api(`/api/sessions/${id}/unread/${message.seq}`, "DELETE").catch(() => {});
+  if (current?.id === id) await askOnTheSide(message.text);
 }
 
 /** A path as the user would say it: relative to the session's folder when inside it, else from the home folder. */
@@ -1804,7 +1884,7 @@ function renderWorking(): void {
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
   const waiting = backgroundWait === 1 ? "Waiting on a background task" : `Waiting on ${backgroundWait} background tasks`;
-  const doing = approvals.length > 0 ? "Waiting for your approval" : compacting ? "Compacting the conversation" : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
+  const doing = approvals.length > 0 ? "Waiting for your approval" : compactingSince ? "Compacting the conversation" : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
   workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
@@ -3164,7 +3244,8 @@ function dropDraft(): void {
   draft = null;
 }
 
-let compacting = false;
+/** When the agent began to summarize the conversation, in ms; 0 while it does not. */
+let compactingSince = 0;
 /** Background tasks the agent waits on after answering everything; zero while it is doing anything else. */
 let backgroundWait = 0;
 
@@ -3181,8 +3262,9 @@ function onAgentEvent(event: AgentEvent): void {
     return;
   }
   if (event.type === "compacting" || event.type === "compacted") {
-    compacting = event.type === "compacting";
+    compactingSince = event.type === "compacting" ? Date.now() : 0;
     if (running) renderWorking();
+    renderUnread();
     return;
   }
   if (event.type === "background") {
@@ -3259,8 +3341,9 @@ function onUiEvent(event: UiEvent): void {
     else {
       dropDraft();
       thinking = false;
-      compacting = false;
+      compactingSince = 0;
       backgroundWait = 0;
+      unread = [];
     }
     renderControls();
     renderFooter();
@@ -3284,6 +3367,12 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "queue") {
     queued = event.texts;
     renderQueue();
+  } else if (event.kind === "unread") {
+    unread = event.seqs;
+    renderUnread();
+  } else if (event.kind === "taken_back") {
+    unread = unread.filter((seq) => seq !== event.seq);
+    transcript.querySelector(`.msg.user[data-seq="${event.seq}"]`)?.remove();
   } else if (event.kind === "todos") {
     todos = event.items;
     renderFooter();
@@ -3357,6 +3446,19 @@ async function sendQueuedNow(index: number): Promise<void> {
   }
 }
 
+/** Asks a queued message of the open session as a quick question instead. */
+async function askQueued(index: number): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  const text = queued[index]!;
+  try {
+    await api(`/api/sessions/${id}/queue/${index}`, "DELETE");
+  } catch (error) {
+    return note(errorText(error));
+  }
+  if (current?.id === id) await askOnTheSide(text);
+}
+
 /** Draws what waits above the message box. Rows that read the same stay, so that a note keeps its place and what is selected in it. */
 function renderQueue(): void {
   const open = currentRow();
@@ -3366,12 +3468,21 @@ function renderQueue(): void {
     ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
     ...queued.map((text, index) => {
       const row = el("div", "queued");
-      row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
+      const label = el("span", "queued-label", "Queued");
+      label.title = open?.usageWait ? "The agent gets this once there is usage again." : "The agent gets this when its turn ends.";
+      row.append(label, el("span", "queued-text", text));
       const now = el("button", "queued-now", "Send now");
       now.type = "button";
       now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
       now.addEventListener("click", () => void sendQueuedNow(index));
       if (!open?.usageWait) row.append(now);
+      if (!open?.usageWait && isQuestion(text)) {
+        const ask = el("button", "queued-now", "Ask as a quick question");
+        ask.type = "button";
+        ask.title = `${QUICK_QUESTION_IS} The agent does not get this message then.`;
+        ask.addEventListener("click", () => void askQueued(index));
+        row.append(ask);
+      }
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));
@@ -3737,6 +3848,7 @@ function forgetSession(session: SessionRow): void {
   approvals = [];
   showAlwaysAllowed([]);
   queued = [];
+  unread = [];
   todos = [];
   items = [];
   madeFiles = [];
@@ -3813,6 +3925,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   approvals = data.approvals;
   showAlwaysAllowed(data.alwaysAllowed ?? []);
   queued = data.queued ?? [];
+  unread = data.unread ?? [];
   todos = data.todos ?? [];
   items = data.items ?? [];
   lastUserSeq = data.messages.findLast((message) => message.role === "user")?.seq ?? 0;

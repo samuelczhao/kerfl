@@ -98,8 +98,8 @@ either can break it.
 2. Look at the menus under the message box before you send anything. They set the account, model, effort and what the agent
    may do without asking. A new Claude session starts on the strongest model at extra high effort, which uses up a plan
    quickly, and in **Auto**, which asks little. **Opus**, **High** and **Ask first** are a calmer start.
-3. Write what you want and press Enter. You can keep typing while it works: Claude gets the message at once, Codex when
-   its turn ends. Esc stops the turn.
+3. Write what you want and press Enter. You can keep typing while it works: Claude reads the message when the step it is in
+   ends, and Codex when its turn ends. Esc stops the turn.
 4. When the agent needs a yes, a card with **Allow**, **Always allow** and **Deny** shows above the message box. If none ever
    comes, your Claude settings may allow the tool already; see [Security](#security).
 5. Read what it changed in the **Changes** tab of the side panel (⌘ \).
@@ -263,6 +263,12 @@ the checks, the conventions, and how to send a change.
 - **Context**: the ring under the message box shows how full the conversation is, measured against the point where
   Claude Code or Codex compacts it by itself.
 - **Stop**: the button in the message box, Esc, or `/stop`.
+- **A message while the agent works**: Claude reads it between two steps, so one sent during a long command waits for that to
+  end. The message says so for as long as it waits, also after a reload. **Stop the step and read it now** cuts off
+  what Claude is doing, such as the command, and has it read the message next; its background tasks go on. **Ask it as a quick
+  question** shows when it reads like a question: it is then answered on the side, and Claude does not get the message as
+  well. Codex takes no message during a turn, so there it waits above the message box, where **Send now** stops the turn for
+  it. If KerfL restarts meanwhile, Claude gets the message with what it carries on with.
 - **Quick question**: the lightning button beside Send, ⌘ ⇧ Enter, or `/btw your question`. It asks what is in the message box
   on the side: the answer comes from what the conversation already holds, within seconds, also while the agent is in the middle
   of a long step. It cannot use tools, and neither the question nor the answer is added to the session. The answer opens in the

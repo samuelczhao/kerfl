@@ -51,7 +51,9 @@ import type {
   TodoStep,
   ToolCall,
   TurnOutcome,
+  TurnRequest,
   TurnSetup,
+  UnreadMessages,
   UsageReading,
   Vendor,
 } from "./types.ts";
@@ -330,6 +332,10 @@ export type UiEvent = (
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
   | { kind: "queue"; texts: string[] }
+  /** The user's messages that the agent at work has not read yet, by `seq`, each time they change. */
+  | { kind: "unread"; seqs: number[] }
+  /** The user took a message back that the agent had not read, so it is no longer in the conversation. */
+  | { kind: "taken_back"; seq: number }
   | { kind: "todos"; items: TodoItem[] }
   | { kind: "item"; item: SessionItem }
   /** The session's shell was opened or used by its agent, so the side panel should show it. */
@@ -520,6 +526,12 @@ interface TurnWatch {
 type TurnOrigin = "user" | "session";
 type AttemptEnd = "ok" | "stopped" | "failed" | "waiting_for_model_choice";
 /** Where an attempt left off when its account could not go on; `unread` are messages its agent was sent but never read. */
+/** A message put into a running turn, with the id its agent knows it by. */
+interface Steered {
+  id: string;
+  message: Message;
+}
+
 interface CutOff {
   producedOutput: boolean;
   lostTasks: number;
@@ -568,9 +580,15 @@ export class Engine {
    */
   private readonly firstEventCount = Date.now();
   /** For a running turn whose agent can read more input, hands it another user message. */
-  private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
+  private readonly steering = new Map<string, NonNullable<Parameters<NonNullable<TurnRequest["onSteerable"]>>[0]>>();
+  /** What can be done with a message put into a running turn until its agent has read it. */
+  private readonly unreadMessages = new Map<string, UnreadMessages>();
+  /** The messages that wait for the agent at work to read them, or for the one that takes its turn over. */
+  private readonly unread = new Map<string, Message[]>();
+  /** The same by the ids in `steered`, as the agent's program last said. */
+  private readonly unreadIds = new Map<string, string[]>();
   /** The messages handed into each running attempt, oldest first. */
-  private readonly steered = new Map<string, Message[]>();
+  private readonly steered = new Map<string, Steered[]>();
   /** Files attached to the messages waiting in `queued`, sent along with them. */
   private readonly queuedFiles: WaitingLists<Attachment>;
   private readonly inbox: WaitingLists<string>;
@@ -1257,20 +1275,70 @@ export class Engine {
 
   /** Puts a message into the running turn and the transcript; false, with nothing done, when the agent can take no more. */
   private steer(sessionId: string, role: "user" | "note", text: string, attachments: Attachment[] = []): boolean {
-    if (!this.giveAgent(sessionId, role, text, attachments)) return false;
-    const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
-    this.emit(sessionId, { kind: "message", message });
-    this.steered.get(sessionId)?.push(message);
-    return true;
+    return this.giveAgent(sessionId, role, text, attachments, () => {
+      const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
+      this.emit(sessionId, { kind: "message", message });
+      return message;
+    });
   }
 
-  /** Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more. */
-  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[]): boolean {
+  /**
+   * Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more.
+   * `taken` gives the message's place in the transcript once the agent has it.
+   */
+  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[], taken: () => Message): boolean {
     const send = this.steering.get(sessionId);
     if (!send) return false;
     const given = asGiven(role, text);
     const reminder = this.afterSummary(this.store.requireSession(sessionId), given, this.store.listMessages(sessionId));
-    return send(reminder ? `${given}\n\n${reminder}` : given, attachments);
+    const id = crypto.randomUUID();
+    if (!send(reminder ? `${given}\n\n${reminder}` : given, attachments, id)) return false;
+    this.steered.get(sessionId)?.push({ id, message: taken() });
+    this.noteUnread(sessionId);
+    return true;
+  }
+
+  /** The user's messages that the agent at work has not read yet, by `seq`. They wait for its current step to end. */
+  unreadSeqs(sessionId: string): number[] {
+    return (this.unread.get(sessionId) ?? []).filter(({ role }) => role === "user").map(({ seq }) => seq);
+  }
+
+  /** Works out anew which messages wait to be read, by the ids that the agent's program still holds. */
+  private noteUnread(sessionId: string, ids = this.unreadIds.get(sessionId) ?? []): void {
+    this.unreadIds.set(sessionId, ids);
+    const waiting = (this.steered.get(sessionId) ?? []).filter(({ id }) => ids.includes(id));
+    // The newest is only being handed over when it is not among them yet.
+    if (waiting.length === ids.length) this.setUnread(sessionId, waiting.map(({ message }) => message));
+  }
+
+  private setUnread(sessionId: string, messages: Message[]): void {
+    const before = this.unreadSeqs(sessionId).join();
+    if (messages.length > 0) this.unread.set(sessionId, messages);
+    else this.unread.delete(sessionId);
+    const seqs = this.unreadSeqs(sessionId);
+    if (seqs.join() !== before) this.emit(sessionId, { kind: "unread", seqs });
+  }
+
+  /**
+   * Takes a message out of the conversation again that the agent at work has not read, so that it never does. Returns
+   * false, and leaves it, when the agent has read it by then or nothing can be taken back from it.
+   */
+  async takeBack(sessionId: string, seq: number): Promise<boolean> {
+    const steered = this.steered.get(sessionId);
+    const waiting = steered?.find(({ message }) => message.seq === seq);
+    if (!steered || !waiting || !(await this.unreadMessages.get(sessionId)?.takeBack(waiting.id))) return false;
+    steered.splice(steered.indexOf(waiting), 1);
+    this.store.deleteMessage(sessionId, seq);
+    this.emit(sessionId, { kind: "taken_back", seq });
+    this.noteUnread(sessionId);
+    return true;
+  }
+
+  /** Has the agent at work read a waiting message at once, which cuts off its current step. Returns false when none waits. */
+  readNow(sessionId: string, seq: number): boolean {
+    const waiting = this.steered.get(sessionId)?.find(({ message }) => message.seq === seq);
+    if (!waiting || !this.unreadSeqs(sessionId).includes(seq)) return false;
+    return this.unreadMessages.get(sessionId)?.readNow(waiting.id) ?? false;
   }
 
   /**
@@ -1278,10 +1346,7 @@ export class Engine {
    * the queue and the inbox. The turn may stay open for hours on background tasks, so none of it can wait for the end.
    */
   private handOverWaiting(sessionId: string, unread: Message[]): void {
-    for (const message of unread) {
-      this.giveAgent(sessionId, message.role, message.text, message.attachments ?? []);
-      this.steered.get(sessionId)?.push(message);
-    }
+    for (const message of unread) this.giveAgent(sessionId, message.role, message.text, message.attachments ?? [], () => message);
     const queued = this.queuedTexts(sessionId);
     if (queued.length > 0 && this.steer(sessionId, "user", queued.join("\n\n"), this.queuedFiles.get(sessionId))) {
       this.queued.delete(sessionId);
@@ -2290,6 +2355,7 @@ export class Engine {
     try {
       if (!this.hasFolder(sessionId)) madeFolder = (await Promise.race([this.enterFolder(sessionId), aborted(controller.signal)])) === true;
       let cutOff: CutOff | null = waited;
+      this.setUnread(sessionId, waited?.unread ?? []);
       let wait = waited;
       const maxAttempts = this.config.accounts.length + 1;
       let reconnects = 0;
@@ -2372,6 +2438,7 @@ export class Engine {
           if (waitEnded === "left") wait = null;
           if (this.store.requireSession(sessionId).vendor !== vendor) {
             this.keepUnseen(sessionId, cutOff.unread, vendor);
+            this.setUnread(sessionId, []);
             cutOff.unread = [];
           }
         }
@@ -2390,8 +2457,7 @@ export class Engine {
       this.watches.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
-      this.steering.delete(sessionId);
-      this.steered.delete(sessionId);
+      for (const map of [this.steering, this.steered, this.unread, this.unreadIds, this.unreadMessages]) map.delete(sessionId);
       this.onlyWaiting.delete(sessionId);
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
@@ -2857,8 +2923,9 @@ export class Engine {
     const messages = this.store.listMessages(sessionId);
     const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
     const reminder = this.afterSummary(session, prompt, messages);
-    const steered: Message[] = [];
+    const steered: Steered[] = [];
     this.steered.set(sessionId, steered);
+    this.unreadIds.delete(sessionId);
     this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
@@ -2886,7 +2953,10 @@ export class Engine {
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onActivity: () => this.noteActivity(sessionId),
       onMoreNews: () => this.options.notices?.moreNews(sessionId),
-      onSteerable: (send) => {
+      onUnread: (ids) => this.noteUnread(sessionId, ids),
+      onSteerable: (send, unreadMessages) => {
+        if (unreadMessages) this.unreadMessages.set(sessionId, unreadMessages);
+        else this.unreadMessages.delete(sessionId);
         if (!send) {
           this.steering.delete(sessionId);
           return;
@@ -2985,7 +3055,9 @@ export class Engine {
       else this.toldOfNoChrome.delete(sessionId);
     }
     if (outcome.status === "ok") return { end: "ok" };
+    const neverRead = result.unread ? steered.slice(-result.unread).map(({ message }) => message) : [];
     if (outcome.status === "stopped") {
+      this.keepUnseen(sessionId, neverRead);
       this.system(sessionId, STOPPED);
       return { end: "stopped" };
     }
@@ -3009,8 +3081,8 @@ export class Engine {
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
       this.changed();
     }
-    const neverRead = result.unread ? steered.slice(-result.unread) : [];
-    const lastRead = steered.at(-1 - neverRead.length);
+    this.setUnread(sessionId, neverRead);
+    const lastRead = steered.at(-1 - neverRead.length)?.message;
     if (lastRead && lastRead.seq > seenSeq) {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
     }

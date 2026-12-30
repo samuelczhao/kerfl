@@ -56,6 +56,7 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Keeping one event from giving two notifications | `src/web/news.ts` |
 | The record of cards: how one can end, and which held a session up | `src/server/cards.ts` |
 | The to-do list: when an item last changed, where it was asked, what one for the user carries, and the card's wording | `src/server/todos.ts`, `src/web/todo-words.ts` |
+| Whether a message reads as a question, for the offer to ask it as a quick question | `src/web/questions.ts` |
 | Redrawing the to-do list around a video that plays or a button that has the focus | `src/web/parts.ts` |
 | The morning report: what goes into it and how it is grouped | `src/server/morning-report.ts` |
 | When the user counts as having been away, and the report's wording | `src/web/away.ts`, `src/web/report-words.ts` |

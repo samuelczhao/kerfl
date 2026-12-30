@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -1448,6 +1448,63 @@ async function side({ page, store, idOf, check, has, gone, run, open, say, claud
   check("a file stays in the box, which says so, and a typed /btw is not part of the question", (await has("#foot-note", "cannot take files")) && (await has("#attached", "shot.png")) && (await has(question)) && (await page.locator(question).textContent()) === "short, with a file");
 }
 
+/** Messages sent while the agent is in the middle of a step: how they say that they wait, and what can be done instead. */
+async function unread({ page, store, idOf, check, has, gone, run, open, say, reload, restart }: Kit): Promise<void> {
+  const small = idOf("Small");
+  const sign = ".msg.user .waiting-sign";
+  const signs = () => run(() => [...document.querySelectorAll(".msg.user")].filter((node) => node.querySelector(".waiting-sign")).map((node) => node.querySelector(".bubble")!.textContent));
+  const offers = () => run(() => [...document.querySelectorAll(".waiting-sign")].map((sign) => [...sign.querySelectorAll("button")].map((button) => button.textContent).join("|")));
+  const same = (got: unknown, wanted: unknown) => JSON.stringify(got) === JSON.stringify(wanted);
+  const [now, instead] = ["Stop the step and read it now", "Ask it as a quick question"];
+  const said = (text: string) => store.listMessages(small).filter((message) => message.text === text).length;
+  const readsWhenDone = "Waiting. The agent reads this when its current step ends.";
+
+  await open("Small");
+  await say("long step 9");
+  await has(".tool", "Build everything");
+  await say("use the short names");
+  check("a message sent during a step says that it waits for the step to end", await has(sign, readsWhenDone));
+  await say("why is it short?");
+  await until(async () => (await signs()).length === 2);
+  check("each one that waits says so, and only a question can be asked as a quick one", same(await signs(), ["use the short names", "why is it short?"]) && same(await offers(), [now, `${now}|${instead}`]), [await signs(), await offers()]);
+  await reload();
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("a reload keeps the signs", (await has(sign, readsWhenDone)) && same(await signs(), ["use the short names", "why is it short?"]), await signs());
+  await page.locator(sign).last().locator("button", { hasText: instead }).click();
+  const answered = await has(".side-entry .msg.assistant", "A short answer.");
+  const atWork = await has(".working");
+  check("asked as a quick question it is answered while the step goes on", answered && atWork && (await has(".side-entry .msg.user > .bubble", "why is it short?")));
+  check("and leaves the conversation, so that the agent does not answer it too", said("why is it short?") === 0 && same(await signs(), ["use the short names"]), await signs());
+  await has(".msg.assistant", "The build is done.");
+  check("the agent reads the other when its step ends, and the sign goes", (await has(".msg.assistant", "Also read: use the short names")) && (await gone(sign)) && !(await run(() => document.querySelector("#transcript")!.textContent!.includes("Also read: why"))));
+  await gone(".working");
+
+  await say("long step 60");
+  await until(() => run(() => [...document.querySelectorAll("#transcript .tool")].at(-1)!.classList.contains("running") || document.querySelector(".working") !== null));
+  await page.waitForTimeout(300);
+  await say("short: stop, use the other branch");
+  await page.locator(sign).locator("button", { hasText: now }).click();
+  check("stopping the step has it read and answered at once", (await has(".msg.assistant", "A short answer.")) && (await gone(sign)) && (await gone(".working")));
+
+  await say("long step 60");
+  await has(".working");
+  await page.waitForTimeout(300);
+  await say("short: and after a restart?");
+  await has(sign, readsWhenDone);
+  await restart();
+  check("after a restart the turn carries on with the message, which waits no more", (await has(".msg.system", "KerfL restarted while this turn was running")) && (await gone(sign)) && said("short: and after a restart?") === 1);
+  await page.click("#stop");
+  await gone(".working");
+
+  await page.locator(".session-item", { hasText: "Codex one" }).first().click();
+  await has("#session-title", "Codex one");
+  await say("slowly");
+  await has(".working");
+  await say("what is short?");
+  await page.locator("#queue .queued", { hasText: "what is short?" }).locator("button", { hasText: "Ask as a quick question" }).click();
+  check("a queued question can be asked so as well, and leaves the queue", (await gone("#queue .queued")) && (await has(".side-entry .msg.user > .bubble", "what is short?")) && (await has(".side-entry .msg.assistant", "codex answer")));
+}
+
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
 async function away({ page, base, store, idOf, check, has, gone, run, open, reload }: Kit): Promise<void> {
   const HOUR = 3_600_000;
@@ -1930,7 +1987,7 @@ async function asks(kit: Kit): Promise<void> {
   check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

@@ -378,6 +378,10 @@ export class Store {
     return row ? toMessage(row) : null;
   }
 
+  deleteMessage(sessionId: string, seq: number): void {
+    this.db.query("DELETE FROM messages WHERE session_id = ? AND seq = ?").run(sessionId, seq);
+  }
+
   lastSeq(sessionId: string): number {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }

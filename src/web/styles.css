@@ -836,6 +836,49 @@ del {
   margin-bottom: -18px;
 }
 
+/* A message the agent has not read yet: when it will, and what can be done instead. */
+.waiting-sign {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px 10px;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.waiting-sign svg {
+  width: 14px;
+  height: 14px;
+  margin-right: -5px;
+  color: var(--amber);
+}
+
+.waiting-sign .offers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
+
+.waiting-sign .link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font: inherit;
+  cursor: pointer;
+}
+
+.waiting-sign .link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.waiting-sign .link:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
 .msg.system {
   color: var(--muted);
   font-size: 13px;

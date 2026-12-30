@@ -616,6 +616,24 @@ test("Claude: a message sent while /compact runs is still to be read when that e
   expect([stream.unread, inputEnded, stream.done]).toEqual([0, 1, true]);
 });
 
+test("Claude: a message dropped just after the last answer ends the turn, for nothing more is to come", () => {
+  let inputEnded = 0;
+  const settled: boolean[] = [];
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "user", isReplay: true, message: { role: "user", content: "build it" } });
+  stream.noteSent();
+  line({ type: "result", subtype: "success", is_error: false, result: "Built." });
+  expect([stream.unread, inputEnded]).toEqual([1, 0]);
+  stream.onTakenBack("r1", (dropped) => settled.push(dropped));
+  line({ type: "control_response", response: { subtype: "success", request_id: "r1", response: { cancelled: true } } });
+  expect([stream.unread, inputEnded, stream.done, settled]).toEqual([0, 1, true, [true]]);
+
+  stream.onTakenBack("r2", (dropped) => settled.push(dropped));
+  stream.close();
+  expect(settled).toEqual([true, false]);
+});
+
 test("Claude: a request the account turns away ends the turn at once, whatever background tasks are running", () => {
   const events: AgentEvent[] = [];
   let inputEnded = 0;
