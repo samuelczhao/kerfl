@@ -517,6 +517,7 @@ export class Store {
     const archive = this.db.query("UPDATE sessions SET archived_at = ? WHERE id = ? AND archived_at IS NULL");
     const bringBack = this.db.query("UPDATE sessions SET archived_at = NULL, brought_back_at = ? WHERE id = ? AND archived_at IS NOT NULL");
     for (const id of ids) at === null ? bringBack.run(Date.now(), id) : archive.run(at, id);
+    if (at !== null) this.leavePermissionNotices(ids);
   }
 
   /** Saves how far the removal of a worktree folder is, and what it takes to make the folder again. */
@@ -567,6 +568,7 @@ export class Store {
         for (const table of tables) this.db.query(`DELETE FROM ${table.name} WHERE session_id = ?`).run(id);
         this.db.query("DELETE FROM sessions WHERE id = ?").run(id);
       }
+      this.leavePermissionNotices(ids);
     })();
   }
 
@@ -736,6 +738,15 @@ export class Store {
 
   deletePermissionNotice(permission: Permission): void {
     this.db.query("DELETE FROM permission_notices WHERE permission = ?").run(permission);
+  }
+
+  /** Takes sessions that were archived or deleted off the notices. One that no other session ran into goes, as nobody waits for it. */
+  private leavePermissionNotices(ids: string[]): void {
+    for (const notice of this.listPermissionNotices()) {
+      const sessions = notice.sessions.filter(({ id }) => !ids.includes(id));
+      if (sessions.length === 0) this.deletePermissionNotice(notice.permission);
+      else if (sessions.length < notice.sessions.length) this.keepPermissionNotice({ ...notice, sessions });
+    }
   }
 
   /** The tools the user clicked Always allow for in a session, in the order of the clicks. */

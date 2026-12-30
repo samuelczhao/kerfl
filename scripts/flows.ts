@@ -1889,6 +1889,16 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   answers("granted");
   await button("Ask macOS").click();
   check("a click when macOS allows it by now asks for nothing more", (await gone(row)) && calls().filter((line) => line.startsWith("tccutil reset")).length === 1, calls());
+
+  answers("unknown");
+  await gone(".working");
+  await say("look at the recipe");
+  await has(row, title);
+  await gone(".working");
+  await page.click("#archive");
+  check("archiving the session takes it away", await gone(row));
+  await page.keyboard.press("Meta+j");
+  check("from the morning report too, as nobody waits for it", (await has("#report-list h2, #report-list .empty")) && !(await run(() => document.querySelector("#report-list")!.textContent!.includes("macOS permission"))));
 }
 
 /** An account that runs other models through a gateway: chosen by hand only, named for what it runs, and without Auto. */

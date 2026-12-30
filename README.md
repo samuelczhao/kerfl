@@ -535,8 +535,9 @@ list while
 
 - it works, or waits for an approval, usage or another model, or a message or wake-up is still to reach it;
 - its last turn failed or was stopped, it says it is blocked, or it did not reach its finish line or pass its review;
-- it asks something, its [to-do list](#to-do-list) has something for you to do, it has proposed a task you have not
-  answered, or you wrote in it after its report;
+- it asks something, its [to-do list](#to-do-list) has something for you to do, it waits for
+  [a macOS permission](#what-macos-has-to-allow), it has proposed a task you have not answered, or you wrote in it after its
+  report;
 - its terminal or its shell in the side panel is open;
 - one of its own sub-sessions is still open for one of these reasons;
 - you brought it back from the archive and it has not worked since.
@@ -1127,6 +1128,9 @@ KerfL read and use your apps** stands under **Needs you** on that session's list
 why, and has one button, **Ask macOS** or **Repair**. After the click System Settings opens at the right list, and there you switch
 on **KerfL Screen**. KerfL notices within seconds, takes the item away and tells the sessions that waited. Nothing has to be
 restarted.
+
+A sub-session that waits for a permission is not [archived by itself](#sub-sessions), however long that takes. When you or its
+lead archive one, it is told nothing more, and the item goes with the last session that ran into it.
 
 | What is wrong | What the button does |
 |---|---|

@@ -2046,7 +2046,6 @@ export class Engine {
     this.subscribers.delete(sessionId);
     this.options.computer?.forget(sessionId);
     this.options.signIns?.forget(sessionId);
-    this.options.permissions?.forget(sessionId);
   }
 
   private requireChild(fromId: string, childId: string): void {

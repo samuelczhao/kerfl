@@ -31,6 +31,8 @@ function isDone(store: Store, { id, parentId, finishLine, review, broughtBackAt 
   const said = store.lastSaid(id);
   if (said?.role !== "assistant" || saysBlocked(said.text) || endsWithQuestion(said.text)) return false;
   if (store.getTodos(id).some((item) => item.status === "needs_user")) return false;
+  // A macOS permission that is missing stands on its list as well, and only a session that is not archived hears when it works.
+  if (store.listPermissionNotices().some(({ sessions }) => sessions.some((session) => session.id === id))) return false;
 
   // The report is in the lead's conversation once it was given to its agent. What was said here since was not reported.
   const report = store.lastNoteAbout(parentId!, id);

@@ -107,7 +107,7 @@ export function permissionWords({ permission, standing, askedAt, isStuck, hasOld
   };
 }
 
-/** Every notice that is up, the oldest first. One that only deleted sessions ran into is on nobody's list. */
+/** Every notice that is up, the oldest first. A session that is archived or deleted is taken off them; see `Store`. */
 export function permissionViews(store: Pick<Store, "listPermissionNotices" | "getSession">): PermissionView[] {
   return store.listPermissionNotices().map((notice) => {
     const sessions = new Set<string>();
@@ -282,8 +282,10 @@ export class Permissions {
     }
     const known = this.notice(permission);
     const about = known ?? { permission, since: this.now(), askedAt: null, isStuck: false, sessions: [], ...(await this.diagnose(permission, answer)) };
-    // Another session may have run into it, or the user clicked, while macOS was asked.
+    // Another session may have run into it, the user clicked, or this session gone, while macOS was asked.
     const notice = this.notice(permission) ?? about;
+    const session = this.store.getSession(sessionId);
+    if (!session || session.archivedAt !== null) return missingNote(permission);
     this.keep({ ...notice, sessions: [...notice.sessions.filter(({ id }) => id !== sessionId), { id: sessionId, waits: true }] });
     return missingNote(permission);
   }
@@ -304,7 +306,10 @@ export class Permissions {
 
   /** Looks after the notices that are up. The app calls this every few seconds. */
   look(): void {
-    for (const { permission, askedAt } of this.store.listPermissionNotices()) {
+    const notices = this.store.listPermissionNotices();
+    // The last one can also go with the sessions that ran into it.
+    if (notices.length === 0) this.mac.endAsking();
+    for (const { permission, askedAt } of notices) {
       const isWatched = askedAt !== null && this.now() - askedAt < WATCH_MS;
       if (!isWatched && this.now() - (this.checkedAt.get(permission) ?? 0) < CHECK_EVERY_MS) continue;
       if (this.looking.has(permission) || this.repairing.has(permission)) continue;
@@ -323,16 +328,6 @@ export class Permissions {
     for (const notice of this.store.listPermissionNotices()) {
       if (!notice.sessions.some(({ id, waits }) => id === sessionId && waits)) continue;
       this.store.keepPermissionNotice({ ...notice, sessions: notice.sessions.map((entry) => (entry.id === sessionId ? { ...entry, waits: false } : entry)) });
-    }
-  }
-
-  /** Drops a deleted session, and with the last one the notice. */
-  forget(sessionId: string): void {
-    for (const notice of this.store.listPermissionNotices()) {
-      const sessions = notice.sessions.filter(({ id }) => id !== sessionId);
-      if (sessions.length === notice.sessions.length) continue;
-      if (sessions.length > 0) this.store.keepPermissionNotice({ ...notice, sessions });
-      else this.store.deletePermissionNotice(notice.permission);
     }
   }
 

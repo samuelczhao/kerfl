@@ -118,9 +118,9 @@ test("one notice shows on the lists of the sessions that ran into it and of thei
   for (const id of [sub, other, sub]) await permissions.failed(id, "accessibility");
   expect(views().map(({ sessions }) => sessions.sort())).toEqual([[sub, lead, other].sort()]);
   expect(store.listPermissionNotices()[0]!.sessions).toHaveLength(2);
-  permissions.forget(sub);
+  store.deleteSessions([sub]);
   expect(views()[0]!.sessions).toEqual([other]);
-  permissions.forget(other);
+  store.deleteSessions([other]);
   expect(views()).toEqual([]);
 });
 
@@ -245,6 +245,45 @@ test("a session goes on once it works, and one that was deleted, or is stopped w
   await Bun.sleep(5);
   expect(prompts.slice(2)).toEqual([expect.stringContaining("[From KerfL: macOS lets KerfL Screen take screenshots now. Carry on with what waited for it.]")]);
   expect(engine.hasMessagesWaiting(stopped)).toBe(false);
+});
+
+test("a session that is archived is off the notice, which goes from its lead's list and the morning report when nobody else ran into it", async () => {
+  const { store, mac, clock, told, permissions, session, look, views } = setup();
+  const engine = new Engine(store, { accounts: [] } as never, {} as never, { permissions });
+  const lead = session();
+  const [byUser, byLead, other] = [session(lead), session(lead), session()];
+  for (const id of [byUser, byLead, other]) await permissions.failed(id, "screen");
+  engine.archiveSession(byUser);
+  expect(views()[0]!.sessions.sort()).toEqual([byLead, lead, other].sort());
+  engine.archiveChild(lead, byLead);
+  expect(views()[0]!.sessions).toEqual([other]);
+
+  // The user had macOS ask before they put the last one away: what asks is let go of as well.
+  await permissions.repair("screen");
+  engine.archiveSession(other);
+  expect([views(), morningReport(store, engine, 0).permissions]).toEqual([[], []]);
+  await look();
+  expect(mac.done.at(-1)).toBe("end asking");
+
+  // Back in the list it hears of it once it runs into it again, and not before.
+  engine.bringBack(other);
+  expect(views()).toEqual([]);
+  await permissions.failed(other, "screen");
+  expect(views()[0]!.sessions).toEqual([other]);
+  mac.answer = "granted";
+  clock.now += CHECK_EVERY_MS;
+  await look();
+  expect([views(), told.map((line) => line.split(":")[0])]).toEqual([[], [other]]);
+});
+
+test("a session that is archived while macOS is still asked about it leaves no notice behind", async () => {
+  const { store, permissions, session, views } = setup();
+  const [archived, deleted] = [session(), session()];
+  const failures = [archived, deleted].map((id) => permissions.failed(id, "screen"));
+  store.setArchived([archived], 1);
+  store.deleteSessions([deleted]);
+  await Promise.all(failures);
+  expect(views()).toEqual([]);
 });
 
 test("the notice outlasts a restart, and the morning report has it", async () => {
