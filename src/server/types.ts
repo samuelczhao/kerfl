@@ -297,6 +297,12 @@ export interface Attachment {
   path: string;
 }
 
+/** A message of the user's that waits for the turn that runs to end. */
+export interface QueuedMessage {
+  text: string;
+  attachments: Attachment[];
+}
+
 export interface Message {
   seq: number;
   role: MessageRole;

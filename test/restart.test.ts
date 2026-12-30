@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +95,7 @@ test("queued messages with their files and messages from other sessions survive 
 
   const calls: TurnRequest[] = [];
   const after = restart(path, answering(calls));
-  expect(after.engine.queuedTexts(lead.id)).toEqual(["also check the docs", "and the tests"]);
+  expect(after.engine.queuedMessages(lead.id).map(({ text }) => text)).toEqual(["also check the docs", "and the tests"]);
   after.engine.recoverAfterRestart();
   await settle(after.store, after.engine);
 
@@ -108,9 +109,28 @@ test("queued messages with their files and messages from other sessions survive 
   expect(after.store.listMessages(lead.id)[1]!.text).toBe("KerfL restarted while this turn was running, so the turn carries on from where it stopped.");
 
   const again = restart(path, answering(calls));
-  expect(again.engine.queuedTexts(lead.id)).toEqual([]);
+  expect(again.engine.queuedMessages(lead.id).map(({ text }) => text)).toEqual([]);
   expect(again.store.waitingLists("inbox").keys()).toEqual([]);
   expect(again.store.listOpenTurns()).toEqual([]);
+});
+
+test("messages queued by a KerfL that kept their files apart are still sent with them, and files left behind by a removed one are not", () => {
+  const path = newDatabase();
+  const before = new Store(path);
+  const [asked, removed] = [newSession(before), newSession(before)];
+  const file = { name: "build.png", mediaType: "image/png", path: "/tmp/attachments/build.png" };
+  const db = new Database(path);
+  const wait = (id: string, kind: string, items: unknown[]) => db.query("INSERT INTO waiting (session_id, kind, items) VALUES (?, ?, ?)").run(id, kind, JSON.stringify(items));
+  wait(asked.id, "queued", ["check the docs", "and this picture"]);
+  wait(asked.id, "queued_files", [file]);
+  wait(removed.id, "queued_files", [file]);
+
+  for (let starts = 0; starts < 2; starts++) {
+    const { engine } = restart(path, answering([]));
+    expect(engine.queuedMessages(asked.id)).toEqual([{ text: "check the docs", attachments: [] }, { text: "and this picture", attachments: [file] }] as ReturnType<typeof engine.queuedMessages>);
+    expect(engine.queuedMessages(removed.id)).toEqual([]);
+  }
+  expect(db.query("SELECT kind FROM waiting").all()).toEqual([{ kind: "queued" }]);
 });
 
 test("messages that waited for an idle session's turn to end go out at start-up", async () => {

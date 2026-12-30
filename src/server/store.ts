@@ -9,6 +9,7 @@ import type {
   FinishLine,
   Message,
   MessageRole,
+  QueuedMessage,
   Review,
   Session,
   SessionItem,
@@ -126,6 +127,23 @@ export class Store {
     if (!appColumns.includes("signer")) this.db.exec("ALTER TABLE computer_apps ADD COLUMN signer TEXT");
     // An earlier KerfL filed every program without a bundle id under "", so such a row allowed all of them.
     this.db.exec("DELETE FROM computer_apps WHERE bundle_id = ''");
+    this.tieQueuedFiles();
+  }
+
+  /**
+   * An earlier KerfL kept the files of a session's queued messages in a list of their own and did not note whose each was.
+   * They go with the last message. Those whose message was taken out of the queue were left behind, and go.
+   */
+  private tieQueuedFiles(): void {
+    const read = (kind: string) => this.db.query("SELECT session_id, items FROM waiting WHERE kind = ?").all(kind) as { session_id: string; items: string }[];
+    const files = new Map(read("queued_files").map((row) => [row.session_id, JSON.parse(row.items) as Attachment[]]));
+    for (const { session_id, items } of read("queued")) {
+      const texts = JSON.parse(items) as (string | QueuedMessage)[];
+      if (typeof texts[0] !== "string") continue;
+      const messages = texts.map((text, index) => ({ text, attachments: index === texts.length - 1 ? (files.get(session_id) ?? []) : [] }));
+      this.db.query("UPDATE waiting SET items = ? WHERE session_id = ? AND kind = 'queued'").run(JSON.stringify(messages), session_id);
+    }
+    this.db.exec("DELETE FROM waiting WHERE kind = 'queued_files'");
   }
 
   createSession(input: {
@@ -791,10 +809,10 @@ export class Store {
 }
 
 /**
- * What waits to go to a session: messages from other sessions, and the user's queued messages and their files. And the
- * sign-ins that ran out (see `SignIns`) which it is to hear about when they work again.
+ * What waits to go to a session: messages from other sessions, and the user's queued messages. And the sign-ins that ran out
+ * (see `SignIns`) which it is to hear about when they work again.
  */
-export type WaitingKind = "inbox" | "queued" | "queued_files" | "signed_out";
+export type WaitingKind = "inbox" | "queued" | "signed_out";
 
 /** An account's limits and login as KerfL last knew them; `limitedUntil` is in ms. */
 export interface SavedAccountState {

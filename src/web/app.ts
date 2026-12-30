@@ -9,7 +9,7 @@ import type { Refusal } from "../server/notices.ts";
 import type { SignInView } from "../server/sign-ins.ts";
 import type { Notice } from "../server/store.ts";
 import { waitWords, webAddress } from "../server/todos.ts";
-import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
+import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type QueuedMessage, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
@@ -68,7 +68,7 @@ interface SessionDetail {
   live: AgentEvent[];
   /** The `n` of the last event sent before this detail was read. */
   eventCount: number;
-  queued: string[];
+  queued: QueuedMessage[];
   /** The user's messages that the agent at work has not read yet, by `seq`. */
   unread: number[];
   terminal: boolean;
@@ -202,7 +202,7 @@ let liveText: HTMLElement | null = null;
 let draft: { node: HTMLElement; text: string; frame: number; settled: number; kept: number } | null = null;
 let thinking = false;
 let approvals: ApprovalRequest[] = [];
-let queued: string[] = [];
+let queued: QueuedMessage[] = [];
 /** The user's messages that the agent at work has not read yet, by `seq`. */
 let unread: number[] = [];
 let todos: TodoItem[] = [];
@@ -3373,7 +3373,7 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
   } else if (event.kind === "queue") {
-    queued = event.texts;
+    queued = event.messages;
     renderQueue();
   } else if (event.kind === "unread") {
     unread = event.seqs;
@@ -3443,11 +3443,11 @@ function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HT
 async function sendQueuedNow(index: number): Promise<void> {
   if (!current) return;
   const { id } = current;
-  const text = queued[index];
+  const text = queued[index]?.text;
   try {
     await accessHeld(id);
     // Whatever was queued before it may have gone out during the wait, and then another message has its place.
-    if (current?.id !== id || queued[index] !== text) return;
+    if (current?.id !== id || queued[index]?.text !== text) return;
     await api(`/api/sessions/${id}/queue/${index}`, "POST", {});
   } catch (error) {
     note(errorText(error));
@@ -3458,7 +3458,7 @@ async function sendQueuedNow(index: number): Promise<void> {
 async function askQueued(index: number): Promise<void> {
   if (!current) return;
   const { id } = current;
-  const text = queued[index]!;
+  const { text } = queued[index]!;
   try {
     await api(`/api/sessions/${id}/queue/${index}`, "DELETE");
   } catch (error) {
@@ -3474,7 +3474,7 @@ function renderQueue(): void {
   queueEl.hidden = queued.length + wakeUps.length === 0;
   const rows = [
     ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
-    ...queued.map((text, index) => {
+    ...queued.map(({ text, attachments }, index) => {
       const row = el("div", "queued");
       const label = el("span", "queued-label", "Queued");
       label.title = open?.usageWait ? "The agent gets this once there is usage again." : "The agent gets this when its turn ends.";
@@ -3484,7 +3484,7 @@ function renderQueue(): void {
       now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
       now.addEventListener("click", () => void sendQueuedNow(index));
       if (!open?.usageWait) row.append(now);
-      if (!open?.usageWait && isQuestion(text)) {
+      if (!open?.usageWait && attachments.length === 0 && isQuestion(text)) {
         const ask = el("button", "queued-now", "Ask as a quick question");
         ask.type = "button";
         ask.title = `${QUICK_QUESTION_IS} The agent does not get this message then.`;

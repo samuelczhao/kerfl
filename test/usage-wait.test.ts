@@ -172,7 +172,7 @@ test("what waited is handed to the agent that carries on inside its turn, when i
   expect(ctx.calls[2]!.prompt).toContain("1 background task running, which stopped with it");
   expect(given[0]).toBe("typed while it waited");
   expect(given[1]).toContain("the audit is clean");
-  expect(ctx.engine.queuedTexts(session.id)).toEqual([]);
+  expect(ctx.engine.queuedMessages(session.id).map(({ text }) => text)).toEqual([]);
 });
 
 test("an account still out at its reset is not given the turn: the session waits for the new time", async () => {
@@ -230,7 +230,7 @@ test("Stop ends the wait, and what was queued stays put until the next message",
 
   expect(ctx.engine.activity(session.id)).toBe("idle");
   expect(ctx.texts(session.id).at(-1)).toBe("system: Stopped.");
-  expect(ctx.engine.queuedTexts(session.id)).toEqual(["one more thing"]);
+  expect(ctx.engine.queuedMessages(session.id).map(({ text }) => text)).toEqual(["one more thing"]);
   expect(ctx.store.listOpenTurns()).toEqual([]);
 
   limited = false;

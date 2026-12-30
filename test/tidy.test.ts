@@ -9,7 +9,7 @@ import { handleMcp } from "../src/server/mcp.ts";
 import { morningReport } from "../src/server/morning-report.ts";
 import { Store } from "../src/server/store.ts";
 import { TIDY_AFTER_MS, tidySubSessions, type TidyEngine } from "../src/server/tidy.ts";
-import type { Driver, FinishLine, SessionItemBody, TurnRequest, TurnResult } from "../src/server/types.ts";
+import type { Driver, FinishLine, QueuedMessage, SessionItemBody, TurnRequest, TurnResult } from "../src/server/types.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "kerfl-tidy-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -303,7 +303,7 @@ test("messages that wait to go to a sub-session keep it, and so does a shell in 
   const first = setup({}, store);
   const ids = [await first.start("Queued"), await first.start("Inbox"), await first.start("Shell"), await first.start("Done")];
   await first.settle();
-  store.waitingLists<string>("queued").set(ids[0]!, ["one more thing"]);
+  store.waitingLists<QueuedMessage>("queued").set(ids[0]!, [{ text: "one more thing", attachments: [] }]);
   store.waitingLists<string>("inbox").set(ids[1]!, ["news"]);
 
   const shell = { read: (id: string) => (id === ids[2] ? "" : null), run: () => {}, close: async () => {} };

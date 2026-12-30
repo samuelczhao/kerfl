@@ -40,6 +40,7 @@ import type {
   FinishLine,
   FinishVerdict,
   Message,
+  QueuedMessage,
   Review,
   ReviewFinding,
   Session,
@@ -331,7 +332,7 @@ export type UiEvent = (
   /** `since` is when the running turn started, in ms; null while idle. */
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
-  | { kind: "queue"; texts: string[] }
+  | { kind: "queue"; messages: QueuedMessage[] }
   /** The user's messages that the agent at work has not read yet, by `seq`, each time they change. */
   | { kind: "unread"; seqs: number[] }
   /** The user took a message back that the agent had not read, so it is no longer in the conversation. */
@@ -526,6 +527,9 @@ interface TurnWatch {
 type TurnOrigin = "user" | "session";
 type AttemptEnd = "ok" | "stopped" | "failed" | "waiting_for_model_choice";
 /** Where an attempt left off when its account could not go on; `unread` are messages its agent was sent but never read. */
+/** What waits in a session's queue as the one message it goes out as, with the files of all of it. */
+const asOne = (queued: QueuedMessage[]): QueuedMessage => ({ text: queued.map(({ text }) => text).join("\n\n"), attachments: queued.flatMap(({ attachments }) => attachments) });
+
 /** A message put into a running turn, with the id its agent knows it by. */
 interface Steered {
   id: string;
@@ -589,13 +593,11 @@ export class Engine {
   private readonly unreadIds = new Map<string, string[]>();
   /** The messages handed into each running attempt, oldest first. */
   private readonly steered = new Map<string, Steered[]>();
-  /** Files attached to the messages waiting in `queued`, sent along with them. */
-  private readonly queuedFiles: WaitingLists<Attachment>;
   private readonly inbox: WaitingLists<string>;
   /** Sessions whose agent has answered everything and only waits on background tasks, so it can take what is in `inbox`. */
   private readonly onlyWaiting = new Set<string>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
-  private readonly queued: WaitingLists<string>;
+  private readonly queued: WaitingLists<QueuedMessage>;
   private readonly waiting = new Set<string>();
   /** The sub-sessions being made right now, by the session that asked for them. */
   private readonly starting = new Map<string, { title: string }[]>();
@@ -633,7 +635,6 @@ export class Engine {
     this.worktrees = options.worktreeRoot ? new Worktrees(options.worktreeRoot, store, (session) => this.hasOpen(session), (folder) => this.folderChanged(folder)) : null;
     this.inbox = store.waitingLists("inbox");
     this.queued = store.waitingLists("queued");
-    this.queuedFiles = store.waitingLists("queued_files");
     const now = Date.now();
     for (const saved of store.listAccountStates()) {
       const account = config.accounts.find((candidate) => candidate.id === saved.accountId);
@@ -869,9 +870,7 @@ export class Engine {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) {
       if (this.steer(sessionId, "user", text, attachments)) return;
-      if (attachments.length > 0) this.queuedFiles.set(sessionId, [...(this.queuedFiles.get(sessionId) ?? []), ...attachments]);
-      this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
-      this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+      this.setQueued(sessionId, [...this.queuedMessages(sessionId), { text, attachments }]);
       return;
     }
     const session = this.store.requireSession(sessionId);
@@ -1234,8 +1233,14 @@ export class Engine {
     return said ? truncate(said.text, REASON_CHARS) : "no reason was recorded";
   }
 
-  queuedTexts(sessionId: string): string[] {
+  queuedMessages(sessionId: string): QueuedMessage[] {
     return this.queued.get(sessionId) ?? [];
+  }
+
+  private setQueued(sessionId: string, messages: QueuedMessage[]): void {
+    if (messages.length > 0) this.queued.set(sessionId, messages);
+    else this.queued.delete(sessionId);
+    this.emit(sessionId, { kind: "queue", messages });
   }
 
   /** Whether a message, from the user or from another session, still waits to go to the session. */
@@ -1243,12 +1248,9 @@ export class Engine {
     return [this.queued, this.inbox].some((lists) => Boolean(lists.get(sessionId)?.length));
   }
 
-  /** Takes one waiting message out of the queue before it is sent. */
+  /** Takes one waiting message out of the queue before it is sent, with its files. */
   unqueue(sessionId: string, index: number): void {
-    const texts = this.queuedTexts(sessionId).filter((_, position) => position !== index);
-    if (texts.length > 0) this.queued.set(sessionId, texts);
-    else this.queued.delete(sessionId);
-    this.emit(sessionId, { kind: "queue", texts });
+    this.setQueued(sessionId, this.queuedMessages(sessionId).filter((_, position) => position !== index));
   }
 
   /**
@@ -1257,17 +1259,14 @@ export class Engine {
    * Returns which of the two happened. A turn that waits for usage keeps the message, which goes out when it carries on.
    */
   sendQueuedNow(sessionId: string, index: number): "steered" | "interrupted" | "none" {
-    const texts = this.queuedTexts(sessionId);
-    const text = texts[index];
-    if (text === undefined || this.usageWaits.has(sessionId)) return "none";
-    const files = texts.length === 1 ? (this.queuedFiles.get(sessionId) ?? []) : [];
-    if (this.steer(sessionId, "user", text, files)) {
-      if (files.length > 0) this.queuedFiles.delete(sessionId);
-      this.unqueue(sessionId, index);
+    const message = this.queuedMessages(sessionId)[index];
+    if (!message || this.usageWaits.has(sessionId)) return "none";
+    const others = this.queuedMessages(sessionId).filter((other) => other !== message);
+    if (this.steer(sessionId, "user", message.text, message.attachments)) {
+      this.setQueued(sessionId, others);
       return "steered";
     }
-    this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
-    this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+    this.setQueued(sessionId, [message, ...others]);
     if (this.isRunning(sessionId)) this.interrupt(sessionId);
     else this.sendQueued(sessionId, "ok");
     return "interrupted";
@@ -1347,11 +1346,10 @@ export class Engine {
    */
   private handOverWaiting(sessionId: string, unread: Message[]): void {
     for (const message of unread) this.giveAgent(sessionId, message.role, message.text, message.attachments ?? [], () => message);
-    const queued = this.queuedTexts(sessionId);
-    if (queued.length > 0 && this.steer(sessionId, "user", queued.join("\n\n"), this.queuedFiles.get(sessionId))) {
-      this.queued.delete(sessionId);
-      this.queuedFiles.delete(sessionId);
-      this.emit(sessionId, { kind: "queue", texts: [] });
+    const queued = this.queuedMessages(sessionId);
+    if (queued.length > 0) {
+      const { text, attachments } = asOne(queued);
+      if (this.steer(sessionId, "user", text, attachments)) this.setQueued(sessionId, []);
     }
     this.steerInbox(sessionId);
   }
@@ -1364,13 +1362,11 @@ export class Engine {
 
   /** Sends what the user queued during the turn that just ended, unless the session is waiting on a model choice. */
   private sendQueued(sessionId: string, end: AttemptEnd): void {
-    const texts = this.queuedTexts(sessionId);
-    if (texts.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
-    const files = this.queuedFiles.get(sessionId) ?? [];
-    this.queued.delete(sessionId);
-    this.queuedFiles.delete(sessionId);
-    this.emit(sessionId, { kind: "queue", texts: [] });
-    this.send(sessionId, texts.join("\n\n"), files).catch((error) => console.error(`[${sessionId}]`, error));
+    const queued = this.queuedMessages(sessionId);
+    if (queued.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
+    const { text, attachments } = asOne(queued);
+    this.setQueued(sessionId, []);
+    this.send(sessionId, text, attachments).catch((error) => console.error(`[${sessionId}]`, error));
   }
 
   /** Whether the session's agent is in the middle of a turn, rather than idle or waiting for usage. */
@@ -2033,7 +2029,7 @@ export class Engine {
 
   /** Drops what is held in memory for a deleted session. It was idle, so it has no turn, approval or terminal to end. */
   private forget(sessionId: string): void {
-    for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
+    for (const lists of [this.queued, this.inbox]) lists.delete(sessionId);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.toldOfNoChrome.delete(sessionId);
@@ -2556,14 +2552,11 @@ export class Engine {
     this.store.openTurn(sessionId, "session", 0);
     this.live.set(sessionId, []);
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
-    const queued = this.queuedTexts(sessionId);
+    const queued = this.queuedMessages(sessionId);
     if (queued.length > 0) {
-      const attachments = this.queuedFiles.get(sessionId) ?? [];
-      this.queued.delete(sessionId);
-      this.queuedFiles.delete(sessionId);
-      this.emit(sessionId, { kind: "queue", texts: [] });
+      const { text, attachments } = asOne(queued);
+      this.setQueued(sessionId, []);
       this.system(sessionId, status);
-      const text = queued.join("\n\n");
       const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
       this.emit(sessionId, { kind: "message", message });
       return { prompt: `${text}\n\n${round}`, promptSeq: message.seq, attachments };
@@ -2893,7 +2886,7 @@ export class Engine {
     cutOff: CutOff | null,
   ): Promise<AttemptResult> {
     const unread = cutOff?.unread ?? [];
-    const queuedBefore = this.queuedTexts(sessionId).length;
+    const queuedBefore = this.queuedMessages(sessionId).length;
     // Before the session is read, so that what the user changes during the wait, such as its access, counts for this turn.
     if (this.options.chrome) await Promise.race([this.lookForChrome(sessionId), aborted(signal)]);
     let ready: Account | void = signal.aborted ? undefined : this.account(this.store.requireSession(sessionId).accountId);
@@ -2907,7 +2900,7 @@ export class Engine {
       }
     }
     if (signal.aborted || !ready) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
-    const sentMeanwhile = this.queuedTexts(sessionId).length > queuedBefore;
+    const sentMeanwhile = this.queuedMessages(sessionId).length > queuedBefore;
     const session = this.askWithoutAuto(this.store.requireSession(sessionId));
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];

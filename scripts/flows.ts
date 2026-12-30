@@ -1509,6 +1509,23 @@ async function unread({ page, store, idOf, check, has, gone, run, open, say, rel
   await say("what is short?");
   await page.locator("#queue .queued", { hasText: "what is short?" }).locator("button", { hasText: "Ask as a quick question" }).click();
   check("a queued question can be asked so as well, and leaves the queue", (await gone("#queue .queued")) && (await has(".side-entry .msg.user > .bubble", "what is short?")) && (await has(".side-entry .msg.assistant", "codex answer")));
+  await gone(".working");
+
+  await say("at length");
+  await has(".working");
+  await page.setInputFiles("#attach-input", { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await has("#attached", "shot.png");
+  await say("what is on this?");
+  const withFile = page.locator("#queue .queued", { hasText: "what is on this?" });
+  await withFile.waitFor();
+  check("but not one with a file, which would lose it", (await withFile.locator("button").allTextContents()).join("|") === "Send now|", await withFile.locator("button").allTextContents());
+  await withFile.locator(".icon-button").click();
+  await gone("#queue .queued");
+  await say("now rename the files");
+  await has("#queue .queued", "now rename the files");
+  const sent = async () => store.listMessages(store.listSessions().find(({ title }) => title === "Codex one")!.id).find(({ text }) => text === "now rename the files");
+  await until(async () => Boolean(await sent()));
+  check("and one that is taken out of the queue takes its file along, so the next one goes without it", ((await sent())?.attachments ?? []).length === 0 && (await has(".msg.user", "now rename the files")), await sent());
 }
 
 /** The long silence while Claude Code summarizes a conversation: what the page says then, and for how long. */

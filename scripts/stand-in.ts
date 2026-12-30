@@ -325,7 +325,8 @@ process.exit(0);
 const FAKE_CODEX = `#!/usr/bin/env bun
 const out = (e) => process.stdout.write(JSON.stringify(e) + "\\n");
 if (process.argv[2] !== "exec") { console.log("Logged in using ChatGPT"); process.exit(0); }
-out({ type: "thread.started", thread_id: "codex-1" }); await Bun.sleep(1800);
+const asked = await Bun.stdin.text();
+out({ type: "thread.started", thread_id: "codex-1" }); await Bun.sleep(asked.includes("at length") ? 5000 : 1800);
 out({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "codex answer" } });
 out({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 `;

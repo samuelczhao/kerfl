@@ -7,7 +7,7 @@ import type { Config } from "../src/server/config.ts";
 import { Engine, SessionBusyError } from "../src/server/engine.ts";
 import { addWorktree, removeWorktree } from "../src/server/git.ts";
 import { Store } from "../src/server/store.ts";
-import type { Driver, Session, TurnRequest, TurnResult } from "../src/server/types.ts";
+import type { Driver, QueuedMessage, Session, TurnRequest, TurnResult } from "../src/server/types.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "kerfl-delete-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -94,7 +94,8 @@ function fill(store: Store, id: string): void {
   store.addNotice(id, "Done", 1, 5);
   store.addCard({ id: `card of ${id}`, sessionId: id, tool: "Bash", summary: "ls", toolUseId: null, askedAt: 1 });
   store.allowToolAlways(id, "Edit");
-  for (const kind of ["inbox", "queued", "queued_files"] as const) store.waitingLists<string>(kind).set(id, ["waiting"]);
+  store.waitingLists<string>("inbox").set(id, ["waiting"]);
+  store.waitingLists<QueuedMessage>("queued").set(id, [{ text: "waiting", attachments: [] }]);
 }
 
 test("deleting a session removes it and all its sub-sessions from every table, and nothing of any other session", async () => {
@@ -112,12 +113,12 @@ test("deleting a session removes it and all its sub-sessions from every table, a
   let told = 0;
   const engine = new Engine(ctx.store, config, { claude: ctx.driver }, ctx.options);
   engine.onChange(() => told++);
-  expect(engine.queuedTexts(child.id)).toEqual(["waiting"]);
+  expect(engine.queuedMessages(child.id).map(({ text }) => text)).toEqual(["waiting"]);
   expect(await engine.deleteSession(ctx.lead.id)).toEqual({ deleted: family, kept: [] });
 
   expect(Object.values(rowsFor(ctx.path, family)).every((count) => count === 0)).toBe(true);
   expect(rowsFor(ctx.path, [other.id])).toEqual(others);
-  expect(engine.queuedTexts(child.id)).toEqual([]);
+  expect(engine.queuedMessages(child.id).map(({ text }) => text)).toEqual([]);
   expect(ctx.closedShells.sort()).toEqual([...family].sort());
   expect(told).toBeGreaterThan(0);
   expect(existsSync(ctx.repo)).toBe(true);
