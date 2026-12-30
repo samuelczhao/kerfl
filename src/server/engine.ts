@@ -1254,7 +1254,7 @@ export class Engine {
    * Moves a session to another vendor or account at the user's request, along with every idle sub-session
    * that was on the same account. A change of vendor first snapshots the working folder so it can be undone.
    * One that waits for usage stops waiting and carries on there. Returns the moved sub-sessions as well.
-   * Without `accountId` it goes to the first usable account in the pool.
+   * Without `accountId` it goes to the first of the vendor's `startingAccounts` that is usable.
    * @throws {Error} when the session is mid-turn, or the vendor has no usable account or driver.
    */
   async switchTo(sessionId: string, vendor: Vendor, accountId?: string): Promise<{ session: Session; moved: Session[] }> {
@@ -1262,9 +1262,8 @@ export class Engine {
     if (this.terminals.has(sessionId)) throw new Error("Close the terminal before switching.");
     const session = this.store.requireSession(sessionId);
     if (!this.drivers[vendor]) throw new Error(`${vendor} is not set up yet.`);
-    const target = accountId
-      ? this.config.accounts.find((account) => account.id === accountId && account.vendor === vendor)
-      : this.config.accounts.find((account) => account.vendor === vendor && inPool(account) && !this.isUnavailable(account.id));
+    const wanted = accountId || this.startingAccounts(vendor).find(({ id }) => !this.isUnavailable(id))?.id;
+    const target = this.config.accounts.find((account) => account.id === wanted && account.vendor === vendor);
     if (!target) throw new Error(`No usable ${vendor} account.`);
     if (target.id === session.accountId) return { session, moved: [] };
 
@@ -1622,7 +1621,7 @@ export class Engine {
     };
   }
 
-  /** The accounts of a vendor that a session may start on when nobody names one, the best first: the pool's logins, then its gateways. */
+  /** The accounts of a vendor a session may go to when nobody names one, the best first: the pool's logins, then its gateways. */
   private startingAccounts(vendor: Vendor): AccountStatus[] {
     const pool = this.accounts().filter((account) => account.vendor === vendor && account.inPool);
     return [...pool.filter(({ gateway }) => !gateway), ...pool.filter(({ gateway }) => gateway)];
