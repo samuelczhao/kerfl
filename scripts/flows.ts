@@ -1767,7 +1767,7 @@ async function asks(kit: Kit): Promise<void> {
     detail: "Listen to the voice and pick a cover.\nI recommend <b>green</b>. After that I print it.",
     links: [{ label: "The <i>shop</i>", url: "https://shop.example/covers" }, { label: "The order", url: "https://shop.example/order" }],
     files: ["voice.wav", "cover.png", "notes.md"].map(file),
-    answers: ["The green one", "The blue one", "Neither"],
+    answers: ["The green one, short title", "The blue one", "Neither"],
   };
   const served = async (name: string) => (await fetch(`${base}/api/sessions/${idOf("Small")}/files${file(name)}`)).status;
   await open("Small");
@@ -1816,18 +1816,16 @@ async function asks(kit: Kit): Promise<void> {
   await has(".todo-about .detail", "I now recommend blue.");
   await say("ask me");
   await has(".approval", "touch approved.txt");
-  await about.locator("button", { hasText: "The green one" }).click();
-  check("a ready answer is sent as the user's message, word for word", await until(() => store.listMessages(idOf("Small")).some(({ role, text }) => role === "user" && text === "The green one")));
+  await about.locator("button", { hasText: "The green one, short title" }).click();
+  check("a ready answer is sent as the user's message, word for word", await until(() => store.listMessages(idOf("Small")).some(({ role, text }) => role === "user" && text === "The green one, short title")));
   check("it answers no card", (await page.locator(".approval").count()) === 1);
-  check("and it is sent once", (await has(".todo-about .answered", "You answered “The green one”.")) && (await about.locator(".choices").count()) === 0);
+  check("and it is sent once", (await has(".todo-about .answered", "You answered “The green one, short title”.")) && (await about.locator(".choices").count()) === 0);
   await page.locator(".approval button", { hasText: /^Deny$/ }).click();
   await gone(".working");
 
   await update([{ ...item, detail: "Here is a draft of the back.", files: [file("draft.mp4")] }]);
   await open("Medium");
   rmSync(file("draft.mp4"));
-  // The page reads the sessions again a moment after a change, which must not fall into the restart.
-  await page.waitForTimeout(500);
   await restart();
   await reload();
   const dot = page.locator(".session-item", { hasText: "Small" }).first().locator(".dot.amber");
@@ -1850,6 +1848,22 @@ async function asks(kit: Kit): Promise<void> {
   check("a click on its line there opens the session with the item open", (await has("#session-title", "Small")) && (await gone("#report-view")) && (await until(() => isOpen("Pick the cover"))));
   await update([{ text: "Print it", status: "done" }]);
   check("once it is off the list nothing of it is left, nor are its files served", (await gone(".todo-about")) && (await served("cover.png")) === 404);
+
+  // As when the engine restarts at that moment. An error that nothing in the page takes care of fails the part's last check.
+  const reads = ["**/api/state", "**/api/sessions/*/folder"];
+  const cut = new Set<string>();
+  for (const read of reads) {
+    await page.route(read, (route: any) => {
+      cut.add(read);
+      return route.abort();
+    });
+  }
+  await say("short last one");
+  await until(() => cut.size === reads.length);
+  await patch(kit, "Big", { title: "Big by then" });
+  await page.waitForTimeout(400);
+  for (const read of reads) await page.unroute(read);
+  check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
 const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };

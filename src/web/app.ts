@@ -3244,7 +3244,7 @@ function onUiEvent(event: UiEvent): void {
     renderControls();
     renderFooter();
     if (finished) {
-      void refreshFolder();
+      void refreshFolder().catch(() => {});
       prepareReply();
     }
   } else if (event.kind === "accounts") {
@@ -3610,7 +3610,7 @@ async function showTerminal(): Promise<void> {
     scroller.scrollTop = scroller.scrollHeight;
     if (!problem) return;
     note(problem);
-    void refreshFolder();
+    void refreshFolder().catch(() => {});
   });
   renderControls();
   terminalPane.focus();
@@ -3841,10 +3841,27 @@ async function openSession(id: string, resync = false): Promise<void> {
 let refreshesAsked = 0;
 let newestRefresh = 0;
 
-/** Reads the sessions and accounts again. An answer that arrives after a newer one is left out. */
-async function refresh(): Promise<void> {
+const readState = () => api<AppState>("/api/state");
+
+/** How long the page waits before it asks an engine again that did not answer. */
+const STATE_RETRY_MS = 1000;
+
+/** What the engine says of all sessions. While it does not answer, as when it restarts, it is asked again until it does. */
+async function stateOnceBack(): Promise<AppState> {
+  for (;;) {
+    const latest = await readState().catch(() => null);
+    if (latest) return latest;
+    await new Promise((again) => setTimeout(again, STATE_RETRY_MS));
+  }
+}
+
+/**
+ * Reads the sessions and accounts again. An answer that arrives after a newer one is left out. What the page does by
+ * itself reads with `stateOnceBack`, since nobody is waiting for it who could be told of an error.
+ */
+async function refresh(read = readState): Promise<void> {
   const asked = ++refreshesAsked;
-  const latest = await api<AppState>("/api/state");
+  const latest = await read();
   if (asked < newestRefresh) return;
   newestRefresh = asked;
   const before = app.sessions;
@@ -5408,10 +5425,10 @@ engineEvents.onopen = () => void checkNotifyStatus().catch(() => {});
 engineEvents.onmessage = (message) => {
   if (message.data === "notices") return void showNotices().catch(() => {});
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => void refresh(), 150);
+  refreshTimer = setTimeout(() => void refresh(stateOnceBack), 150);
 };
 
-void refresh().then(() => {
+void refresh(stateOnceBack).then(() => {
   const first = app.sessions.find((session) => session.id === clickedSession) ?? app.sessions[0];
   if (first) void openSession(first.id);
   void offerReport(false).catch(() => {});
