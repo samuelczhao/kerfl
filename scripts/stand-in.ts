@@ -19,7 +19,7 @@ export const option = (name: string, fallback: string) => {
   return at === -1 ? fallback : process.argv[at + 1]!;
 };
 
-const freePort = () => {
+export const freePort = () => {
   const probe = Bun.serve({ port: 0, fetch: () => new Response() });
   const { port } = probe;
   void probe.stop(true);
