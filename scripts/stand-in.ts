@@ -450,14 +450,77 @@ export function writePrivacyTools(home: string): string {
   return folder;
 }
 
-/** An account that runs other models through a gateway. Nothing listens at its address, and the stand-in does not go there. */
-const GATEWAY_ENV = {
-  ANTHROPIC_BASE_URL: "https://gateway.example/api",
+/** An account that runs other models through the stand-in for a gateway. The stand-in `claude` does not go there. */
+const gatewayEnv = (host: string) => ({
+  ANTHROPIC_BASE_URL: `http://${host}/api`,
   ANTHROPIC_AUTH_TOKEN: "made-up",
   ANTHROPIC_DEFAULT_OPUS_MODEL: "made-up/large",
   ANTHROPIC_DEFAULT_SONNET_MODEL: "made-up/large",
   ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up/small",
-};
+  CLAUDE_CODE_MAX_CONTEXT_TOKENS: "200000",
+});
+
+const CONVERSATION_PATHS = ["/api/v1/chat/completions", "/api/v1/messages"];
+const MADE_UP_COMPANIES = ["Acorn", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo", "Hazel", "Ivy", "Juniper", "Larch", "Maple"];
+
+/** A gateway's list of models in the form OpenRouter gives its own: 360 that an agent can use, and three that it cannot. */
+export function madeUpModels(): object[] {
+  const model = (id: string, name: string, context_length: number, prompt: number, completion: number, more: object = {}) => ({
+    id,
+    name,
+    context_length,
+    pricing: { prompt: String(prompt / 1_000_000), completion: String(completion / 1_000_000) },
+    supported_parameters: ["max_tokens", "tools"],
+    endpoints: CONVERSATION_PATHS,
+    ...more,
+  });
+  const families = MADE_UP_COMPANIES.flatMap((company, at) =>
+    Array.from({ length: 29 }, (_, step) => {
+      const [size, version] = [["mini", "base", "pro"][step % 3]!, 1 + Math.floor(step / 3) / 2];
+      return model(`${company.toLowerCase()}/${size}-${version}`, `${company} Labs: ${company} ${size} ${version}`, [262_144, 1_048_576, 400_000][step % 3]!, (0.05 + at / 100) * (step + 1), 0.4 * (step + 1));
+    }),
+  );
+  return [
+    ...families,
+    model("made-up/large", "Made Up: Large", 400_000, 0.6, 2.2),
+    model("made-up/small", "Made Up: Small", 262_144, 0.075, 0.3),
+    model("made-up/large:free", "Made Up: Large (free)", 400_000, 0, 0),
+    model("made-up/short", "Made Up: Short", 32_768, 0.02, 0.05),
+    ...["Oak", "Pine", "Rowan", "Spruce", "Teak", "Willow"].map((tree) => model(`grove/${tree.toLowerCase()}`, `Grove: ${tree}`, 1_000_000, 1.5, 7.5)),
+    model("router/auto", "Auto Router", 2_000_000, -1_000_000, -1_000_000),
+    model("router/thrifty", "Thrifty Router", 200_000, -1_000_000, -1_000_000),
+    model("made-up/no-tools", "Made Up: No tools", 200_000, 0.1, 0.1, { supported_parameters: ["max_tokens"] }),
+    model("made-up/large:batch", "Made Up: Large (batch)", 400_000, 0.3, 1.1, { endpoints: ["/api/v1/batches"] }),
+    model("made-up/painter", "Made Up: Painter", 32_000, 3, 9, { supported_parameters: [] }),
+  ];
+}
+
+/** What a stand-in for a gateway answers, and what it was asked. */
+export interface StandInGateway {
+  host: string;
+  /** Every request so far, as the method, the path and the names and values of its headers. */
+  asked: { method: string; path: string; headers: Record<string, string> }[];
+  /** Set to an HTTP status to have it refuse, and back to null. */
+  refuses: number | null;
+  stop(): void;
+}
+
+/** A gateway on this Mac that has a list of models and nothing else. */
+export function startGateway(): StandInGateway {
+  const gateway: StandInGateway = { host: "", asked: [], refuses: null, stop: () => void server.stop(true) };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const { pathname: path } = new URL(request.url);
+      gateway.asked.push({ method: request.method, path, headers: Object.fromEntries(request.headers) });
+      if (gateway.refuses !== null) return Response.json({ error: { message: "Made-up trouble." } }, { status: gateway.refuses });
+      return path === "/api/v1/models" ? Response.json({ data: madeUpModels() }) : new Response(null, { status: 404 });
+    },
+  });
+  gateway.host = `127.0.0.1:${server.port}`;
+  return gateway;
+}
 
 /** A login that runs a model of its own under one of the names, as with a pinned version. */
 const PINNED_ENV = { ANTHROPIC_DEFAULT_HAIKU_MODEL: "made-up-haiku" };
@@ -486,7 +549,8 @@ function saysItRuns({ stdout }: { stdout: ReadableStream<Uint8Array> }): Promise
 /** Runs a compiled engine on a fresh copy of the made-up data. `stop` ends it and removes that copy. */
 export async function startEngine(binary: string, home: string) {
   seed();
-  const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: GATEWAY_ENV }];
+  const gateway = startGateway();
+  const accounts = [{ id: "a", vendor: "claude" }, { id: "b", vendor: "claude" }, { id: "c", vendor: "claude", env: PINNED_ENV }, { id: "x", vendor: "codex" }, { id: "g", vendor: "claude", label: "Gateway", env: gatewayEnv(gateway.host) }];
   for (const folder of ["bin", "x"]) mkdirSync(join(home, folder), { recursive: true });
   cpSync(join(seedDir, "kerfl.sqlite"), join(home, "kerfl.sqlite"));
   for (const [name, script] of [["claude", FAKE_CLAUDE], ["codex", FAKE_CODEX], ["aws", fakeAws(home)], ["shell", FAKE_SHELL], ["screen", fakeScreen(home)]] as const) {
@@ -506,6 +570,7 @@ export async function startEngine(binary: string, home: string) {
     };
     const stop = async () => {
       await end();
+      gateway.stop();
       rmSync(home, { recursive: true, force: true });
     };
     const tooLong = setTimeout(() => engine.kill("SIGKILL"), START_MS);
@@ -520,7 +585,7 @@ export async function startEngine(binary: string, home: string) {
       await end();
       return run(port);
     };
-    return { base: `http://127.0.0.1:${port}`, pid: engine.pid, stop, restart };
+    return { base: `http://127.0.0.1:${port}`, pid: engine.pid, gateway, stop, restart };
   };
   for (let tries = 1; ; tries++) {
     const port = freePort();
@@ -528,7 +593,10 @@ export async function startEngine(binary: string, home: string) {
     try {
       return await run(port);
     } catch (error) {
-      if (tries === PORT_TRIES) throw error;
+      if (tries === PORT_TRIES) {
+        gateway.stop();
+        throw error;
+      }
       console.log(`An engine did not start on port ${port}. Trying another port.`);
     }
   }

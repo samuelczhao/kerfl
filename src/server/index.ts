@@ -12,10 +12,12 @@ import { claudeDriver } from "./drivers/claude.ts";
 import { codexDriver } from "./drivers/codex.ts";
 import { stopEarly } from "./early.ts";
 import { APPROVAL_DECISIONS, Engine, SessionBusyError, type ApprovalDecision, type UiEvent } from "./engine.ts";
+import { gatewayOf } from "./gateway.ts";
 import { addWorktree, checkpointWorkingFolder, folderChanges, folderStatus, mentionableFiles, removeWorktree, workFolder } from "./git.ts";
 import { readIdentity } from "./identity.ts";
 import { isMacBusy } from "./mac-load.ts";
 import { MacSleep } from "./mac-sleep.ts";
+import { ModelLists } from "./model-list.ts";
 import { handleMcp, waitingReply, waitsOnUser } from "./mcp.ts";
 import { morningReport } from "./morning-report.ts";
 import { appProgram, Notices, postThrough, type Refusal } from "./notices.ts";
@@ -112,6 +114,18 @@ const engine = new Engine(store, config, drivers, {
   identify: readIdentity,
 });
 void engine.refreshIdentities();
+const modelLists = new ModelLists();
+
+/**
+ * The models of the gateway an account goes through; with `again` the gateway is asked for them now.
+ * @throws {HttpError} when the account goes through none.
+ */
+async function modelsAt(accountId: string, again: boolean): Promise<Response> {
+  const account = config.accounts.find(({ id }) => id === accountId);
+  if (!account || !gatewayOf(account)) throw new HttpError(404, "No account of that name goes through a gateway.");
+  return json(await modelLists.of(account, again));
+}
+
 const terminals = new Terminals();
 
 interface TerminalSocket {
@@ -403,6 +417,15 @@ const server = Bun.serve({
       }),
     },
 
+    /** The models an account's gateway has. GET answers from the list KerfL has kept for up to a day, and POST has it read again. */
+    "/api/accounts/:id/models": {
+      GET: handle((request) => modelsAt(request.params.id, false)),
+      POST: handle((request) => {
+        guardWrite(request);
+        return modelsAt(request.params.id, true);
+      }),
+    },
+
     /** What every session did since a time in ms. */
     "/api/report": {
       GET: handle((request) => {
@@ -462,7 +485,7 @@ const server = Bun.serve({
           cwd,
           vendor,
           accountId: input.accountId ? String(input.accountId) : undefined,
-          model: typeof input.model === "string" ? input.model : undefined,
+          model: input.model === null ? null : typeof input.model === "string" && input.model ? input.model : undefined,
           effort: input.effort === undefined ? undefined : asEffort(input.effort),
           access: input.access ? asAccess(input.access) : undefined,
         });

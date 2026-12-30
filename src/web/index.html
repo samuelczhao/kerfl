@@ -97,6 +97,7 @@
             <span id="context-meter" class="context-meter" hidden></span>
             <select id="account-select" class="quiet" title="Account" aria-label="Account" disabled></select>
             <select id="model-select" class="quiet" title="Model" aria-label="Model" disabled></select>
+            <button id="model-button" class="quiet" type="button" hidden></button>
             <select id="effort-select" class="quiet" title="Effort" aria-label="Effort" disabled>
               <option value="">Default effort</option>
               <option value="low">Low</option>
@@ -179,6 +180,7 @@
         <label>Folder <input id="new-cwd" type="text" placeholder="~ (your home folder)" /></label>
         <label>Start with <select id="new-account"></select></label>
         <p id="new-account-note" class="dialog-note" hidden></p>
+        <label id="new-model-row" hidden>Model <button id="new-model" class="field" type="button"></button></label>
         <p id="new-error" class="error" hidden></p>
         <div class="dialog-row">
           <button type="button" id="new-cancel" class="button">Cancel</button>

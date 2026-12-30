@@ -147,9 +147,10 @@ list more than one account of a vendor: some forbid getting around usage limits.
 - KerfL has no server elsewhere. The agents send your conversations to their vendors, as they always do. With a Claude
   login, a small Claude model also reads messages of Codex sessions, to write their titles, suggest your next message and
   judge finish lines. An account on [a gateway](#models-through-a-gateway) sends them to the gateway, and on to whichever company
-  runs the model. KerfL makes two kinds of request by itself: an empty one to the vendor's API, or to the gateway's, to see whether
-  the network is back, and one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
-  it has run out. When an agent [reads a web page](#reading-web-pages), the request goes from your Mac to that site and names
+  runs the model. KerfL makes three kinds of request by itself: an empty one to the vendor's API, or to the gateway's, to see whether
+  the network is back; one to AWS, to see [whether your sign-in there works](#command-line-sign-ins) after a command said that
+  it has run out; and one to a gateway for [the list of its models](#what-is-different-there), without your key, when you open the
+  model menu there. When an agent [reads a web page](#reading-web-pages), the request goes from your Mac to that site and names
   neither you nor KerfL.
 
 ### Choices the author made, and how to be stricter
@@ -256,7 +257,7 @@ the checks, the conventions, and how to send a change.
   The button says how many it skipped, and why when you point at it.
 - **Rename**: click the title, or type `/rename New name`.
 - **Model and effort**: the pickers under the message box, or `/model opus` and `/effort high`. They apply from
-  the next turn. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex, which gets
+  the next turn. On [a gateway](#what-is-different-there) the model picker searches all the models it has. Effort is passed as `--effort` to Claude Code and as `model_reasoning_effort` to Codex, which gets
   the highest level below the picked one when its model does not take that one.
   A new Claude session starts on Fable at extra high, and a sub-session on Opus at extra high; both names
   follow that family's newest model. Codex sessions keep Codex's own defaults.
@@ -925,7 +926,7 @@ things to know first:
      the way of the key.
    - **The four model variables** say what runs under each of Claude Code's names. Set all four: a name left out is asked for as
      the Claude model it is. Pick from [the models that take tools](https://openrouter.ai/models?supported_parameters=tools);
-     an agent can do nothing with the others.
+     an agent can do nothing with the others. A session can run on any other of them too, picked in its model menu.
    - **`CLAUDE_CODE_MAX_CONTEXT_TOKENS`** is the most a conversation may hold, and should not be above what the smallest of the
      models takes. Without it Claude Code counts on a million tokens, and a long conversation fails on a smaller model instead
      of being summarized.
@@ -954,7 +955,20 @@ KerfL does not know of it and treats the account as a login.
   maps when that is not set, and never from another account. This costs a little credit. The account's card under **Accounts**
   names the model. Sessions on your logins never use a gateway for these, unless it is in the pool.
 - **No usage is checked** and no login is asked for. The card says **paid by use**.
-- **The picker for another model** takes any name the gateway has, under **Other…**.
+- **The model menu lists what the gateway has.** On a gateway the menu under the message box has a search box and every model
+  there that an agent can use: those that take tools, without the ones that OpenRouter serves only in batches. The models your
+  account maps and the one the session runs on stand on top, the others by company. Each entry shows the id, how many tokens a
+  conversation can hold, and the price in dollars for a million tokens in and out; a dash means that the gateway gives no fixed
+  price, as for a router that picks the model itself. Type any part of the id or the name, go through the list with ↑ and ↓,
+  pick with Return, and leave with Esc. The dialog for a new session has the same menu once you pick such an account under
+  **Start with**.
+- **A model that holds less than your account counts on** says so in its entry. Claude Code summarizes a conversation when it
+  comes near `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, or a million tokens without that setting; a model that takes less fails before that.
+- **Other…** at the end of the menu takes any name, also one that is not listed.
+- **Where the list comes from:** KerfL asks the gateway itself, at `https://openrouter.ai/api/v1/models` for OpenRouter, without your
+  key. It does so when you first open the menu, and keeps the list for a day or until the engine restarts. **Read again** asks
+  anew. A gateway that has no such list, wants a key for it, or does not say in it which models take tools leaves the menu with
+  what your account maps and **Other…**, and a line that says why.
 
 What you see when the gateway says no:
 
