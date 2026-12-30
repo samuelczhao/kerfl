@@ -19,6 +19,7 @@ export type Standing = "never_asked" | "refused" | "stale" | "unclear";
 /** A permission that is missing, which some sessions ran into and the user was shown. Times are in ms. */
 export interface PermissionNotice {
   permission: Permission;
+  /** Why it is missing, as KerfL last saw it before the user's click. */
   standing: Standing;
   since: number;
   /** When the user last clicked the button that repairs it, or null when they have not yet. */
@@ -182,6 +183,7 @@ export interface PrivacyPort {
 
 /** Why a permission is missing, by what is on record. */
 const STANDINGS: Record<OnRecord, Standing> = { on: "stale", off: "refused", nothing: "never_asked" };
+const standingOf = (record: OnRecord | null): Standing => (record === null ? "unclear" : STANDINGS[record]);
 
 const LAUNCH_SERVICES = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 const TOOLS = { tccutil: "/usr/bin/tccutil", open: "/usr/bin/open", lsregister: LAUNCH_SERVICES };
@@ -334,6 +336,8 @@ export class Permissions {
     const session = this.store.getSession(sessionId);
     if (!session || session.archivedAt !== null) return missingNote(permission);
     this.keep({ ...notice, sessions: [...notice.sessions.filter(({ id }) => id !== sessionId), { id: sessionId, waits: true }] });
+    // The list may have changed since the notice came up.
+    if (known) await this.lookAtRows(permission);
     return missingNote(permission);
   }
 
@@ -392,24 +396,27 @@ export class Permissions {
     if (notice) this.keep({ ...notice, ...found, askedAt: this.now(), row, isInFinder });
   }
 
-  /** After the click the rows can still come and go: the user drags KerfL Screen into the list, or removes one. */
+  /**
+   * The rows can come and go while the notice is up: the user switches KerfL Screen off, removes it or drags it into the list.
+   * Before the click the words go by why the permission is missing, after it by the row.
+   */
   private async lookAtRows(permission: Permission): Promise<void> {
-    if ((this.notice(permission)?.askedAt ?? null) === null) return;
+    const askedAt = this.notice(permission)?.askedAt;
     const row = await this.mac.onRecord(permission, SCREEN_ID);
     // The user may have switched it on since macOS was asked.
     if (row === "on" && (await this.check(permission)) === "granted") return this.works(permission);
     const hasOldRow = await this.hasOldRow(permission);
-    // The notice may be gone, or the user have clicked again, while macOS was asked.
     const notice = this.notice(permission);
-    if (!notice || (notice.row === row && notice.hasOldRow === hasOldRow) || this.repairing.has(permission)) return;
-    this.keep({ ...notice, row, hasOldRow, isInFinder: notice.isInFinder && !hasRow(row) });
+    // The notice may be gone, or the user have clicked, while macOS was asked. What the click found is newer.
+    if (!notice || notice.askedAt !== askedAt || this.repairing.has(permission)) return;
+    const seen = askedAt === null ? { ...notice, standing: standingOf(row), hasOldRow } : { ...notice, row, hasOldRow, isInFinder: notice.isInFinder && !hasRow(row) };
+    if (seen.standing !== notice.standing || seen.row !== notice.row || seen.hasOldRow !== notice.hasOldRow) this.keep(seen);
   }
 
   /** By what is on record alone: macOS can answer "refused" for a switch that is on for another build too, as it does for Accessibility. */
   private async diagnose(permission: Permission): Promise<Pick<PermissionNotice, "standing" | "hasOldRow">> {
     const hasOldRow = await this.hasOldRow(permission);
-    const record = await this.mac.onRecord(permission, SCREEN_ID);
-    return { standing: record === null ? "unclear" : STANDINGS[record], hasOldRow };
+    return { standing: standingOf(await this.mac.onRecord(permission, SCREEN_ID)), hasOldRow };
   }
 
   private async hasOldRow(permission: Permission): Promise<boolean> {

@@ -1887,9 +1887,15 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
   await page.locator(`${row} .todo-line`).click();
   check("it can be folded and opened again", folded && (await has(`${row} .choices button`, "Add to the list")));
   await gone(".working");
+  // The list changes before any click here: KerfL Screen has a row by now, switched off.
+  writeFileSync(join(home, "screen-row"), "");
+  await say("look at the recipe");
+  check("the words and the button follow the list before the first click too", (await has(`${row} .detail`, "Screen Recording is switched off for KerfL Screen in macOS.")) && (await buttons()).join() === "Repair", [await shown(), await buttons()]);
+  await gone(".working");
+  rmSync(join(home, "screen-row"));
   // The user saw to it in System Settings already.
   answers("granted");
-  await button("Add to the list").click();
+  await button("Repair").click();
   check("a click when macOS allows it by now asks for nothing more", (await gone(row)) && calls().filter((line) => line.startsWith("tccutil reset")).length === 1, calls());
 
   answers("unknown");

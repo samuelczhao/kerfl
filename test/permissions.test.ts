@@ -34,12 +34,18 @@ function setup(store = new Store(":memory:")) {
     /** Those whose switch is off. */
     off: [] as string[],
     letsForget: true,
+    /** What it says of its records comes only after this. */
+    holds: undefined as Promise<void> | undefined,
     /** Whether it adds KerfL Screen to the list, and whether Finder opens. */
     lists: true,
     hasFinder: true,
     done: [] as string[],
   };
-  const onRecord = async (_permission: Permission, id: string) => mac.yes && (mac.yes.includes(id) ? "on" : mac.off.includes(id) ? "off" : "nothing");
+  const onRecord = async (_permission: Permission, id: string) => {
+    const said = mac.yes && (mac.yes.includes(id) ? "on" : mac.off.includes(id) ? "off" : "nothing");
+    await mac.holds;
+    return said;
+  };
   const privacy: PrivacyPort = {
     check: async () => mac.answer,
     onRecord,
@@ -211,6 +217,66 @@ test("the words follow the row when it comes and goes after the click, and one t
   expect(views()[0]!.detail).toBe(
     `KerfL Screen is switched on in the list ${LIST} in System Settings, but macOS gave that to an older build and refuses this one. Select it there, remove it with the minus button and click Try again here. ${NOTICES}`,
   );
+});
+
+test("before the first click the words and the button follow the list too, within a minute, and nothing is changed for it", async () => {
+  const { mac, clock, seen, permissions, session, look, views } = setup();
+  mac.yes = [OWN, "app.kerfl.KerfL"];
+  await permissions.failed(session(), "screen");
+  const oldRow = "The row KerfL there is from an older build and does not count.";
+  const shown = async () => {
+    clock.now += CHECK_EVERY_MS;
+    await look();
+    const { detail, buttons } = views()[0]!;
+    return [detail.split(/[,.] /)[0], detail.endsWith(oldRow), buttons.map(({ label }) => label).join()];
+  };
+  const changes = seen.changes;
+  expect(await shown()).toEqual(["Screen Recording is switched on for KerfL Screen", true, "Repair"]);
+  expect(seen.changes).toBe(changes);
+  // The user removes the row KerfL, then the one of KerfL Screen, which later comes back switched off.
+  mac.yes = [OWN];
+  expect(await shown()).toEqual(["Screen Recording is switched on for KerfL Screen", false, "Repair"]);
+  mac.yes = [];
+  expect(await shown()).toEqual(["macOS has not given KerfL Screen the permission Screen Recording yet", false, "Add to the list"]);
+  mac.off = [OWN];
+  expect(await shown()).toEqual(["Screen Recording is switched off for KerfL Screen in macOS", false, "Repair"]);
+  mac.yes = null;
+  expect(await shown()).toEqual(["macOS refuses KerfL Screen the permission Screen Recording and does not say why", false, "Repair"]);
+  expect(seen.changes).toBe(changes + 4);
+  expect(mac.done).toEqual([]);
+});
+
+test("a tool that fails while the notice is up brings its words up to date at once", async () => {
+  const { mac, permissions, session, views } = setup();
+  mac.off = [OWN];
+  const [one, two] = [session(), session()];
+  await permissions.failed(one, "screen");
+  mac.off = [];
+  await permissions.failed(two, "screen");
+  expect(views()[0]).toMatchObject({ buttons: [{ label: "Add to the list", action: "repair" }], sessions: [one, two] });
+  await permissions.repair("screen");
+  mac.off = [];
+  await permissions.failed(two, "screen");
+  expect(views()[0]!.detail).toBe(NOT_LISTED);
+});
+
+test("a look that began before a click does not write over what the click found", async () => {
+  const { mac, clock, permissions, session, look, views } = setup();
+  await permissions.failed(session(), "screen");
+  // The first click adds no row, the second does. A look before each hears late that there is none.
+  for (const lists of [false, true]) {
+    const late = Promise.withResolvers<void>();
+    mac.holds = late.promise;
+    clock.now += CHECK_EVERY_MS;
+    await look();
+    Object.assign(mac, { holds: undefined, lists });
+    await permissions.repair("screen");
+    const found = views();
+    late.resolve();
+    await Bun.sleep(1);
+    expect(views()).toEqual(found);
+  }
+  expect(views()[0]!.detail).toBe(LISTED);
 });
 
 test("a switch that goes on while KerfL looks is not taken for one of another build", async () => {
