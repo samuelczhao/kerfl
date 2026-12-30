@@ -69,11 +69,11 @@ async function run(...command: string[]): Promise<void> {
   if ((await proc.exited) !== 0) throw new Error(`${command[0]}: ${problem}`);
 }
 
-async function buildApp(app: string, info: string, source: string, program: string): Promise<void> {
+async function buildApp(app: string, info: string, sources: string[], program: string): Promise<void> {
   mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
   writeFileSync(join(app, "Contents", "Info.plist"), info);
   const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos14.0`;
-  await run("swiftc", "-Onone", "-swift-version", "5", "-target", target, "-o", program, source);
+  await run("swiftc", "-Onone", "-swift-version", "5", "-target", target, "-o", program, ...sources);
   await run("codesign", "--force", "--sign", "-", app);
 }
 
@@ -141,8 +141,8 @@ beforeAll(async () => {
   writeFileSync(laterSource, LATER_SOURCE);
   const helperInfo = readFileSync(join(mac, "ScreenInfo.plist"), "utf8").replace("app.kerfl.screen", "app.kerfl.screen.test").replaceAll("KerfL Screen", "KerfL Test Helper (safe to remove)");
   await Promise.all([
-    buildApp(helperApp, helperInfo, join(mac, "screen-helper.swift"), helperProgram),
-    buildApp(laterApp, LATER_INFO, laterSource, join(laterApp, "Contents", "MacOS", "later")),
+    buildApp(helperApp, helperInfo, [join(mac, "screen-helper.swift"), join(mac, "screen-tree.swift")], helperProgram),
+    buildApp(laterApp, LATER_INFO, [laterSource], join(laterApp, "Contents", "MacOS", "later")),
   ]);
   for (const [app, info] of [[webApp, WEB_INFO], [savedApp, SAVED_INFO]] as const) {
     cpSync(laterApp, app, { recursive: true });

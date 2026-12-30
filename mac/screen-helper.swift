@@ -263,60 +263,50 @@ func isSecure(_ element: AXUIElement) -> Bool {
     stringAttribute(element, kAXRoleAttribute) == "AXSecureTextField" || stringAttribute(element, kAXSubroleAttribute) == "AXSecureTextField"
 }
 
-func children(_ element: AXUIElement) -> [AXUIElement] {
-    (attribute(element, kAXChildrenAttribute) as? [AXUIElement]) ?? []
+func elements(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
+    (attribute(element, name) as? [AXUIElement]) ?? []
 }
 
-/// The app's windows as indented text: each element's role, its words, its id for press and type, and its box
-/// in screen points. Secure fields show no value.
+extension AXUIElement: TreeElement {
+    var role: String { stringAttribute(self, kAXRoleAttribute) ?? "?" }
+    var words: [String] {
+        let secure = isSecure(self)
+        var words: [String] = []
+        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] {
+            if name == kAXValueAttribute && secure { words.append("(secure field)"); continue }
+            if let text = stringAttribute(self, name), !words.contains(text) { words.append(text) }
+        }
+        return words
+    }
+    var box: CGRect? { frame(self) }
+    var inner: [AXUIElement] { elements(self, kAXChildrenAttribute) }
+}
+
+/// Whether the user's screen is locked. macOS has no documented name for this, so without an answer it counts as not locked.
+func screenIsLocked() -> Bool {
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+}
+
+/// The app's windows as text, the focused one first. When there is nothing to read in them, it says why.
 func readTree(pid: pid_t, maxNodes: Int, maxChars: Int) throws -> [String: Any] {
     try needAccessibility()
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 3)
     AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-    var windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
-    if windows.isEmpty {
+    var windows = elements(app, kAXWindowsAttribute)
+    if windows.allSatisfy({ $0 == app }) {
         Thread.sleep(forTimeInterval: 0.4)
-        windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+        windows = elements(app, kAXWindowsAttribute)
     }
     if let focused = attribute(app, kAXFocusedWindowAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() {
         let focusedWindow = focused as! AXUIElement
-        windows.removeAll { CFEqual($0, focusedWindow) }
+        windows.removeAll { $0 == focusedWindow }
         windows.insert(focusedWindow, at: 0)
     }
-    var lines: [String] = []
-    var ids: [String: AXUIElement] = [:]
-    var visited = 0
-    var chars = 0
-    var truncated = false
-    func walk(_ element: AXUIElement, _ depth: Int) {
-        if visited >= maxNodes || chars >= maxChars || depth > 60 { truncated = true; return }
-        visited += 1
-        let role = stringAttribute(element, kAXRoleAttribute) ?? "?"
-        let secure = isSecure(element)
-        var words: [String] = []
-        for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute] {
-            if name == kAXValueAttribute && secure { words.append("(secure field)"); continue }
-            if let text = stringAttribute(element, name), !words.contains(text) { words.append(text) }
-        }
-        let interesting = !words.isEmpty || ["AXButton", "AXTextField", "AXTextArea", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuItem", "AXMenuButton", "AXRow", "AXCell", "AXTab", "AXWindow", "AXSecureTextField", "AXComboBox", "AXSearchField"].contains(role)
-        var nextDepth = depth
-        if interesting {
-            let id = "e\(ids.count + 1)"
-            ids[id] = element
-            var line = String(repeating: "  ", count: min(depth, 30)) + "[\(id)] \(role.replacingOccurrences(of: "AX", with: ""))"
-            if !words.isEmpty { line += " " + words.map { "\"\($0.replacingOccurrences(of: "\n", with: " ⏎ ").prefix(600))\"" }.joined(separator: " ") }
-            if let box = frame(element) { line += " @\(Int(box.minX)),\(Int(box.minY)) \(Int(box.width))×\(Int(box.height))" }
-            lines.append(line)
-            chars += line.count + 1
-            nextDepth = depth + 1
-        }
-        for child in children(element) { walk(child, nextDepth) }
-    }
-    for window in windows { walk(window, 0) }
-    elementsByPid[pid] = ids
-    if lines.isEmpty { throw Failure("The app shows nothing through accessibility. Use computer_screenshot instead.") }
-    return ["text": lines.joined(separator: "\n"), "elements": ids.count, "truncated": truncated]
+    let text = treeText(of: windows, in: app, maxNodes: maxNodes, maxChars: maxChars)
+    elementsByPid[pid] = text.ids
+    if text.lines.isEmpty { throw Failure(nothingToRead(screenIsLocked: screenIsLocked(), appStandsForItsWindows: windows.contains(app))) }
+    return ["text": text.lines.joined(separator: "\n"), "elements": text.ids.count, "truncated": text.truncated]
 }
 
 func element(_ pid: pid_t, _ id: String) throws -> AXUIElement {
@@ -542,16 +532,21 @@ func handle(_ request: [String: Any]) {
     }
 }
 
-relaunchOnOwnBehalf()
-signal(SIGPIPE, SIG_IGN)
-let reader = Thread {
-    while let line = readLine() {
-        guard let data = line.data(using: .utf8), let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
-        handle(request)
+@main
+enum KerfLScreen {
+    static func main() {
+        relaunchOnOwnBehalf()
+        signal(SIGPIPE, SIG_IGN)
+        let reader = Thread {
+            while let line = readLine() {
+                guard let data = line.data(using: .utf8), let request = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+                handle(request)
+            }
+            _ = inFlight.wait(timeout: .now() + 30)
+            exit(0)
+        }
+        reader.start()
+        send(["ready": true, "pid": Int(getpid())])
+        RunLoop.main.run()
     }
-    _ = inFlight.wait(timeout: .now() + 30)
-    exit(0)
 }
-reader.start()
-send(["ready": true, "pid": Int(getpid())])
-RunLoop.main.run()
