@@ -1373,16 +1373,15 @@ async function side({ page, store, idOf, check, has, gone, run, open, say, claud
   const before = await said();
   /** The looks that tell the user's words from the agent's, of the last message that fits. */
   const looks = (selector: string) =>
-    run((selector: string) => {
-      const node = [...document.querySelectorAll<HTMLElement>(selector)].at(-1)!;
+    page.locator(selector).last().evaluate((node: HTMLElement) => {
       const { backgroundColor, borderRadius, color, fontWeight } = getComputedStyle(node);
       return [backgroundColor, borderRadius, color, fontWeight].join(" ");
-    }, selector);
+    });
   const inView = (selector: string) =>
-    run((selector: string) => {
-      const [box, view] = [[...document.querySelectorAll(selector)].at(-1)!, document.querySelector("#panel")!].map((node) => node.getBoundingClientRect());
+    page.locator(selector).last().evaluate((node: HTMLElement) => {
+      const [box, view] = [node, document.querySelector("#panel")!].map((shown) => shown.getBoundingClientRect());
       return box!.height > 0 && box!.top >= view!.top - 1 && box!.top < view!.bottom - 20;
-    }, selector);
+    });
   const [question, reply] = [".side-entry:last-of-type .msg.user > .bubble", ".side-entry:last-of-type .msg.assistant"];
 
   await page.click("#toggle-panel");
