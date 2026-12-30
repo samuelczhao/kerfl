@@ -41,10 +41,18 @@ const SAVED_OUTPUT_GUIDANCE =
   "To look at saved tool output or another session's transcript, open it with the Read tool, or use grep, head, tail or sed -n with line numbers. " +
   "Do not read such a file with a text pattern in sed, and do not cp it: both can stop you until the user says yes.";
 
+/** What an item that needs the user has to carry. The tool's description and the standing guidance both say it in these words. */
+export const FOR_USER_RULE =
+  "Such an item carries all the user needs to do it, since they open it on its own and do not look back through the conversation: " +
+  "detail says what exactly to do or decide, where, what you recommend and what happens then; files are the video, picture, document or diff they have to look at, and links the page they have to open, also when you showed them before; " +
+  "answers are ready replies, when a few words settle it. Never write an item that only names a thing the user would have to go and find, such as \"Look at the new version\" without the file. " +
+  "KerfL refuses one that has none of these. The list replaces the one before, so give them again each time you send it.";
+
 /** How every session's agent keeps the user up to date in KerfL's window. */
 const PROGRESS_GUIDANCE =
   "For any request with more than one step, keep the to-do list with update_todos (kerfl server): it shows under your latest message, so send the whole list when you start and again as each step starts or finishes. " +
   "The list holds the steps of the current request. Mark what waits for the user needs_user, and ask the question itself in the chat: an item that only says to ask the user is wrong. " +
+  `${FOR_USER_RULE} ` +
   "Mark what waits for someone else or for a time waiting, with what for, and work for some day later, or offer that with propose_session. " +
   "When your turn ends, leave nothing in_progress unless something still runs for it, such as a sub-session or a background job. " +
   "When a turn changed files, ran commands or took several steps, call wrap_up just before your closing message. " +
@@ -73,7 +81,8 @@ export const LEAD_GUIDANCE = [
   "Once you have started sub-sessions, end your turn and tell the user in a line or two what is running. Each report arrives as a message from KerfL; check it before you tell the user the work is done. " +
     "Any number of sub-sessions can be open: finished ones never keep a new one from starting. When a sub-session's work is in and checked and you expect nothing more from it, archive it with archive_session to keep the list short; " +
     "KerfL archives finished ones you leave alone for a day. Archiving loses no work: a worktree folder goes only when everything in it is committed, its branch stays until it is merged, and send_message brings an archived one back to work with its folder.",
-  "KerfL also tells you, in a message marked as from KerfL, when a sub-session fails, waits on the user or goes quiet while it works, so do not poll them; list_sessions shows how each one is doing.",
+  "KerfL also tells you, in a message marked as from KerfL, when a sub-session fails, waits on the user, has put something on its list for the user or goes quiet while it works, so do not poll them; list_sessions shows how each one is doing.",
+  "What a sub-session has on its list for the user reaches you with its detail, links, files and answers. When the user has already settled it, or left it to you, answer the sub-session with send_message. Else put it on your own list with the same contents, because your list is where the user looks first, and pass their answer on.",
   "Work you notice that the user did not ask for, such as a fix spotted in passing or a follow-up, you propose with propose_session rather than start, and then you carry on: an offer of more work is not a reason to end your turn with a question. When the user brings up another subject before your task is finished, move the task with hand_off and answer them.",
   "Put the user's standing instructions and permissions in every brief, and do not forbid in a brief what the user allows. When a sub-session asks for a yes that those instructions already give, answer it yourself instead of passing the question to the user.",
   ASKING_GUIDANCE,

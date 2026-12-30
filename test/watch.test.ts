@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../src/server/config.ts";
 import { claudeDriver } from "../src/server/drivers/claude.ts";
-import { Engine, MAX_WAKE_UPS, QUIET_IN_STEP_NOTICE_MS, QUIET_NOTICE_MS } from "../src/server/engine.ts";
+import { Engine, FOR_USER_HOLD_MS, MAX_WAKE_UPS, QUIET_IN_STEP_NOTICE_MS, QUIET_NOTICE_MS } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
 import { LEAD_GUIDANCE, SUB_GUIDANCE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
@@ -144,6 +144,70 @@ test("a lead hears at once of each card its sub-session waits on, that this is n
   ctx.engine.resolveApproval(ctx.sub.id, ctx.engine.pendingApprovals(ctx.sub.id)[0]!.id, "allow");
   void ctx.engine.requestApproval(ctx.sub.id, "AskUserQuestion", { questions: [{ question: "Which branch?", options: [] }] }, ctx.request.signal);
   expect(ctx.notes(ctx.lead.id)[1]).toContain("is waiting for the user to answer its question: Which branch?");
+});
+
+const FOR_USER = { text: "Pick a cover", status: "needs_user", detail: "Green or blue? I recommend green.", links: [{ label: "The preview", url: "https://a.example/" }], answers: ["Green", "Blue"] };
+const FOR_USER_LINES = "- Pick a cover\n  detail: Green or blue? I recommend green.\n  link: The preview: https://a.example/\n  answers: “Green”, “Blue”";
+
+test("what a sub-session has for the user goes to its lead with the report of that turn, with all it carries, and once", async () => {
+  const ctx = setup(async (asked) => {
+    if (asked.prompt.includes("Its report:")) return reply("Noted.");
+    await ctx.tool(ctx.store.listChildren(lead.id)[0]!.id, "update_todos", { items: [FOR_USER, { text: "Print it", status: "pending" }] });
+    return reply("The covers are ready.");
+  });
+  const lead = ctx.newSession("Lead");
+  const child = await ctx.engine.startChild(lead.id, { title: "Covers", prompt: "draw the covers" });
+  await until(() => ctx.notes(lead.id).length > 0 && !ctx.engine.isRunning(lead.id));
+  const [report] = ctx.notes(lead.id);
+  expect(report).toStartWith(`[Sub-session "Covers" (${child.id}) finished a turn. Its report:]\nThe covers are ready.\n\n[From KerfL: this sub-session has put this on its to-do list for the user:\n${FOR_USER_LINES}\nAnswer it with send_message if`);
+  expect(report).toContain("put it on your own list as needs_user with the same detail, links, files and answers");
+  expect((await ctx.tool(lead.id, "list_sessions")).text).toContain("Green or blue? I recommend green.");
+
+  ctx.engine.sendBetween(lead.id, child.id, "Go on.");
+  await until(() => ctx.notes(lead.id).length > 1 && !ctx.engine.isRunning(lead.id));
+  ctx.pass(5);
+  expect(ctx.notes(lead.id)).toHaveLength(2);
+  expect(ctx.notes(lead.id)[1]).not.toContain("to-do list");
+});
+
+test("a sub-session that works on tells its lead within a minute or so what it has for the user, and not again when it sends its list again", async () => {
+  const ctx = await working();
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER] });
+  ctx.pass(FOR_USER_HOLD_MS / MINUTE - 0.5);
+  expect(ctx.notes(ctx.lead.id)).toEqual([]);
+  ctx.pass(1);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
+  expect(ctx.notes(ctx.lead.id)[0]).toStartWith(`[From KerfL: your sub-session "Audit" (${ctx.sub.id}) has put this on its to-do list for the user:\n${FOR_USER_LINES}\n`);
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [{ ...FOR_USER, detail: "Green or blue?" }, { text: "Print it", status: "in_progress" }] });
+  ctx.pass(5);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(1);
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER, { ...FOR_USER, text: "Pick the paper" }] });
+  ctx.pass(2);
+  expect(ctx.notes(ctx.lead.id)).toHaveLength(2);
+  expect(ctx.notes(ctx.lead.id)[1]).toContain("- Pick the paper");
+  expect(ctx.notes(ctx.lead.id)[1]).not.toContain("- Pick a cover");
+});
+
+test("what a sub-session took off its list before its lead heard of it is not passed on", async () => {
+  const ctx = await working();
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [FOR_USER] });
+  await ctx.tool(ctx.sub.id, "update_todos", { items: [{ text: "Pick a cover", status: "done" }] });
+  ctx.pass(5);
+  expect(ctx.notes(ctx.lead.id)).toEqual([]);
+});
+
+test("a turn the user started in a sub-session, which is not reported, still tells the lead at its end what it has for the user", async () => {
+  const ctx = setup(async (asked) => {
+    if (asked.prompt.includes("[From KerfL")) return reply("Noted.");
+    await ctx.tool(sub.id, "update_todos", { items: [FOR_USER] });
+    expect(ctx.notes(lead.id)).toEqual([]);
+    return reply("The covers are ready.");
+  });
+  const lead = ctx.newSession("Lead");
+  const sub = ctx.newSession("Covers", lead.id);
+  await ctx.engine.send(sub.id, "draw the covers");
+  expect(ctx.notes(lead.id)).toHaveLength(1);
+  expect(ctx.notes(lead.id)[0]).toStartWith(`[From KerfL: your sub-session "Covers" (${sub.id}) has put this on its to-do list for the user:\n${FOR_USER_LINES}\n`);
 });
 
 test("a lead at work hears only of the cards that still wait once it can take messages", async () => {

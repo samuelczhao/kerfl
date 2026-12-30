@@ -95,7 +95,7 @@ function writeSessions(store: Store): void {
     { text: "Read the times as minutes", status: "done" },
     { text: "Add the sort button", status: "done" },
     { text: "Join both and run the tests", status: "done" },
-    { text: "Look up the two missing times", status: "needs_user" },
+    { text: "Look up the two missing times", status: "needs_user", detail: "The bean stew and the plum cake name no cooking time. Tell me both and I add them; until then they come last." },
     { text: "Sort by rating as well", status: "later" },
   ]);
   store.addItem(lead.id, {

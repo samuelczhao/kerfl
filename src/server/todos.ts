@@ -1,8 +1,22 @@
 import type { TodoItem, TodoStep } from "./types.ts";
 
-/** Dates the items of a new list: one that the list before has with the same words and status has stood since then. */
-export function withSince(before: TodoItem[], steps: TodoStep[], now: number): TodoItem[] {
-  return steps.map((step) => ({ ...step, since: before.find(({ text, status }) => text === step.text && status === step.status)?.since ?? now }));
+/** How much an item that needs the user can carry. The explanation is a few sentences, and the rest is what a card has room for. */
+export const DETAIL_CHARS = 800;
+export const MAX_LINKS = 5;
+export const MAX_FILES = 5;
+export const MAX_ANSWERS = 3;
+
+/**
+ * Dates the items of a new list: one that the list before has with the same words and status has stood since then. An
+ * item that needs the user also notes where it was asked: now, after message `lastSeq`, unless it did so before.
+ */
+export function withSince(before: TodoItem[], steps: TodoStep[], now: number, lastSeq: number): TodoItem[] {
+  return steps.map((step) => {
+    const stood = before.find(({ text, status }) => text === step.text && status === step.status);
+    const item: TodoItem = { ...step, since: stood?.since ?? now };
+    if (step.status !== "needs_user") return item;
+    return { ...item, askedAfter: stood?.askedAfter ?? lastSeq, ...(stood?.leadTold ? { leadTold: true } : {}) };
+  });
 }
 
 /**
@@ -22,4 +36,26 @@ export function carriedOver<T extends TodoStep>(items: T[]): T[] {
 export function waitWords({ waitsFor = "" }: TodoStep): string {
   const what = waitsFor.replace(/^wait(s|ing)?\s+/i, "");
   return /^(for|until|till|on|after|once|when|while|by|before|at|in)\b/i.test(what) ? what : `for ${what}`;
+}
+
+/** The address of a link an agent gave, or null when it does not lead to a web page. */
+export function webAddress(url: string): URL | null {
+  try {
+    const address = new URL(url);
+    return /^https?:$/.test(address.protocol) ? address : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Items that need the user, with all they carry, as lines for another agent that may answer them or pass them on. */
+export function forUserInWords(items: TodoStep[]): string {
+  const lines = ({ text, detail, links = [], files = [], answers = [] }: TodoStep) => [
+    `- ${text}`,
+    ...(detail ? [`  detail: ${detail.replace(/\s*\n\s*/g, " ")}`] : []),
+    ...links.map(({ label, url }) => `  link: ${label}: ${url}`),
+    ...files.map(({ path }) => `  file: ${path}`),
+    ...(answers.length > 0 ? [`  answers: ${answers.map((answer) => `“${answer}”`).join(", ")}`] : []),
+  ];
+  return items.flatMap(lines).join("\n");
 }

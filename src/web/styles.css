@@ -437,6 +437,17 @@ body.resizing #panel {
   background: var(--amber);
 }
 
+/* In the sidebar this one is a way to what the session needs, so there is more to hit than what shows. */
+.session-item .dot.amber {
+  position: relative;
+}
+
+.session-item .dot.amber::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
 .dot.waiting_for_usage {
   border: 1.5px solid var(--amber);
   background: none;
@@ -861,6 +872,24 @@ del {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
+}
+
+/* Where an item of the to-do list was asked, for a moment after the user goes there. */
+#transcript > .msg {
+  scroll-margin-top: 64px;
+}
+
+.msg.asked-here {
+  border-radius: 6px;
+  animation: asked-here 2.5s ease-in both;
+}
+
+@keyframes asked-here {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--amber) 16%, transparent);
+    box-shadow: 0 0 0 10px color-mix(in srgb, var(--amber) 16%, transparent);
+  }
 }
 
 .msg .who {
@@ -1739,6 +1768,111 @@ button.panel-row:hover {
 .todos .age {
   margin-left: auto;
   white-space: nowrap;
+}
+
+/* The whole line of an item that needs the user is a button, up to the edge of its group, and as high as any other line. */
+.todo-line {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  margin: -3px -6px -3px -24px;
+  padding: 3px 6px 3px 24px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.todo-line:hover {
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+
+.todo-line svg {
+  flex: none;
+  align-self: center;
+  width: 14px;
+  height: 14px;
+  color: var(--amber);
+}
+
+.todo-line > .text + svg {
+  margin-left: auto;
+}
+
+.todo-line[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+/* Brought into view, an item keeps the heading of its group above it. */
+.todo-group .needs_user {
+  scroll-margin-top: 36px;
+}
+
+.todo-about {
+  display: flex;
+  flex: 1 1 100%;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 6px 6px 0;
+  font-weight: 400;
+}
+
+.todo-about > .sent-files {
+  width: 100%;
+}
+
+.needs_user .detail {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.todo-about .none,
+.todo-about .answered {
+  margin: 0;
+  color: var(--muted);
+}
+
+.todo-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todo-link {
+  color: inherit;
+  font-weight: 400;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.todo-link .words {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.todo-link .site {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.todo-about .asked {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.todo-about .asked:hover {
+  color: var(--text);
 }
 
 .todos li.waiting::before {
@@ -3446,6 +3580,20 @@ button.commit-row {
 
 .sent-file-head:hover {
   background: var(--hover);
+}
+
+.sent-file.gone {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--muted);
+}
+
+.sent-file.gone svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
 }
 
 .sent-file-head .name {

@@ -54,7 +54,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | Notifications from agents and scripts: limits, who shows them, and keeping what macOS refuses | `src/server/notices.ts` |
 | Keeping one event from giving two notifications | `src/web/news.ts` |
 | The record of cards: how one can end, and which held a session up | `src/server/cards.ts` |
-| The to-do list: when an item last changed, and the card's wording | `src/server/todos.ts`, `src/web/todo-words.ts` |
+| The to-do list: when an item last changed, where it was asked, what one for the user carries, and the card's wording | `src/server/todos.ts`, `src/web/todo-words.ts` |
+| Redrawing the to-do list around a video that plays or a button that has the focus | `src/web/parts.ts` |
 | The morning report: what goes into it and how it is grouped | `src/server/morning-report.ts` |
 | When the user counts as having been away, and the report's wording | `src/web/away.ts`, `src/web/report-words.ts` |
 | When the Mac is kept awake, and what the page says about it | `src/server/awake.ts` |
@@ -90,7 +91,7 @@ macOS goes by them too.
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 

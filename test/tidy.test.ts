@@ -140,7 +140,7 @@ const KEPT_BY: Record<string, (ctx: Context) => Promise<unknown>> = {
   "its list has something for the user to do": async (ctx) => {
     const id = await ctx.start("Kept");
     await ctx.settle();
-    await ctx.tool(id, "update_todos", { items: [{ text: "Pick a colour", status: "needs_user" }] });
+    await ctx.tool(id, "update_todos", { items: [{ text: "Pick a colour", status: "needs_user", detail: "Green or blue?" }] });
   },
   "it set itself a wake-up": async (ctx) => {
     const id = await ctx.start("Kept");

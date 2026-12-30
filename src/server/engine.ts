@@ -24,7 +24,7 @@ import { hideSecretsIn, namesSecrets, withSecrets } from "./secrets.ts";
 import { isSignInNote, type SignIns } from "./sign-ins.ts";
 import { summarizeInput, truncate } from "./spawn.ts";
 import type { Store, WaitingLists, WaitingTurn, WakeUp } from "./store.ts";
-import { carriedOver } from "./todos.ts";
+import { carriedOver, forUserInWords } from "./todos.ts";
 import { matters, REVIEW_NOTE, REVIEW_ROUNDS } from "./types.ts";
 import { FOLDER_REMOVED, worktreeBranch, Worktrees, type ArchivedWorktrees, type Removal } from "./worktrees.ts";
 import type {
@@ -81,6 +81,8 @@ const REASON_CHARS = 600;
 export const QUIET_NOTICE_MS = 30 * 60 * 1000;
 /** The same while a step or a background task of its runs, since a long command looks quiet and is not stuck. */
 export const QUIET_IN_STEP_NOTICE_MS = 60 * 60 * 1000;
+/** How long what a working sub-session put on its list for the user waits for its report to take it to its lead, before it goes there by itself. */
+export const FOR_USER_HOLD_MS = 60 * 1000;
 /** How long a reviewer may take for one look. Time the Mac sleeps or has no network does not count. */
 export const REVIEW_LIMIT_MS = 60 * 60 * 1000;
 /** The most quiet time one look adds. A longer gap between looks means the Mac slept, when no agent could show anything. */
@@ -278,6 +280,10 @@ function wantedOfUser(request: ApprovalRequest): string {
   if (request.plan !== undefined) return `approve its plan: ${request.summary}`;
   return `approve ${request.tool}${request.summary ? `: ${request.summary}` : ""}`;
 }
+
+/** Ends what a lead is told of a sub-session's list, so that the user is asked once and where they look first. */
+const ANSWER_OR_PASS_ON =
+  "Answer it with send_message if the user has already settled it or left it to you. Else put it on your own list as needs_user with the same detail, links, files and answers, and pass the user's answer on.";
 
 /** Ends each notice to a lead that its sub-session waits on the user. */
 const LEAVE_IT_RUNNING = "It is not stuck: only the user can answer that, in KerfL, and its turn goes on once they do. Leave it running.]";
@@ -480,6 +486,8 @@ export interface FamilyMember {
   context: string | null;
   cwd: string;
   branch: string | null;
+  /** What its to-do list has for the user, with all each item carries, or null when it has nothing. */
+  forUser: string | null;
   lastReply: string | null;
 }
 
@@ -569,6 +577,8 @@ export class Engine {
   /** Usage checks under way, by account. */
   private readonly usageReadings = new Map<string, Promise<TurnOutcome | null>>();
   private readonly watches = new Map<string, TurnWatch>();
+  /** Working sub-sessions that may have put something on their list for the user, and since when their lead does not know. */
+  private readonly heldForLead = new Map<string, number>();
   private lookedAt = Date.now();
   /** Sessions whose last turn failed, and when it ended. */
   private readonly failed = new Map<string, number>();
@@ -689,9 +699,13 @@ export class Engine {
 
   /** Replaces the to-do list shown under a session's latest message. */
   setTodos(sessionId: string, steps: TodoStep[]): void {
-    this.store.requireSession(sessionId);
-    this.emit(sessionId, { kind: "todos", items: this.store.setTodos(sessionId, steps) });
+    const session = this.store.requireSession(sessionId);
+    const items = this.store.setTodos(sessionId, steps);
+    this.emit(sessionId, { kind: "todos", items });
     this.changed();
+    if (!session.parentId || !items.some((item) => item.status === "needs_user" && !item.leadTold)) return;
+    if (!this.isRunning(sessionId)) this.tellLeadForUser(session);
+    else if (!this.heldForLead.has(sessionId)) this.heldForLead.set(sessionId, Date.now());
   }
 
   /** Adds something to a session's conversation besides a message, and shows it at once. */
@@ -1034,7 +1048,8 @@ export class Engine {
 
   /**
    * Sends the wake-ups that are due, and tells a lead when one of its working sub-sessions has been quiet for too long.
-   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. Cards that waited for as
+   * How long a lead has been quiet is counted too, for the morning report, but nobody is told. What a sub-session at work
+   * put on its list for the user goes to its lead when no report has taken it there. Cards that waited for as
    * long as the user's settings let them are answered no. The app calls this every few seconds; `now` is in ms.
    */
   lookAfterSessions(now = Date.now()): void {
@@ -1044,6 +1059,12 @@ export class Engine {
     for (const [sessionId, watch] of [...this.watches]) {
       const session = this.store.getSession(sessionId);
       if (session) this.lookAfterTurn(session, watch, passed, now);
+    }
+    for (const [sessionId, since] of [...this.heldForLead]) {
+      if (now - since < FOR_USER_HOLD_MS) continue;
+      const session = this.store.getSession(sessionId);
+      if (session) this.tellLeadForUser(session);
+      else this.heldForLead.delete(sessionId);
     }
     if (this.options.approvalWaitMinutes) this.endLongWaits(this.options.approvalWaitMinutes, passed, now);
   }
@@ -1135,6 +1156,22 @@ export class Engine {
   /** Sends a sub-session's lead a notice about it from KerfL, the way reports arrive. */
   private tellLead(session: Session, text: string): void {
     if (session.parentId && !session.reviewOf) this.deliver(session.parentId, `[From KerfL: your sub-session "${session.title}" (${session.id}) ${text}]`);
+  }
+
+  /**
+   * What a sub-session has put on its list for the user that its lead does not know yet, in words, or null when there is
+   * nothing. The lead counts as told of it from then on.
+   */
+  private newForLead({ id, parentId, reviewOf }: Session): string | null {
+    this.heldForLead.delete(id);
+    const items = parentId && !reviewOf ? this.store.takeForLead(id) : [];
+    return items.length > 0 ? `has put this on its to-do list for the user:\n${forUserInWords(items)}\n${ANSWER_OR_PASS_ON}` : null;
+  }
+
+  /** Tells a sub-session's lead what is new on its list for the user, when that did not go with a report. */
+  private tellLeadForUser(session: Session): void {
+    const news = this.newForLead(session);
+    if (news) this.tellLead(session, news);
   }
 
   /**
@@ -2003,6 +2040,7 @@ export class Engine {
       context: contextInWords(member),
       cwd: member.cwd,
       branch: member.branch,
+      forUser: forUserInWords(this.store.getTodos(member.id).filter((item) => item.status === "needs_user")) || null,
       lastReply: this.lastReply(member.id),
     });
     return [...(parent ? [describe(parent, "parent")] : []), ...this.subSessions(sessionId).map((child) => describe(child, "child"))];
@@ -2354,6 +2392,7 @@ export class Engine {
       if (origin === "session" && session.parentId) this.report(session, end, replies, towardsFinish, reviewNews);
       else if (end === "failed") this.tellLead(session, `failed a turn the user started in it: ${this.failureReason(sessionId)}`);
       else if (end === "waiting_for_model_choice") this.tellLead(session, "is out of usage and is waiting for the user to pick another model.");
+      this.tellLeadForUser(session);
       if (origin === "user" && promptSeq !== null && end === "ok" && replies.length > 0) this.suggestNext(sessionId, prompt, replies.join("\n\n"));
       // Sending what waits would start a turn that waits for usage all over again, right after the user stopped this one.
       if (!stoppedWaiting) {
@@ -2685,7 +2724,8 @@ export class Engine {
       failed: `failed its turn (${this.failureReason(session.id)})`,
       waiting_for_model_choice: "is out of usage and is waiting for the user to pick another model",
     };
-    const body = replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)";
+    const forUser = this.newForLead(session);
+    const body = `${replies.length > 0 ? reportBody(replies, REPORT_CHARS) : "(no reply text)"}${forUser ? `\n\n[From KerfL: this sub-session ${forUser}]` : ""}`;
     const finish = towardsFinish && session.finishLine ? ` ${finishLineStatus(session.finishLine)}` : "";
     const about = `Sub-session "${session.title}" (${session.id}) ${outcome[end]}.${finish}`;
     const { review } = session;

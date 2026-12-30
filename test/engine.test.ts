@@ -6,6 +6,7 @@ import { readSubSessionsAtOnce, SUB_SESSIONS_AT_ONCE, type Config } from "../src
 import { claudeDriver as realClaudeDriver } from "../src/server/drivers/claude.ts";
 import { Engine, type AdoptingDriver, type EngineOptions, type UiEvent } from "../src/server/engine.ts";
 import { handleMcp } from "../src/server/mcp.ts";
+import { FOR_USER_RULE } from "../src/server/roles.ts";
 import { Store } from "../src/server/store.ts";
 import type { Driver, Session, TurnRequest, TurnResult, Vendor } from "../src/server/types.ts";
 
@@ -570,6 +571,19 @@ test("an agent's to-do list is kept with its session and sent to the page", asyn
   expect(refused.result.isError).toBe(true);
 });
 
+test("a list with an item for the user that says nothing is refused whole, and the agent hears what to add", async () => {
+  const ctx = setup(() => reply("ok", "native"));
+  const call = async (items: object[]) =>
+    ((await handleMcp(ctx.engine, ctx.store, ctx.session.id, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "update_todos", arguments: { items } } })) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+  await call([{ text: "Read the code", status: "done" }]);
+  const refused = await call([{ text: "Read the code", status: "done" }, { text: "Look at the new version", status: "needs_user" }]);
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0]!.text).toStartWith("“Look at the new version” needs the user but does not say what they need for it. Add detail:");
+  expect(ctx.store.getTodos(ctx.session.id)).toHaveLength(1);
+  expect((await call([{ text: "Look at the new version", status: "needs_user", detail: "Say whether it can go out." }])).isError).toBeUndefined();
+  expect(ctx.store.getTodos(ctx.session.id)).toMatchObject([{ text: "Look at the new version", detail: "Say whether it can go out." }]);
+});
+
 test("the user's next message clears a finished to-do list but for what is for later, and leaves an open one alone", async () => {
   const ctx = setup(() => reply("ok", "native"));
   const left = () => ctx.store.getTodos(ctx.session.id).map((item) => item.text);
@@ -585,7 +599,7 @@ test("the to-do tool's own description says what each state is for, since a runn
   const ctx = setup(() => reply("ok", "native"));
   const { result } = (await handleMcp(ctx.engine, ctx.store, ctx.session.id, { jsonrpc: "2.0", id: 1, method: "tools/list" })) as { result: { tools: { name: string; description: string }[] } };
   const { description } = result.tools.find((tool) => tool.name === "update_todos")!;
-  for (const word of ["needs_user", "waiting, with waits_for", "later", "leave nothing in_progress"]) expect(description).toContain(word);
+  for (const word of ["needs_user", "waiting, with waits_for", "later", "leave nothing in_progress", FOR_USER_RULE]) expect(description).toContain(word);
 });
 
 test("a failed turn marks the session failed until its next turn starts", async () => {

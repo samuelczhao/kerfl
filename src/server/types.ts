@@ -405,8 +405,25 @@ export interface Session {
 export const TODO_STATUSES = ["pending", "in_progress", "done", "needs_user", "waiting", "later"] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 
+/** An address the user has to open for an item. It is http or https. */
+export interface TodoLink {
+  label: string;
+  url: string;
+}
+
+/** What the user needs to do an item that waits for them. Only those items have any of it, and a new one has at least one part. */
+export interface TodoHelp {
+  /** What exactly to do or decide, what the agent recommends and what happens then, as plain text. */
+  detail?: string;
+  links?: TodoLink[];
+  /** What to look at, checked and served as files shown in the conversation are. */
+  files?: SentFile[];
+  /** Ready replies: a click sends exactly these words to the session, as a message of the user's. */
+  answers?: string[];
+}
+
 /** One item of the to-do list an agent keeps for its session, as the agent sends it. */
-export interface TodoStep {
+export interface TodoStep extends TodoHelp {
   text: string;
   status: TodoStatus;
   /** What a waiting item waits for, or until when, in the agent's words. Other items have none. */
@@ -417,6 +434,10 @@ export interface TodoStep {
 export interface TodoItem extends TodoStep {
   /** When its status last changed, in ms, as far as KerfL knows: it may have stood longer than that, never shorter. */
   since: number;
+  /** For an item that needs the user: the last message there was when it came to do so, which is where it was asked. */
+  askedAfter?: number;
+  /** Whether the session's lead was told that this needs the user. */
+  leadTold?: true;
 }
 
 /** A file an agent showed the user, by its real path on this computer. */

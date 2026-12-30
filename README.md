@@ -313,8 +313,9 @@ not ship a copy. Without the Claude app the page uses the system font.
 Under the latest message stands the list of steps the agent keeps for your current request. Its first line says what there
 is, such as "1 needs you · 2 in progress · 1 waiting". Below it, from top to bottom:
 
-1. **Needs you**: what only you can do. The session also gets an amber dot in the sidebar while it is idle, and shows
-   under Needs attention and in the [morning report](#morning-report) until its agent takes the item off.
+1. **Needs you**: what only you can do. Click an item to [open it](#what-needs-you). The session also gets an amber dot in
+   the sidebar while it is idle, and shows under Needs attention and in the [morning report](#morning-report) until its
+   agent takes the item off.
 2. **The steps of the work**: those in progress, then those still to do. A step looks in progress only while the session, or
    a sub-session of it, is at work. In a session that is not, it says "started, not running".
 3. **Waiting**: what waits for someone else or for a time, with what for.
@@ -325,6 +326,28 @@ is, such as "1 needs you · 2 in progress · 1 waiting". Below it, from top to b
 - With all steps done the list says so and folds. Your next message then clears it, apart from what is for later.
 - The agent keeps the list with KerfL's `update_todos` tool, because Claude Code gives its newer models no to-do tool of
   their own. So it is only as good as what the agent writes: an item stays open when the agent does not mark it.
+
+### What needs you
+
+Click an item under **Needs you**, or press Return on it, and it opens in place with what its agent gave you to do it with:
+
+- **An explanation**: what exactly to do or decide, what the agent recommends and what happens then.
+- **Files**, shown as in the conversation: videos and sound play there, pictures and web pages show, and a document opens in
+  the side panel. Many of them live in temp folders, so one can be gone by the time you look. The item then says so.
+- **Links**, each with the site it leads to. They open in your browser.
+- **Answers**, up to three buttons. A click sends the agent exactly those words as your message. It never answers an
+  approval card.
+- **Show where this was asked** scrolls to that place in the conversation and marks it for a moment.
+
+An amber dot in the sidebar, a row under Needs attention and a line in the morning report each lead to the item, already
+opened.
+
+- KerfL refuses an item for you that has no explanation, file, link or answer, and tells the agent what to add. An item from
+  before KerfL asked for these still opens, and leads to where it was asked.
+- What a [sub-session](#sub-sessions) puts there goes to its lead as well, with everything in it: along with the
+  sub-session's report, or after a minute when it works on. The lead answers it if you have already settled it, or puts it
+  on its own list.
+- KerfL knows an item by its words. Once the agent words it anew, it counts as asked anew.
 
 ## Morning report
 
@@ -347,6 +370,8 @@ it at any time; Esc or ⌘ J again goes back to the session, which stays as you 
   4. **Still working**: on what, and for how long.
 - **A sub-session that was stopped** says so, and also when it was its lead that stopped it, which KerfL cannot tell for a
   Codex lead. It does not make its lead's entry stuck, since whoever stopped it knows.
+- **What a to-do list has for you** stands there with its explanation and its first link. A click on its line opens the
+  session with that [item opened](#what-needs-you).
 - **Act on it there**: allow or deny, answer a question, press one of the buttons an agent offered or write your own answer,
   start or dismiss a proposed task, try a failed turn again. A click on a title opens the session.
 - **Each entry says** how long it worked, how many files it edited, which accounts it ran on, and what git says about its
@@ -549,6 +574,7 @@ KerfL also sends a session a note, marked as from KerfL, when one of its sub-ses
 
 - failed a turn that is not reported to it, such as one you started there or one a restart cut off;
 - waits for you to approve something or answer a question, as soon as it asks, so that it is not taken for stuck;
+- has put something on its [to-do list](#what-needs-you) for you, unless its report comes within a minute and says so;
 - has shown nothing for 30 minutes while it works, or for an hour while a command or background task runs.
 
 Each is told once. A note about a question you answered before the session could read it is dropped.
