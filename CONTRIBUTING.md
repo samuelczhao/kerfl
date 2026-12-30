@@ -41,6 +41,8 @@ and KerfL tracks how far each one has seen. A turn sends the agent only what it 
 | The command-line sign-ins KerfL knows, the notice when one has run out, and what the sessions hear | `src/server/sign-ins.ts` |
 | Codex driver (`codex exec --json`) | `src/server/drivers/codex.ts` |
 | Accounts on a gateway: which they are, what they run, who may put sessions there, and what its refusals mean | `src/server/gateway.ts` |
+| The list of models a gateway has: asking for it, which of them an agent can use, and how long it is kept | `src/server/model-list.ts` |
+| The menu that searches that list, and its wording | `src/web/model-picker.ts`, `src/web/model-words.ts` |
 | Keys that `config.json` only names: looking them up, and keeping them out of what a CLI prints | `src/server/secrets.ts` |
 | Shared transcript (SQLite in `~/.kerfl`) | `src/server/store.ts` |
 | Sub-session tools (an MCP server over HTTP, one endpoint per session) | `src/server/mcp.ts` |
@@ -97,7 +99,7 @@ start with `bun dev` goes by the installed `KerfL.app`. One that `KERFL_SCREEN_H
 | Command | What it covers |
 |---|---|
 | `bun test` | The engine and the drivers: turns, moving between accounts, sub-sessions, reviews, approvals, restarts, git reads, and that no route answers another website. About a minute. |
-| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a macOS permission that is missing, a gateway account. The first run downloads both browsers. |
+| `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a macOS permission that is missing, a gateway account and the menu of its models. The first run downloads both browsers. With `--pictures <folder>` it puts pictures of that menu there. |
 | `bun scripts/flow-ends.ts` | That a run of the flows leaves no engine, browser or folder behind, however it ends: by itself, on an error, stopped or killed. Run it after a change to how `scripts/` starts programs. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
 | `bun scripts/turn-times.ts --account <id>` | How long each stage of a turn takes on the real `claude`, with KerfL and without it. Run it before and after a change to how a turn starts. |

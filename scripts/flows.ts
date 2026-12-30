@@ -2,20 +2,22 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|permission|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|permission|gateway|models|unlisted] [--pictures <folder>]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers, a few at a time, each
- * with an engine, data and a page of its own. It ends with 1 when a check fails.
+ * with an engine, data and a page of its own. It ends with 1 when a check fails. With `--pictures`, the parts that have
+ * something to show put pictures of the page in that folder.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Store } from "../src/server/store.ts";
-import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, type BrowserName } from "./stand-in.ts";
+import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, type BrowserName, type StandInGateway } from "./stand-in.ts";
 
 const root = resolve(option("root", join(import.meta.dir, "..")));
 const folder = runFolder("flows");
+const pictures = option("pictures", "");
 /**
- * How many parts run in each browser at the same time. When all 19 started at once, a part's first answer took 12 to 14
+ * How many parts run in each browser at the same time. When 19 started at once, a part's first answer took 12 to 14
  * seconds, for want of an engine and a `claude` that could start sooner, and a check waits 10.
  */
 const AT_ONCE = 5;
@@ -39,6 +41,10 @@ interface Kit {
   say(text: string): Promise<void>;
   atEnd(): Promise<boolean>;
   restart(): Promise<void>;
+  /** The gateway the account "Gateway" goes through. */
+  standIn: StandInGateway;
+  /** Keeps a picture of the page, when the run was asked for pictures. */
+  picture(name: string): Promise<void>;
   /** What the stand-in `claude` noted from line `from` on: "start 12", "answer 12", "unused 12" or "stopped 12", by process id. */
   claudes(from?: number): string[];
   /** Loads the page again. A request that this cuts off counts as an error of the page, which is left out. */
@@ -1926,7 +1932,7 @@ async function permission({ page, home, store, idOf, check, has, gone, run, open
 }
 
 /** An account that runs other models through a gateway: chosen by hand only, named for what it runs, and without Auto. */
-async function gateway({ page, home, store, check, has, gone, run, say, restart, reload }: Kit): Promise<void> {
+async function gateway({ page, home, store, check, has, gone, run, say, restart, reload, standIn }: Kit): Promise<void> {
   const options = (select: string) => run((select: string) => [...document.querySelectorAll<HTMLOptionElement>(`${select} option`)].filter((option) => !option.disabled).map((option) => option.textContent), select);
   const picked = (select: string) => run((select: string) => document.querySelector<HTMLSelectElement>(select)!.selectedOptions[0]?.textContent, select);
   const becomes = async (select: string, wanted: string) => (await until(async () => (await picked(select)) === wanted)) || (await picked(select));
@@ -1945,11 +1951,12 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   await pick("#model-select", "Fable");
   await gone("#session-model");
   await pick("#account-select", "Gateway");
-  check("a session moved to the gateway shows the model that runs there", (await has("#session-model", "made-up/large · gateway.example")) && (await becomes("#model-select", "made-up/large")) === true, await picked("#model-select"));
+  check("a session moved to the gateway shows the model that runs there", (await has("#session-model", `made-up/large · ${standIn.host}`)) && (await has("#model-button", "made-up/large")) && (await gone("#model-select")));
   check("and asks first in place of Auto, which it says", (await becomes("#access-select", "Ask first")) === true && (await has("#transcript", "Auto is not available on Gateway")));
-  check("the menus hold what the gateway has", JSON.stringify([await options("#model-select"), (await options("#access-select")).includes("Auto")]) === JSON.stringify([["Default (made-up/large)", "made-up/large", "made-up/small", "Other…"], false]), await options("#model-select"));
-  await pick("#model-select", "made-up/small");
-  check("picking another model shows it in the top bar", await has("#session-model", "made-up/small · gateway.example"));
+  await page.click("#model-button");
+  await page.locator(".model-menu:popover-open .model-row", { hasText: /^made-up\/small/ }).click();
+  check("picking another model shows it in the top bar", await has("#session-model", `made-up/small · ${standIn.host}`));
+  check("the access menu has no Auto to pick", !(await options("#access-select")).includes("Auto"));
 
   await page.click("#prompt");
   const modes: unknown[] = [];
@@ -1969,14 +1976,14 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   await page.click("#account-chip");
   const card = page.locator(".account", { has: page.locator(".name", { hasText: /^Gateway$/ }) });
   const facts = await card.innerText();
-  check("the account's card says how it differs", ["paid by use", "Goes through gateway.example", "Only you put sessions here", "No Auto", "finish lines: made-up/small"].every((fact) => facts.includes(fact)), facts);
+  check("the account's card says how it differs", ["paid by use", `Goes through ${standIn.host}`, "Only you put sessions here", "No Auto", "finish lines: made-up/small"].every((fact) => facts.includes(fact)), facts);
   await page.keyboard.press("Escape");
 
   await page.click("#new-session", { modifiers: ["Shift"] });
   const starts = await picked("#new-account");
   const quiet = await gone("#new-account-note");
   await pick("#new-account", "Gateway");
-  check("the dialog for a new session says where prompts go once the gateway is picked", starts === "a@example.com" && quiet && (await has("#new-account-note", "Prompts and files go through gateway.example")) && (await has("#new-account-note", "no Auto there")), starts);
+  check("the dialog for a new session says where prompts go once the gateway is picked", starts === "a@example.com" && quiet && (await has("#new-account-note", `Prompts and files go through ${standIn.host}`)) && (await has("#new-account-note", "no Auto there")), starts);
   await page.locator("#new-form button[type=submit]").click();
   check("and the session starts there on one of its models, asking first", (await has("#session-model", "made-up/large")) && (await becomes("#access-select", "Ask first")) === true);
 
@@ -2008,6 +2015,154 @@ async function gateway({ page, home, store, check, has, gone, run, say, restart,
   await pick("#new-account", "Gateway");
   await page.locator("#new-form button[type=submit]").click();
   check("and starts there once it is picked", (await until(() => store.listSessions().length === known + 2)) && newest().accountId === "g" && (await has("#session-model", "made-up/large")));
+}
+
+/** The menu of a gateway's own models: finding one among hundreds, with the mouse and the keys, in a session and in the dialog for a new one. */
+async function models({ page, store, check, has, gone, run, open, reload, standIn, picture }: Kit): Promise<void> {
+  const MENU = ".model-menu:popover-open";
+  const search = page.locator(`${MENU} .model-search`);
+  const row = (id: string) => page.locator(`${MENU} .model-row`, { has: page.locator(".model-id", { hasText: new RegExp(`^${id.replace(/[/.()]/g, "\\$&")}$`) }) });
+  const ids = (): Promise<string[]> => run((menu: string) => [...document.querySelectorAll(`${menu} .model-id`)].map((node) => node.textContent!), MENU);
+  const active = () => run((menu: string) => document.querySelector(`${menu} .model-row.active .model-id`)?.textContent, MENU);
+  const says = (text: string) => has(`${MENU} .model-says`, text);
+  const inView = () =>
+    run((menu: string) => {
+      const [box, list, other] = [`${menu} .model-row.active`, `${menu} .model-list`, `${menu} .model-other`].map((selector) => document.querySelector(selector)!.getBoundingClientRect());
+      return box!.top >= list!.top && box!.bottom <= other!.top + 1;
+    }, MENU);
+  const isClosed = () => gone(MENU);
+  const lists = () => standIn.asked.filter(({ path }) => path === "/api/v1/models").length;
+  const session = () => store.listSessions().find(({ title }) => title.startsWith("Small"))!;
+  const answerPrompt = (answer: string | null) => {
+    const asked = Promise.withResolvers<string>();
+    page.once("dialog", (dialog: any) => {
+      asked.resolve(dialog.defaultValue());
+      void (answer === null ? dialog.dismiss() : dialog.accept(answer));
+    });
+    return asked.promise;
+  };
+
+  await open("Small");
+  const plain = () => run(() => [...document.querySelectorAll("#model-select option")].map((option) => option.textContent).join());
+  check("a session on a login keeps its plain menu", (await plain()) === "Default model,Fable,Opus,Sonnet,Haiku,Other…" && (await gone("#model-button")) && lists() === 0, await plain());
+  await page.selectOption("#account-select", { label: "Gateway" });
+  await has("#model-button");
+  check("the gateway is not asked for its models before a menu opens", lists() === 0);
+
+  await page.click("#model-button");
+  check("on a gateway the menu has a search box and says how many models there are", (await says("360 models take tools.")) && (await search.evaluate((box: Element) => box === document.activeElement)));
+  const all = await ids();
+  check("the account's own models stand on top, then all others by company, and Other… at the end", all.slice(0, 4).join() === "Default (made-up/large),made-up/large,made-up/small,acorn/base-1" && all.at(-1) === "Other…" && all.length === 362, [all.length, all.slice(0, 5), all.at(-1)]);
+  check("models without tools and those that only work in batches are not offered", !all.some((id) => /no-tools|batch|painter/.test(id)));
+  const facts = await row("acorn/pro-1.5").innerText();
+  check("an entry has the id, the context size and both prices", facts.replace(/\s+/g, " ").trim() === "acorn/pro-1.5 400k $0.30 $2.40", facts);
+  await picture("model-menu");
+  const { headers } = standIn.asked[0]!;
+  check("the gateway gets no key and nothing about the user", !("authorization" in headers) && !("x-api-key" in headers) && !("cookie" in headers) && !JSON.stringify(headers).includes("made-up"), headers);
+
+  await page.keyboard.type("cedar PRO");
+  check("typing narrows the list by id, in any letter case", (await says("9 of 360")) && (await ids()).slice(0, -1).every((id) => id.startsWith("cedar/pro-")), await ids());
+  await picture("model-menu-narrowed");
+  await search.fill("free up");
+  check("and by name, in any order of the words", (await ids()).join() === "made-up/large:free,Other…" && (await row("made-up/large:free").innerText()).includes("free"), await ids());
+  await search.fill("short");
+  check("a model that holds less than the account counts on says so", (await row("made-up/short").innerText()).includes("Holds less than the 200k this account counts on"), await row("made-up/short").innerText());
+  await picture("model-menu-short-context");
+  await search.fill("auto router");
+  check("a router's price, which depends on the model it picks, is left open", (await row("router/auto").innerText()).replace(/\s+/g, " ").trim() === "router/auto 2.0M – –", await row("router/auto").innerText());
+  await search.fill("nothing like it");
+  check("when nothing fits it says so and Other… stays", (await has(`${MENU} .model-none`, "No model matches.")) && (await ids()).join() === "Other…");
+
+  await search.fill("birch");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  const second = await active();
+  await page.keyboard.press("ArrowUp");
+  check("the arrows go through what is left", second === "birch/base-2" && (await active()) === "birch/base-1.5", [second, await active()]);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  check("and round from the first to the last", (await active()) === "Other…", await active());
+  await page.keyboard.press("PageUp");
+  check("the entry the keys are on is in view", (await active()) !== "Other…" && (await inView()), await active());
+  await search.fill("birch mini 2");
+  await page.keyboard.press("Enter");
+  check("Return picks it, and the session and the top bar have it", (await isClosed()) && (await has("#session-model", `birch/mini-2 · ${standIn.host}`)) && session().model === "birch/mini-2", session().model);
+  check("the focus is back on the button", await run(() => document.activeElement?.id === "model-button"));
+  await page.keyboard.press("Enter");
+  await says("360 models take tools.");
+  check("the session's model now stands on top too, once, and is the one marked", (await ids()).slice(0, 5).join() === "Default (made-up/large),made-up/large,made-up/small,birch/mini-2,acorn/base-1" && (await ids()).filter((id) => id === "birch/mini-2").length === 1 && (await active()) === "birch/mini-2", (await ids()).slice(0, 5));
+  await page.keyboard.press("Escape");
+  check("Escape closes the menu and picks nothing", (await isClosed()) && session().model === "birch/mini-2");
+  await page.click("#model-button");
+  await page.mouse.click(600, 300);
+  check("so does a click beside it", (await isClosed()) && session().model === "birch/mini-2");
+  check("the list is asked for once, not at every opening", lists() === 1, lists());
+
+  await page.click("#model-button");
+  await search.fill("someone/new-model");
+  const proposed = answerPrompt("someone/newer-model");
+  await page.keyboard.press("Enter");
+  check("Other… takes any name, and starts from what was typed", (await proposed) === "someone/new-model" && (await has("#session-model", "someone/newer-model")) && session().model === "someone/newer-model", session().model);
+  await page.click("#model-button");
+  check("a name the gateway does not list is marked as such", (await row("someone/newer-model").innerText()).includes("Not among the models"), await row("someone/newer-model").innerText());
+  await row("Default (made-up/large)").click();
+  check("Default is still there to pick", (await has("#model-button", "Default (made-up/large)")) && (await until(() => session().model === null)), session().model);
+
+  await page.click("#model-button");
+  await page.keyboard.press("Tab");
+  const reached = await run(() => document.activeElement?.textContent);
+  await page.keyboard.press("Enter");
+  check("Tab reaches Read again, which asks the gateway anew and leaves the keys in the search box", reached === "Read again" && (await until(() => lists() === 2)) && (await says("360 models take tools. Read at")) && (await search.evaluate((box: Element) => box === document.activeElement)), [reached, lists()]);
+  standIn.refuses = 503;
+  await page.locator(`${MENU} .model-foot button`).click();
+  check("when that fails the list stays, and the menu says why there is no newer one", (await says("a newer one could not be had: it answered with an error (503)")) && (await ids()).length === 362);
+  await page.keyboard.press("Meta+Shift+]");
+  check("opening another session closes the menu", await isClosed());
+
+  await reload();
+  await page.click("#new-session", { modifiers: ["Shift"] });
+  check("the dialog for a new session offers no models for a login", await gone("#new-model"));
+  await page.selectOption("#new-account", { label: "Gateway" });
+  check("and those of the gateway once it is picked, set to the one it would start on", await has("#new-model", "made-up/large"));
+  await page.click("#new-model");
+  await says("360 models take tools");
+  await search.fill("dogwood pro 3");
+  check("the menu there works over the dialog", (await active()) === "dogwood/pro-3" && (await run((menu: string) => document.elementFromPoint(...(({ x, y, width, height }) => [x + width / 2, y + height / 2] as const)(document.querySelector(`${menu} .model-row.active`)!.getBoundingClientRect()))?.closest(".model-row.active") != null, MENU)));
+  await picture("model-menu-new-session");
+  await page.keyboard.press("Escape");
+  check("Escape closes the menu and leaves the dialog open", (await isClosed()) && (await has("#new-dialog h2", "New session")));
+  await page.click("#new-model");
+  await search.fill("dogwood pro 3");
+  await row("dogwood/pro-3").click();
+  check("the dialog shows the model picked", (await isClosed()) && (await has("#new-model", "dogwood/pro-3")));
+  const count = store.listSessions().length;
+  await page.locator("#new-form button[type=submit]").click();
+  const newest = () => store.listSessions().reduce((last, session) => (session.createdAt > last.createdAt ? session : last));
+  check("and the session starts on it", (await until(() => store.listSessions().length === count + 1)) && newest().model === "dogwood/pro-3" && newest().accountId === "g" && (await has("#session-model", "dogwood/pro-3")), newest().model);
+  await page.click("#new-session", { modifiers: ["Shift"] });
+  check("the next one is not set to the last pick", await has("#new-model", "made-up/large"));
+  await page.click("#new-cancel");
+}
+
+/** A gateway that gives no list of its models: the menu is as it was without one, and says why. */
+async function unlisted({ page, store, check, has, gone, run, open, standIn, picture }: Kit): Promise<void> {
+  const MENU = ".model-menu:popover-open";
+  const ids = (): Promise<string[]> => run((menu: string) => [...document.querySelectorAll(`${menu} .model-id`)].map((node) => node.textContent!), MENU);
+  standIn.refuses = 401;
+  await open("Small");
+  await page.selectOption("#account-select", { label: "Gateway" });
+  await page.click("#model-button");
+  check("without a list the menu says why", await has(`${MENU} .model-says`, `The models of ${standIn.host} could not be listed: it wants a key for its list, and KerfL sends none (401).`));
+  check("and has what the account maps, its default and Other…", (await ids()).join() === "Default (made-up/large),made-up/large,made-up/small,Other…", await ids());
+  await picture("model-menu-no-list");
+  await page.locator(`${MENU} .model-row`, { hasText: /^made-up\/small/ }).click();
+  check("which can be picked as before", (await gone(MENU)) && (await has("#session-model", "made-up/small")) && store.listSessions().find(({ title }) => title.startsWith("Small"))!.model === "haiku");
+  await page.click("#model-button");
+  await until(() => standIn.asked.length === 2);
+  check("the next opening asks the gateway once more", standIn.asked.length === 2, standIn.asked.length);
+  standIn.refuses = null;
+  await page.locator(`${MENU} .model-foot button`, { hasText: "Try again" }).click();
+  check("and Try again brings the list once it can be had", (await has(`${MENU} .model-says`, "360 models take tools.")) && (await ids()).length === 362);
 }
 
 /** Twenty seconds of silence as a WAV file, which both browsers play. */
@@ -2175,7 +2330,7 @@ async function asks(kit: Kit): Promise<void> {
   check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, permission, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, permission, gateway, models, unlisted };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
@@ -2233,6 +2388,10 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
         }),
       restart: async () => {
         engine = await engine!.restart();
+      },
+      standIn: engine.gateway,
+      picture: async (picture) => {
+        if (pictures) await page.screenshot({ path: join(pictures, `${picture}-${browserName}.png`) });
       },
       claudes: (from = 0) => {
         const log = join(home, "claude.log");

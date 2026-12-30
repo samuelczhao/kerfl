@@ -196,6 +196,8 @@ export interface AccountStatus {
   hasAuto: boolean;
   /** What it really runs for each name in the model menu, "" for none picked; a name that is not in it means what it says. */
   models: Record<string, string>;
+  /** The model a session the user starts on it begins with, by its name in the model menu, or null for what `models` has under "". */
+  startsOn: string | null;
   /** The model that writes titles and suggested messages on it and judges finish lines, or null when its vendor's agent does none of that. */
   smallModel: string | null;
 }
@@ -424,7 +426,8 @@ export interface NewSession {
   cwd: string;
   vendor?: Vendor;
   accountId?: string;
-  model?: string;
+  /** Null for the account's own default. Left out, it is the model such sessions start on. */
+  model?: string | null;
   effort?: Effort | null;
   access?: Access;
 }
@@ -773,6 +776,7 @@ export class Engine {
         inPool: inPool(account),
         hasAuto: hasAuto(account),
         models: realModels(account),
+        startsOn: startingModel(account.vendor, false, account)?.model ?? null,
         smallModel: this.drivers[account.vendor]?.nameSession ? (realModels(account)[smallModel(account)] ?? smallModel(account)) : null,
       };
     });
@@ -1446,7 +1450,7 @@ export class Engine {
       cwd,
       vendor: account.vendor,
       accountId: account.id,
-      model: model || (starting?.model ?? null),
+      model: model === undefined ? (starting?.model ?? null) : model,
       effort: effort === undefined ? (starting?.effort ?? null) : effort,
       access,
     });

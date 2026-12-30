@@ -1699,7 +1699,7 @@ code {
   color: var(--muted);
 }
 
-select.quiet {
+.quiet {
   max-width: 230px;
   padding: 3px 6px;
   border: 0;
@@ -1708,10 +1708,18 @@ select.quiet {
   color: var(--muted);
   text-overflow: ellipsis;
   appearance: none;
+}
+
+select.quiet {
   outline: none;
 }
 
-select.quiet:hover:not(:disabled) {
+#model-button {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.quiet:hover:not(:disabled) {
   background: var(--hover);
   color: var(--text);
 }
@@ -2190,13 +2198,21 @@ dialog label {
 }
 
 dialog input,
-dialog select {
+dialog select,
+dialog .field {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--bg);
   color: var(--text);
   font-size: 15px;
+}
+
+dialog .field {
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dialog-note {
@@ -3378,6 +3394,133 @@ button.commit-row {
   background: var(--bg);
   box-shadow: var(--shadow);
   font-size: 14px;
+}
+
+/* The models of a gateway, in the browser's top layer: over a dialog too. */
+.model-menu {
+  position: fixed;
+  inset: auto;
+  flex-direction: column;
+  margin: 0;
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 14px;
+}
+
+.model-menu:popover-open {
+  display: flex;
+}
+
+.model-search {
+  flex: none;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.model-heads,
+.model-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px 84px 84px;
+  gap: 0 10px;
+  align-items: baseline;
+  padding: 5px 10px;
+}
+
+.model-heads {
+  flex: none;
+  padding-top: 9px;
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.model-heads span + span,
+.model-fact {
+  text-align: right;
+}
+
+.model-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scroll-padding: 30px 0 40px;
+}
+
+.model-company {
+  padding: 10px 10px 3px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.model-row {
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.model-row.active {
+  background: var(--hover);
+}
+
+.model-row.picked .model-id {
+  font-weight: 600;
+}
+
+.model-id {
+  overflow-wrap: anywhere;
+}
+
+.model-fact {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.model-remark {
+  grid-column: 1 / -1;
+  color: var(--amber);
+  font-size: 12px;
+}
+
+/* Always in sight: it is the way to what the list does not have. */
+.model-other {
+  position: sticky;
+  bottom: 0;
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg);
+}
+
+.model-none {
+  padding: 12px 10px;
+  color: var(--faint);
+}
+
+.model-foot {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 7px 10px 3px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.model-foot .trouble {
+  color: var(--amber);
+}
+
+.model-foot .link-button {
+  flex: none;
 }
 
 .accounts-popover .panel-section {

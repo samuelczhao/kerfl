@@ -255,6 +255,13 @@ test("with a vendor's accounts all on a gateway, a new session is refused until 
   expect(only.newSession({ cwd: dir, vendor: "codex" })).toBeNull();
 });
 
+test("the user's own session starts on the model picked for it, and without a pick on the one the account's card names", () => {
+  const { engine } = setup([LOGINS[0]!, gateway(), gateway({ id: "plain", env: { ANTHROPIC_BASE_URL: ENV.ANTHROPIC_BASE_URL } }), LOGINS[2]!]);
+  expect(engine.accounts().map(({ startsOn }) => startsOn)).toEqual(["fable", "opus", "fable", null]);
+  const modelOf = (model?: string | null) => engine.newSession({ cwd: dir, accountId: "router", model })!.model;
+  expect([modelOf(), modelOf("haiku"), modelOf("someone/other-model"), modelOf(null)]).toEqual(["opus", "haiku", "someone/other-model", null]);
+});
+
 test("a sub-session or a reviewer on another vendor goes to a login first, and to a gateway only when it is in the pool and no login can work", async () => {
   const accounts = [codexGateway({ failover: true }), LOGINS[0]!, LOGINS[2]!];
   const ctx = setup(accounts);

@@ -4,6 +4,7 @@ import hljs from "highlight.js/lib/common";
 import { clock, duration } from "../server/clock.ts";
 import { MODEL_CHOICES } from "../server/defaults.ts";
 import type { BranchBase, FolderChanges, FolderDiff, FolderStatus } from "../server/git.ts";
+import type { ModelList } from "../server/model-list.ts";
 import type { MorningReport, ReportEntry, ReportGroup, ReportSession } from "../server/morning-report.ts";
 import type { Refusal } from "../server/notices.ts";
 import type { PermissionAction, PermissionView } from "../server/permissions.ts";
@@ -13,6 +14,9 @@ import { waitWords, webAddress } from "../server/todos.ts";
 import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type QueuedMessage, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
+import { el } from "./elements.ts";
+import { ModelPicker, type PickerView } from "./model-picker.ts";
+import { compactTokens } from "./model-words.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
 import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
 import { isQuestion } from "./questions.ts";
@@ -162,6 +166,8 @@ const footNote = $("foot-note");
 const modelEl = $("session-model");
 const accountSelect = $<HTMLSelectElement>("account-select");
 const modelSelect = $<HTMLSelectElement>("model-select");
+/** Takes the place of the plain menu on an account that goes through a gateway, which can have hundreds of models. */
+const modelButton = $<HTMLButtonElement>("model-button");
 const effortSelect = $<HTMLSelectElement>("effort-select");
 const accessSelect = $<HTMLSelectElement>("access-select");
 const panel = $("panel");
@@ -172,6 +178,8 @@ const newDialog = $<HTMLDialogElement>("new-dialog");
 const newCwd = $<HTMLInputElement>("new-cwd");
 const newAccount = $<HTMLSelectElement>("new-account");
 const newAccountNote = $("new-account-note");
+const newModelRow = $("new-model-row");
+const newModel = $<HTMLButtonElement>("new-model");
 const newError = $("new-error");
 const deleteDialog = $<HTMLDialogElement>("delete-dialog");
 const deleteCancel = $<HTMLButtonElement>("delete-cancel");
@@ -238,13 +246,6 @@ async function api<T>(path: string, method = "GET", payload?: unknown): Promise<
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? `Request failed (${response.status})`);
   return data as T;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 const present = (nodes: (HTMLElement | null)[]) => nodes.filter((node): node is HTMLElement => node !== null);
@@ -601,6 +602,71 @@ function modelOptions(status: AccountStatus | undefined, vendor: Vendor, picked:
   return [["", usual ? `Default (${usual})` : "Default model"], ...[...offered].map(([label, name]): [string, string] => [name, label])];
 }
 
+/** What the menu of a gateway's models shows for an account, beside the gateway's own list. */
+function pickerView(status: AccountStatus, of: string, picked: string): PickerView {
+  const isName = (value: string) => value === "" || (MODEL_CHOICES[status.vendor] ?? []).some(([name]) => name === value);
+  const own = modelOptions(status, status.vendor, picked).map(([value, label]) => ({ value, label, id: status.models[value] ?? (isName(value) ? null : value) }));
+  return { of, accountId: status.id, gateway: status.gateway!, own, picked };
+}
+
+/** Shows on the button that opens that menu what is picked. */
+function showPicked(button: HTMLButtonElement, { own, picked }: PickerView): void {
+  const { label } = own.find(({ value }) => value === picked)!;
+  if (button.textContent === label) return;
+  button.textContent = label;
+  button.ariaLabel = `Model: ${label}`;
+}
+
+const readModels = (accountId: string, again: boolean) => api<ModelList>(`/api/accounts/${encodeURIComponent(accountId)}/models`, again ? "POST" : "GET");
+
+/** The menu of the open session, or null when it is on a login, which has the plain one. */
+function sessionPickerView(): PickerView | null {
+  const status = account(current?.accountId);
+  return current && status?.gateway ? pickerView(status, `${current.id} on ${status.id}`, current.model ?? "") : null;
+}
+
+const sessionPicker = new ModelPicker(modelButton, {
+  view: sessionPickerView,
+  read: readModels,
+  pick: (model) => void patchSession({ model: model || null }),
+  other: (typed) => {
+    const name = window.prompt("Model name", typed || (current?.model ?? ""));
+    if (name !== null) void patchSession({ model: name.trim() || null });
+  },
+});
+
+/** The model picked in the dialog for a new session, "" for the account's default, or null while none is. */
+let newModelPick: string | null = null;
+
+/** The menu of that dialog, or null when the session is to start on a login. */
+function newPickerView(): PickerView | null {
+  const status = account(newAccount.value);
+  return status?.gateway ? pickerView(status, status.id, newModelPick ?? status.startsOn ?? "") : null;
+}
+
+const newPicker = new ModelPicker(newModel, {
+  view: newPickerView,
+  read: readModels,
+  pick: pickNewModel,
+  other: (typed) => {
+    const name = window.prompt("Model name", typed || (newModelPick ?? ""));
+    if (name !== null) pickNewModel(name.trim());
+  },
+});
+
+function pickNewModel(model: string | null): void {
+  newModelPick = model;
+  renderNewModel();
+}
+
+/** Offers the gateway's models for a new session once an account on a gateway is picked for it. */
+function renderNewModel(): void {
+  const view = newPickerView();
+  newModelRow.hidden = !view;
+  if (newPicker.openFor !== null && newPicker.openFor !== view?.of) newPicker.close(false);
+  if (view) showPicked(newModel, view);
+}
+
 /**
  * The account a new session starts on unless the user picks one: the first login that is ready, those in the pool before
  * the others. None when every account is on a gateway, which is paid by use: only the user starts a session there.
@@ -617,6 +683,12 @@ function renderSelects(): void {
   accountOptions(accountSelect, current?.accountId ?? null);
   accountOptions(newAccount, (account(newAccount.value) ?? usualAccount())?.id ?? null, "Pick an account");
   renderNewAccountNote();
+  renderNewModel();
+  const view = sessionPickerView();
+  if (sessionPicker.openFor !== null && sessionPicker.openFor !== view?.of) sessionPicker.close(false);
+  modelSelect.hidden = view !== null;
+  modelButton.hidden = !view;
+  if (view) showPicked(modelButton, view);
   fillSelect(modelSelect, [...(current ? modelOptions(status, current.vendor, current.model ?? "") : []), [OTHER_MODEL, "Other…"]], current?.model ?? "");
   effortSelect.value = current?.effort ?? "";
   const auto = accessSelect.querySelector<HTMLOptionElement>('option[value="auto"]')!;
@@ -749,10 +821,6 @@ async function askAgainFor(tool: string): Promise<void> {
 }
 
 const contextMeter = $("context-meter");
-
-function compactTokens(tokens: number): string {
-  return tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(1)}M` : tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens);
-}
 
 /** A ring by the model picker showing how close the open session's conversation is to being compacted. */
 function renderContext(): void {
@@ -5201,6 +5269,7 @@ async function startSession(): Promise<void> {
 
 function showFolderDialog(): void {
   newError.hidden = true;
+  pickNewModel(null);
   newDialog.showModal();
 }
 
@@ -5236,13 +5305,21 @@ $("claude-app-import").addEventListener("click", async () => {
     setTimeout(() => (label.textContent = original), 5000);
   }
 });
-newAccount.addEventListener("change", renderNewAccountNote);
+newAccount.addEventListener("change", () => {
+  renderNewAccountNote();
+  pickNewModel(null);
+});
 $("new-cancel").addEventListener("click", () => newDialog.close());
 $("new-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const start = account(newAccount.value);
   try {
-    const session = await api<Session>("/api/sessions", "POST", { cwd: newCwd.value, vendor: start?.vendor, accountId: start?.id });
+    const session = await api<Session>("/api/sessions", "POST", {
+      cwd: newCwd.value,
+      vendor: start?.vendor,
+      accountId: start?.id,
+      ...(start?.gateway && newModelPick !== null ? { model: newModelPick || null } : {}),
+    });
     newDialog.close();
     await refresh();
     await openSession(session.id);

@@ -85,6 +85,21 @@ export function hasAuto(account: Account): boolean {
   return account.vendor !== "claude" || gatewayOf(account) === null;
 }
 
+/** What Claude Code counts on where nothing says how much a conversation may hold. */
+const CLAUDE_CONTEXT = 1_000_000;
+
+/**
+ * How many tokens Claude Code lets a conversation on the account grow to before it summarizes it. On a model that takes
+ * less, a long conversation fails first. Null for Codex, which has settings of its own, and when KerfL cannot tell.
+ */
+export function contextLimit(account: Account): number | null {
+  if (account.vendor !== "claude") return null;
+  const given = account.env?.CLAUDE_CODE_MAX_CONTEXT_TOKENS;
+  if (!given) return CLAUDE_CONTEXT;
+  const tokens = typeof given === "string" ? Number(given) : Number.NaN;
+  return tokens > 0 ? tokens : null;
+}
+
 /** What an account really runs for each name of a model, "" for none picked. A name that is not in it means what it says. */
 export function realModels(account: Account): Record<string, string> {
   const configured = account.vendor === "codex" ? gatewayOf(account)?.model : undefined;
