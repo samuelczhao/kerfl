@@ -51,7 +51,7 @@ const FOR_ALL: Rules = {
   "start a sub-session": [/more than a few tool calls/, /state the goal, the files or area, and what done looks like/, /in place of the Agent tool|Do not use the Agent tool/, /Use for any sub-session that edits files/],
   "the strong model by default": [/[Ll]eave (this|it) out for nearly everything/, /design, debugging, review, research or writing code that matters/, /plainly mechanical and easy to check, such as a rename, running a command and reporting what it printed, or collecting files/, /When unsure, leave it out/, /never pick a weaker model on your own initiative to save usage when the work could suffer/i, /second opinion or a review, or when the user asks/],
   "a finish line": [/what must be true/, /can show it/, /exit 0/, /under its own access level/, /both must hold/],
-  "a review": [/sees only your brief, the report and the change, and can edit nothing/, /[Ss]et it for work that changes code/, /costly to get wrong/, /mechanical or read-only work/, /report starts with the outcome/],
+  "a review": [/sees only your brief, the report and the change, and can edit nothing/, /[Ss]et it for work that changes code/, /costly to get wrong/, /mechanical or read-only work/, /report starts with the outcome/, /It does not replace your own check/],
   "archive": [/once its work is in and checked/, /must not be working/, /send_message brings it back/, /by the branch, not in the folder/, /such as \.env, are kept and put back/, /after a day/],
 };
 

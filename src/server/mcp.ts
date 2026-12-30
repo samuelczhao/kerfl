@@ -78,7 +78,7 @@ const TOOLS = [
           description:
             "Have a separate reviewer check the work before its report reaches you: a fresh agent on the strong model that sees only your brief, the report and the change, and can edit nothing. " +
             `Findings that matter go back to the sub-session to fix or answer, for at most ${REVIEW_ROUNDS} looks, and the report starts with the outcome. ` +
-            "Set it for work that changes code, or anything else that is costly to get wrong. Leave it out for mechanical or read-only work.",
+            "Set it for work that changes code, or anything else that is costly to get wrong. Leave it out for mechanical or read-only work. It does not replace your own check.",
         },
         reviewer_vendor: { type: "string", enum: ["claude", "codex"], description: "Whose agent reviews. Defaults to the vendor that did the work." },
       },
