@@ -92,6 +92,29 @@ test("catch-up keeps the original ask and the newest messages when the history i
   expect(prompt.endsWith("now do this")).toBe(true);
 });
 
+test("catch-up gives what no agent has read whole, however much else there is, and says where something is left out", () => {
+  const long = "x".repeat(3900);
+  const pasted = `PASTED ${"y".repeat(30_000)} END`;
+  const history = Array.from({ length: 20 }, (_, index) => message(index + 1, "assistant", `${index + 1}:${long}`));
+  history[3] = { ...message(4, "user", pasted), unread: true };
+  history[6] = { ...message(7, "note", `A REPORT ${long}`), unread: true };
+
+  const prompt = withCatchUp("now do this", history);
+
+  expect(prompt).toContain(`User: ${pasted}`);
+  const parts = prompt.split("\n\n").map((part) => part.match(/^Assistant \(claude\): \d+|PASTED|A REPORT|^\[\d+ earlier.*|^\[End/)?.[0]).filter(Boolean);
+  expect(parts).toEqual([
+    "Assistant (claude): 1",
+    "[2 earlier messages left out]",
+    "PASTED",
+    "[2 earlier messages left out]",
+    "A REPORT",
+    "[8 earlier messages left out]",
+    ...[16, 17, 18, 19, 20].map((seq) => `Assistant (claude): ${seq}`),
+    "[End",
+  ]);
+});
+
 test("catch-up leaves the prompt alone when nothing was missed", () => {
   expect(withCatchUp("hello", [message(1, "system", "Switched.")])).toBe("hello");
 });
@@ -319,13 +342,41 @@ test("a compaction is reported with its sizes, and the context shrinks to the si
   stream.push(JSON.stringify({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 9727, post_tokens: 4714 } }));
   stream.push(JSON.stringify({ type: "result", is_error: false, result: "", modelUsage: {} }));
   expect(events).toEqual([
-    { type: "compacting" },
+    { type: "compacting", since: expect.any(Number) },
+    { type: "compacting", since: null },
     { type: "compacted", byUser: true, before: 9727, after: 4714 },
     { type: "context", used: 4714, window: null },
   ]);
   const { compactedNote } = require("../src/server/engine.ts") as typeof import("../src/server/engine.ts");
   expect(compactedNote(true, 9727, 4714)).toBe("Conversation compacted (10k → 5k tokens).");
   expect(compactedNote(false, null, null)).toBe("The conversation was getting long, so it was compacted.");
+});
+
+test("a compaction is told of once when it begins, though Claude Code repeats itself, and once when it ends, also in vain or with the run", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const status = (more: object) => stream.push(JSON.stringify({ type: "system", subtype: "status", ...more }));
+  const began = { type: "compacting", since: expect.any(Number) };
+  const ended = { type: "compacting", since: null };
+
+  status({ status: "requesting" });
+  status({ status: null });
+  expect(events).toEqual([]);
+
+  const before = Date.now();
+  status({ status: "compacting", compact_output_chars: 0 });
+  status({ status: "compacting", compact_output_chars: 800 });
+  expect(events).toEqual([began] as AgentEvent[]);
+  const [first] = events.splice(0);
+  expect(first!.type === "compacting" && first!.since! >= before && first!.since! <= Date.now()).toBe(true);
+
+  status({ status: null, compact_result: "failed", compact_error: "too_few_groups" });
+  expect(events.splice(0)).toEqual([ended] as AgentEvent[]);
+
+  status({ status: "compacting" });
+  stream.close();
+  stream.close();
+  expect(events).toEqual([began, ended] as AgentEvent[]);
 });
 
 test("a suggested next message is kept only when it is one short line", () => {
@@ -597,6 +648,41 @@ test("a reply handler gets no empty part, and a failed turn's text stays with it
   stream.push(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: "API Error" }));
   expect(replies).toEqual([]);
   expect(stream.text).toBe("Partway");
+});
+
+test("Claude: a message sent while /compact runs is still to be read when that ends, though the command is echoed twice", () => {
+  let inputEnded = 0;
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "system", subtype: "status", status: "compacting" });
+  stream.noteSent();
+  line({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 27403, post_tokens: 4438 } });
+  line({ type: "user", isReplay: true, local_command_run: { command: "compact", args: "" }, message: { role: "user", content: "<local-command-stdout>Compacted </local-command-stdout>" } });
+  line({ type: "user", isReplay: true, message: { role: "user", content: "<command-name>/compact</command-name>" } });
+  line({ type: "result", subtype: "success", is_error: false, result: "" });
+  expect([stream.unread, inputEnded, stream.done]).toEqual([1, 0, false]);
+
+  line({ type: "user", isReplay: true, message: { role: "user", content: "What is 2+2?" } });
+  line({ type: "result", subtype: "success", is_error: false, result: "4" });
+  expect([stream.unread, inputEnded, stream.done]).toEqual([0, 1, true]);
+});
+
+test("Claude: a message dropped just after the last answer ends the turn, for nothing more is to come", () => {
+  let inputEnded = 0;
+  const settled: boolean[] = [];
+  const stream = new ClaudeStream(() => {}, () => inputEnded++);
+  const line = (event: object) => stream.push(JSON.stringify(event));
+  line({ type: "user", isReplay: true, message: { role: "user", content: "build it" } });
+  stream.noteSent();
+  line({ type: "result", subtype: "success", is_error: false, result: "Built." });
+  expect([stream.unread, inputEnded]).toEqual([1, 0]);
+  stream.onTakenBack("r1", (dropped) => settled.push(dropped));
+  line({ type: "control_response", response: { subtype: "success", request_id: "r1", response: { cancelled: true } } });
+  expect([stream.unread, inputEnded, stream.done, settled]).toEqual([0, 1, true, [true]]);
+
+  stream.onTakenBack("r2", (dropped) => settled.push(dropped));
+  stream.close();
+  expect(settled).toEqual([true, false]);
 });
 
 test("Claude: a request the account turns away ends the turn at once, whatever background tasks are running", () => {

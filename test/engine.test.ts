@@ -474,7 +474,7 @@ test("messages sent during a turn wait, then go out together as the next turn", 
   await ctx.engine.send(ctx.session.id, "drop me");
   await ctx.engine.send(ctx.session.id, "and this");
   ctx.engine.unqueue(ctx.session.id, 1);
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["also this", "and this"]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual(["also this", "and this"]);
   expect(ctx.claudeCalls).toHaveLength(1);
 
   release();
@@ -483,12 +483,12 @@ test("messages sent during a turn wait, then go out together as the next turn", 
   while (ctx.engine.isRunning(ctx.session.id)) await new Promise((resolve) => setTimeout(resolve, 5));
 
   expect(ctx.claudeCalls.map((call) => call.prompt)).toEqual(["first", "also this\n\nand this"]);
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual([]);
   expect(ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user").map((message) => message.text)).toEqual([
     "first",
     "also this\n\nand this",
   ]);
-  expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toMatchObject({ kind: "queue", texts: [] });
+  expect(ctx.events.filter((event) => event.kind === "queue").at(-1)).toMatchObject({ kind: "queue", messages: [] });
 });
 
 test("a message sent during a turn goes straight into it when the agent can read more input", async () => {
@@ -509,7 +509,7 @@ test("a message sent during a turn goes straight into it when the agent can read
   await new Promise((resolve) => setTimeout(resolve, 0));
   await ctx.engine.send(ctx.session.id, "and this");
   expect(steered).toEqual(["and this"]);
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual([]);
 
   release();
   await first;
@@ -880,6 +880,31 @@ test("a page opened mid-turn gets the turn's text and steps so far, including a 
   expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([]);
 });
 
+test("a page opened while the conversation is summarized is told so, and since when, but not once that is over", async () => {
+  let go: () => void = () => {};
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve) => {
+        request.onEvent({ type: "tool", id: "t1", name: "Bash", summary: "ls" });
+        request.onEvent({ type: "compacting", since: 1000 });
+        go = () => {
+          request.onEvent({ type: "compacting", since: null });
+          request.onEvent({ type: "compacted", byUser: false, before: 401_000, after: 21_000 });
+          go = () => resolve(reply("done", "claude-native"));
+        };
+      }),
+  );
+  const turn = ctx.engine.send(ctx.session.id, "check the folder");
+  await Bun.sleep(5);
+
+  const step = { type: "tool" as const, id: "t1", name: "Bash", summary: "ls" };
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([step, { type: "compacting", since: 1000 }]);
+  go();
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([step]);
+  go();
+  await turn;
+});
+
 test("a top-level session is told to lead and hand work to sub-sessions, and a sub-session to do its task and report", async () => {
   const ctx = setup((request) => reply("ok", "native"));
   await ctx.engine.send(ctx.session.id, "scope these tickets");
@@ -1029,12 +1054,12 @@ test("sending a queued message now puts it into the turn when it can, and otherw
   await Bun.sleep(5);
   await ctx.engine.send(ctx.session.id, "first extra");
   await ctx.engine.send(ctx.session.id, "second extra");
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["first extra", "second extra"]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual(["first extra", "second extra"]);
 
   steerable = true;
   expect(ctx.engine.sendQueuedNow(ctx.session.id, 1)).toBe("steered");
   expect(steered).toEqual(["second extra"]);
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual(["first extra"]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual(["first extra"]);
 
   steerable = false;
   expect(ctx.engine.sendQueuedNow(ctx.session.id, 0)).toBe("interrupted");
@@ -1042,6 +1067,66 @@ test("sending a queued message now puts it into the turn when it can, and otherw
   await Bun.sleep(5);
   expect(ctx.claudeCalls.at(-1)?.prompt).toContain("first extra");
   finish();
+});
+
+test("a command that moves to another account still runs as one, and what the agent has not seen comes with the next message", async () => {
+  const ctx = setup((request) =>
+    request.account.id === "claude-a" ? { outcome: { status: "limit", resetsAt: 9_999_999_999, detail: "limit" }, nativeSessionId: "native", text: "" } : reply("done", "native"),
+  );
+  ctx.store.appendMessage(ctx.session.id, { role: "assistant", vendor: "codex", accountId: "codex-a", text: "The parser is written." });
+  await ctx.engine.send(ctx.session.id, "/check src");
+  await ctx.engine.send(ctx.session.id, "go on");
+  expect(ctx.claudeCalls.map(({ prompt }) => prompt).slice(0, 2)).toEqual(["/check src", "/check src"]);
+  expect(ctx.claudeCalls).toHaveLength(3);
+  expect(ctx.claudeCalls[2]!.prompt).toContain("The parser is written.");
+});
+
+test("Codex, which has no commands, gets what it has not seen with a message that begins like one", async () => {
+  const ctx = setup(() => reply("The parser is written.", "native"));
+  await ctx.engine.send(ctx.session.id, "write the parser");
+  ctx.store.updateSession(ctx.session.id, { vendor: "codex", accountId: "codex-a" });
+  await ctx.engine.send(ctx.session.id, "/check src");
+  expect(ctx.codexCalls[0]!.prompt).toContain("The parser is written.");
+  expect(ctx.codexCalls[0]!.prompt).toEndWith("/check src");
+});
+
+test("a queued message has its files with it: it goes out with them alone, and takes them along when it leaves the queue", async () => {
+  const [shot, plan] = ["shot.png", "plan.png"].map((name) => ({ name, mediaType: "image/png" as const, path: `/tmp/attachments/${name}` }));
+  const names = (files: { name: string }[]) => files.map(({ name }) => name);
+  let steerable = false;
+  const steered: [string, string[]][] = [];
+  const finishes: (() => void)[] = [];
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve) => {
+        request.onSteerable?.((text, attachments) => {
+          if (steerable) steered.push([text, names(attachments)]);
+          return steerable;
+        });
+        finishes.push(() => resolve(reply("done", "native")));
+      }),
+  );
+  const { engine, session, claudeCalls } = ctx;
+  const waiting = () => engine.queuedMessages(session.id).map(({ text, attachments }) => [text, names(attachments)]);
+  void engine.send(session.id, "long job");
+  await Bun.sleep(5);
+  await engine.send(session.id, "what is on this?", [shot!]);
+  await engine.send(session.id, "follow the plan", [plan!]);
+  await engine.send(session.id, "now rename the files");
+  await engine.send(session.id, "and tidy up");
+  expect(waiting()).toEqual([["what is on this?", ["shot.png"]], ["follow the plan", ["plan.png"]], ["now rename the files", []], ["and tidy up", []]]);
+
+  engine.unqueue(session.id, 0);
+  steerable = true;
+  expect(engine.sendQueuedNow(session.id, 1)).toBe("steered");
+  expect(engine.sendQueuedNow(session.id, 0)).toBe("steered");
+  expect(steered).toEqual([["now rename the files", []], ["follow the plan", ["plan.png"]]]);
+  expect(waiting()).toEqual([["and tidy up", []]]);
+
+  finishes.shift()!();
+  await Bun.sleep(5);
+  expect(claudeCalls.at(-1)).toMatchObject({ prompt: "and tidy up", attachments: [] });
+  finishes.shift()!();
 });
 
 /** Lets a scripted turn take messages, and records everything the agents are given, in order. */
@@ -1105,7 +1190,7 @@ test("what waited while an account ran out reaches the agent that takes over, in
   expect(onB[2]).toBe("claude-b message: typed while it was moving");
   expect(onB[3]).toContain("audit is clean");
   expect(onB[3]).toContain("not from the user");
-  expect(ctx.engine.queuedTexts(ctx.session.id)).toEqual([]);
+  expect(ctx.engine.queuedMessages(ctx.session.id).map(({ text }) => text)).toEqual([]);
   const said = ctx.store.listMessages(ctx.session.id).filter((message) => message.role === "user" || message.role === "note");
   expect(said.map((message) => message.text.split("\n")[0])).toEqual([
     "run the night",
@@ -1159,7 +1244,7 @@ test("with no account left, a message the agent never read is given to whichever
 
   await ctx.engine.send(ctx.session.id, "run the night");
   expect(ctx.engine.isWaitingForModelChoice(ctx.session.id)).toBe(true);
-  expect(ctx.store.getCursor(ctx.session.id, "claude").seenSeq).toBe(1);
+  expect(ctx.store.getCursor(ctx.session.id, "claude")).toMatchObject({ seenSeq: 3, missed: [2] });
   limited = false;
   await ctx.engine.switchTo(ctx.session.id, "codex");
   await ctx.engine.pickUp(ctx.session.id);
@@ -1374,7 +1459,7 @@ test("a message to a lead that started a new watcher when its last one finished 
     expect(waits()).toBe(2);
 
     await engine.send(session.id, "is it out yet?");
-    expect(engine.queuedTexts(session.id)).toEqual([]);
+    expect(engine.queuedMessages(session.id).map(({ text }) => text)).toEqual([]);
     expect(events.some((event) => event.kind === "queue")).toBe(false);
     await turn;
     for (let waited = 0; engine.isRunning(session.id) && waited < 2000; waited += 5) await Bun.sleep(5);

@@ -2,10 +2,10 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|gateway]
  *
- * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
- * an engine, data and a page of its own. It ends with 1 when a check fails.
+ * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers, a few at a time, each
+ * with an engine, data and a page of its own. It ends with 1 when a check fails.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -14,6 +14,13 @@ import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, typ
 
 const root = resolve(option("root", join(import.meta.dir, "..")));
 const folder = runFolder("flows");
+/**
+ * How many parts run in each browser at the same time. When all 19 started at once, a part's first answer took 12 to 14
+ * seconds, for want of an engine and a `claude` that could start sooner, and a check waits 10.
+ */
+const AT_ONCE = 5;
+/** Much longer than any part takes. What Playwright runs in a page has no limit of its own, and a page can stop answering. */
+const PART_MS = 4 * 60_000;
 
 interface Kit {
   page: any;
@@ -616,7 +623,7 @@ async function early({ page, check, has, gone, run, open, say, atEnd, reload }: 
 /** Starting `claude` ahead of the next message: when, and that the message is answered by the process that waits. */
 async function ahead(kit: Kit): Promise<void> {
   const { page, check, has, run, open, claudes } = kit;
-  /** Waits for `count` more notes than `from`. All parts start at once, and then the first process can take 8 seconds. */
+  /** Waits for `count` more notes than `from`. With other parts at work too, the first process can take 8 seconds. */
   const since = async (from: number, count: number) => {
     for (let tries = 0; tries < 150 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
     return claudes(from);
@@ -905,7 +912,7 @@ async function waits(kit: Kit): Promise<void> {
   await idle();
 
   await startAt("auto");
-  await waitsFor("a side question", "side-question", () => say("/btw short why"));
+  await waitsFor("a quick question", "side-question", () => say("/btw short why"));
   await startAt("auto");
   await waitsFor("a move to another account", "switch", () => page.selectOption("#account-select", "b"));
 
@@ -1359,30 +1366,29 @@ async function tasks(kit: Kit): Promise<void> {
   check("another click folds the note again", same(await wakeUps(), [["Wakes itself at …", label]]), await wakeUps());
 }
 
-/** Side questions: who said what, a long question that folds, and an answer that comes into view. */
-async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit): Promise<void> {
+/** Quick questions: from the box and its button and keys, who said what, a long question that folds, and an answer that comes into view. */
+async function side({ page, store, idOf, check, has, gone, run, open, say, claudes }: Kit): Promise<void> {
   await open("Small");
   const said = () => store.listMessages(idOf("Small")).length;
   const before = await said();
   /** The looks that tell the user's words from the agent's, of the last message that fits. */
   const looks = (selector: string) =>
-    run((selector: string) => {
-      const node = [...document.querySelectorAll<HTMLElement>(selector)].at(-1)!;
+    page.locator(selector).last().evaluate((node: HTMLElement) => {
       const { backgroundColor, borderRadius, color, fontWeight } = getComputedStyle(node);
       return [backgroundColor, borderRadius, color, fontWeight].join(" ");
-    }, selector);
+    });
   const inView = (selector: string) =>
-    run((selector: string) => {
-      const [box, view] = [[...document.querySelectorAll(selector)].at(-1)!, document.querySelector("#panel")!].map((node) => node.getBoundingClientRect());
+    page.locator(selector).last().evaluate((node: HTMLElement) => {
+      const [box, view] = [node, document.querySelector("#panel")!].map((shown) => shown.getBoundingClientRect());
       return box!.height > 0 && box!.top >= view!.top - 1 && box!.top < view!.bottom - 20;
-    }, selector);
+    });
   const [question, reply] = [".side-entry:last-of-type .msg.user > .bubble", ".side-entry:last-of-type .msg.assistant"];
 
   await page.click("#toggle-panel");
   await gone("#panel");
   await say("/btw slowly, which is the short one?");
-  check("a side question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
-  check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")));
+  check("a quick question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
+  check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")), await page.locator(".side-entry").allTextContents());
   const [asked, answered] = [await looks(question), await looks(reply)];
   check("the question looks like the user's messages and the answer like the agent's replies", asked === (await looks("#transcript .msg.user > .bubble")) && answered === (await looks("#transcript .msg.assistant")) && asked !== answered, [asked, answered]);
   check("a question of a line or two does not fold", await gone(".side-entry .fold-toggle"));
@@ -1409,7 +1415,179 @@ async function side({ page, store, idOf, check, has, gone, run, open, say }: Kit
   await page.route("**/side-question", (route: any) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "No usage left." }) }));
   await say("/btw one more");
   check("one that fails says why, and not as a reply of the agent", (await has(".side-entry:last-of-type .msg.system.error", "No usage left.")) && (await gone(reply)));
+  await page.unroute("**/side-question");
   check("nothing of it is added to the session", (await said()) === before);
+
+  const box = () => page.inputValue("#prompt");
+  const isIt = "Answered from this conversation within seconds, also while the agent works. It cannot use tools, and it stays out of the conversation.";
+  await gone("#quick-hint");
+  await page.hover("#quick");
+  check("the button beside Send says what a quick question is", await has("#quick-hint", isIt));
+  await page.mouse.move(700, 300);
+  await page.click("#quick");
+  check("with an empty box it shows where to ask one", (await gone("#quick-hint")) && (await run(() => document.activeElement?.closest(".side-ask") !== null)) && (await has(".side-thread .panel-empty", isIt)));
+
+  await say("long step 6");
+  await has(".tool", "Build everything");
+  check("while the agent works, an empty box keeps the button small", await gone("#quick .label"));
+  await page.fill("#prompt", "short, which file was it?");
+  check("with something in the box, the button says its name, beside Send", (await has("#quick .label", "Quick question")) && (await has("#send")));
+  const started = claudes().length;
+  await page.click("#quick");
+  const byClick = (await has(question, "short, which file was it?")) && (await has(reply, "A short answer."));
+  const atWork = async () => (await has(".working")) && !(await run(() => document.querySelector("#transcript")!.textContent!.includes("The build is done.")));
+  check("it asks what is in the box, and answers before the agent's step has ended", byClick && (await atWork()) && (await box()) === "", claudes(started));
+  await page.fill("#prompt", "short, and which folder?");
+  await page.press("#prompt", "Meta+Shift+Enter");
+  check("so do the keys", (await has(question, "short, and which folder?")) && (await has(reply, "A short answer.")) && (await atWork()) && (await box()) === "");
+  await page.fill("#prompt", "short, from the menu");
+  /** What the item in the Mac app's File menu does. */
+  const menuItem = () => run(() => (window as unknown as { __kerflShortcut(key: string, shift: boolean): void }).__kerflShortcut("Enter", true));
+  await menuItem();
+  check("and the item in the Mac app's menu", (await has(question, "short, from the menu")) && (await has(reply, "A short answer.")));
+  await has(".msg.assistant", "The build is done.");
+  await gone(".working");
+  check("the turn went on, and the conversation has only its own message and answer", (await said()) === before + 2, (await said()) - before);
+
+  const entries = () => page.locator(".side-entry").count();
+  await page.fill("#prompt", "a draft");
+  for (const [how, press] of [["the keys", () => page.keyboard.press("Meta+Shift+Enter")], ["the menu item", menuItem]] as const) {
+    const had = await entries();
+    await page.fill(".side-ask input", `short, by ${how}`);
+    await press();
+    const askedThere = (await has(question, `short, by ${how}`)) && (await has(reply, "A short answer.")) && (await page.inputValue(".side-ask input")) === "";
+    check(`in the panel's box ${how} ask what is in that box, once, and leave the draft`, askedThere && (await entries()) === had + 1 && (await box()) === "a draft", [askedThere, (await entries()) - had, await box()]);
+    await page.fill(".side-ask input", "half a question");
+    for (const [over, open, close] of [["#keys-dialog[open]", "Meta+/", "Meta+/"], ["#report-view:not([hidden])", "Meta+j", "Meta+j"]] as const) {
+      await page.keyboard.press(open);
+      await has(over);
+      await press();
+      await page.waitForTimeout(200);
+      check(`over ${over} ${how} do nothing`, (await page.locator(over).isVisible()) && (await entries()) === had + 1 && (await box()) === "a draft" && (await page.inputValue(".side-ask input")) === "half a question", [(await entries()) - had, await box()]);
+      await page.keyboard.press(close);
+      await gone(over);
+    }
+  }
+  await page.fill("#prompt", "");
+
+  await page.setInputFiles("#attach-input", { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await has("#attached", "shot.png");
+  await page.fill("#prompt", "/btw short, with a file");
+  await page.click("#quick");
+  check("a file stays in the box, which says so, and a typed /btw is not part of the question", (await has("#foot-note", "cannot take files")) && (await has("#attached", "shot.png")) && (await has(question)) && (await page.locator(question).textContent()) === "short, with a file");
+}
+
+/** Messages sent while the agent is in the middle of a step: how they say that they wait, and what can be done instead. */
+async function unread({ page, store, idOf, check, has, gone, run, open, say, reload, restart }: Kit): Promise<void> {
+  const small = idOf("Small");
+  const sign = ".msg.user .waiting-sign";
+  const signs = () => run(() => [...document.querySelectorAll(".msg.user")].filter((node) => node.querySelector(".waiting-sign")).map((node) => node.querySelector(".bubble")!.textContent));
+  const offers = () => run(() => [...document.querySelectorAll(".waiting-sign")].map((sign) => [...sign.querySelectorAll("button")].map((button) => button.textContent).join("|")));
+  const same = (got: unknown, wanted: unknown) => JSON.stringify(got) === JSON.stringify(wanted);
+  const [now, instead] = ["Stop the step and read it now", "Ask it as a quick question"];
+  const said = (text: string) => store.listMessages(small).filter((message) => message.text === text).length;
+  const readsWhenDone = "Waiting. The agent reads this when its current step ends.";
+
+  await open("Small");
+  await say("long step 9");
+  await has(".tool", "Build everything");
+  await say("use the short names");
+  check("a message sent during a step says that it waits for the step to end", await has(sign, readsWhenDone));
+  await say("why is it short?");
+  await until(async () => (await signs()).length === 2);
+  check("each one that waits says so, and only a question can be asked as a quick one", same(await signs(), ["use the short names", "why is it short?"]) && same(await offers(), [now, `${now}|${instead}`]), [await signs(), await offers()]);
+  await reload();
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("a reload keeps the signs", (await has(sign, readsWhenDone)) && same(await signs(), ["use the short names", "why is it short?"]), await signs());
+  await page.locator(sign).last().locator("button", { hasText: instead }).click();
+  const answered = await has(".side-entry .msg.assistant", "A short answer.");
+  const atWork = await has(".working");
+  check("asked as a quick question it is answered while the step goes on", answered && atWork && (await has(".side-entry .msg.user > .bubble", "why is it short?")));
+  check("and leaves the conversation, so that the agent does not answer it too", said("why is it short?") === 0 && same(await signs(), ["use the short names"]), await signs());
+  await has(".msg.assistant", "The build is done.");
+  check("the agent reads the other when its step ends, and the sign goes", (await has(".msg.assistant", "Also read: use the short names")) && (await gone(sign)) && !(await run(() => document.querySelector("#transcript")!.textContent!.includes("Also read: why"))));
+  await gone(".working");
+
+  await say("long step 60");
+  await until(() => run(() => [...document.querySelectorAll("#transcript .tool")].at(-1)!.classList.contains("running") || document.querySelector(".working") !== null));
+  await page.waitForTimeout(300);
+  await say("short: stop, use the other branch");
+  await page.locator(sign).locator("button", { hasText: now }).click();
+  check("stopping the step has it read and answered at once", (await has(".msg.assistant", "A short answer.")) && (await gone(sign)) && (await gone(".working")));
+
+  await say("long step 60");
+  await has(".working");
+  await page.waitForTimeout(300);
+  await say("short: and after a restart?");
+  await has(sign, readsWhenDone);
+  await restart();
+  check("after a restart the turn carries on with the message, which waits no more", (await has(".msg.system", "KerfL restarted while this turn was running")) && (await gone(sign)) && said("short: and after a restart?") === 1);
+  await page.click("#stop");
+  await gone(".working");
+
+  await page.locator(".session-item", { hasText: "Codex one" }).first().click();
+  await has("#session-title", "Codex one");
+  await say("slowly");
+  await has(".working");
+  await say("what is short?");
+  await page.locator("#queue .queued", { hasText: "what is short?" }).locator("button", { hasText: "Ask as a quick question" }).click();
+  check("a queued question can be asked so as well, and leaves the queue", (await gone("#queue .queued")) && (await has(".side-entry .msg.user > .bubble", "what is short?")) && (await has(".side-entry .msg.assistant", "codex answer")));
+  await gone(".working");
+
+  await say("at length");
+  await has(".working");
+  await page.setInputFiles("#attach-input", { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await has("#attached", "shot.png");
+  await say("what is on this?");
+  const withFile = page.locator("#queue .queued", { hasText: "what is on this?" });
+  await withFile.waitFor();
+  check("but not one with a file, which would lose it", (await withFile.locator("button").allTextContents()).join("|") === "Send now|", await withFile.locator("button").allTextContents());
+  await withFile.locator(".icon-button").click();
+  await gone("#queue .queued");
+  await say("now rename the files");
+  await has("#queue .queued", "now rename the files");
+  const sent = async () => store.listMessages(store.listSessions().find(({ title }) => title === "Codex one")!.id).find(({ text }) => text === "now rename the files");
+  await until(async () => Boolean(await sent()));
+  check("and one that is taken out of the queue takes its file along, so the next one goes without it", ((await sent())?.attachments ?? []).length === 0 && (await has(".msg.user", "now rename the files")), await sent());
+}
+
+/** The long silence while Claude Code summarizes a conversation: what the page says then, and for how long. */
+async function summary({ page, check, has, gone, run, open, say, reload }: Kit): Promise<void> {
+  const why = "Summarizing the conversation first, because it got long · ";
+  const after = "This often takes a minute or more. The answer comes after it.";
+  const seconds = async () => Number((await run(() => document.querySelector("#transcript .working")?.textContent ?? "")).match(/ · (\d+)s/)?.[1] ?? -1);
+
+  await open("Small");
+  await say("short: long step 3, got long 6");
+  await has("#transcript .working", "Working · 2s");
+  const said = (await has("#transcript .working", why)) && (await has("#transcript .working .after", after)) && (await has("#session-status", "Summarizing"));
+  check("while the conversation is summarized the page says so, and that the answer comes after", said, await page.locator("#transcript .working").textContent());
+  check("with the time that has taken, not that of the turn", (await seconds()) <= 1, await seconds());
+  await say("use the short names");
+  check("a message sent meanwhile waits for the summary, which cannot be cut off", (await has(".waiting-sign", "Waiting. The agent reads this once the conversation is summarized.")) && (await gone(".waiting-sign button")));
+  await has("#transcript .working", `${why}2s`);
+  await reload();
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("a reload keeps that, and the time goes on", (await has("#transcript .working", why)) && (await seconds()) >= 2, await seconds());
+  await open("Big");
+  await say("long step 3");
+  check("another session that works does not say so", (await has("#transcript .working", "Working · ")) && !(await run(() => document.querySelector("#transcript .working")!.textContent!.includes("Summarizing"))));
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("then the answer comes, below a note of the summary", (await has(".msg.system", "so it was compacted (401k → 21k tokens)")) && (await has(".msg.assistant", "Also read: use the short names")) && (await gone(".waiting-sign")) && (await gone("#transcript .working")));
+
+  await say("/compact");
+  check("after /compact no answer is promised", (await has("#transcript .working", "Summarizing the conversation · ")) && (await page.locator("#transcript .working .after").textContent()) === "This often takes a minute or more.");
+  check("and it ends with its note", (await has(".msg.system", "Conversation compacted (401k → 21k tokens).")) && (await gone("#transcript .working")));
+
+  await say("got long 1, in vain, long step 4");
+  await has("#transcript .working", why);
+  check("a summary that comes to nothing is over too, while the turn goes on", (await has("#transcript .working", "Working · ")) && (await has(".tool", "Build everything")) && (await gone("#transcript .working .after")));
+
+  await page.click("#stop");
+  await gone("#transcript .working");
+  await say("/compact");
+  const summed = async () => (await page.locator(".msg.system", { hasText: "Conversation compacted (401k → 21k tokens)." }).count()) === 2;
+  check("/compact runs right after a stopped turn too", (await until(summed)) && (await gone("#transcript .working")));
 }
 
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
@@ -1894,14 +2072,16 @@ async function asks(kit: Kit): Promise<void> {
   check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);
   let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
   let context: any;
   const tally = { passed: 0, failed: 0 };
+  let last = "none";
   const check: Kit["check"] = (what, ok, detail = "") => {
+    last = what;
     tally[ok ? "passed" : "failed"]++;
     if (!ok) console.log(`FAIL ${browserName} ${name}: ${what}`, detail);
   };
@@ -1961,16 +2141,29 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
         errors.push(...errors.splice(before).filter((message) => !/Load failed|Failed to fetch/.test(message)));
       },
     };
-    await PARTS[name](kit);
+    const tooLong = Promise.withResolvers<never>();
+    const timer = setTimeout(() => tooLong.reject(`It hung. The last check it came to is "${last}".`), PART_MS);
+    await Promise.race([PARTS[name](kit), tooLong.promise]).finally(() => clearTimeout(timer));
     check("no errors on the page", errors.length === 0, errors);
   } catch (error) {
     check("runs to its end", false, error);
   } finally {
-    // It cannot be closed when the browser is gone, and the engine has to stop all the same.
-    await context?.close().catch(() => {});
+    // It cannot be closed when the browser is gone or the page hangs, and the engine has to stop all the same.
+    await Promise.race([context?.close().catch(() => {}), Bun.sleep(5000)]);
     await engine?.stop();
   }
   return tally;
+}
+
+/** Does `work` for each of `items`, for at most `most` of them at the same time. */
+async function fewAtOnce<T, R>(items: T[], most: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const left = [...items];
+  const done: R[] = [];
+  const goOn = async () => {
+    for (let item = left.shift(); item !== undefined; item = left.shift()) done.push(await work(item));
+  };
+  await Promise.all(Array.from({ length: most }, goOn));
+  return done;
 }
 
 const browsers = option("browser", "webkit,chromium").split(",") as BrowserName[];
@@ -1982,12 +2175,12 @@ await Promise.all(
   browsers.map(async (name) => {
     const browser = await launch(name);
     try {
-      const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
+      const tallies = await fewAtOnce(parts, AT_ONCE, (part) => runPart(part, name, browser, binary));
       const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
       failed += sum("failed");
       console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
     } finally {
-      await browser.close();
+      await Promise.race([browser.close(), Bun.sleep(5000)]);
     }
   }),
 );

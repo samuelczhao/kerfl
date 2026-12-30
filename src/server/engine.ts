@@ -12,7 +12,7 @@ import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatu
 import { removedTip, type RemovedWorktree, type WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
 import { gatewayOf, hasAuto, inPool, realModels } from "./gateway.ts";
-import { nextSameVendorAccount, withCatchUp } from "./handoff.ts";
+import { isCommand, nextSameVendorAccount, unseenAt, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
 import type { PageReader } from "./page-reader.ts";
@@ -40,6 +40,7 @@ import type {
   FinishLine,
   FinishVerdict,
   Message,
+  QueuedMessage,
   Review,
   ReviewFinding,
   Session,
@@ -51,7 +52,9 @@ import type {
   TodoStep,
   ToolCall,
   TurnOutcome,
+  TurnRequest,
   TurnSetup,
+  UnreadMessages,
   UsageReading,
   Vendor,
 } from "./types.ts";
@@ -329,7 +332,11 @@ export type UiEvent = (
   /** `since` is when the running turn started, in ms; null while idle. */
   | { kind: "state"; running: boolean; session: Session; terminal?: boolean; since?: number | null }
   | { kind: "needs_switch"; detail: string; options: AccountStatus[] }
-  | { kind: "queue"; texts: string[] }
+  | { kind: "queue"; messages: QueuedMessage[] }
+  /** The user's messages that the agent at work has not read yet, by `seq`, each time they change. */
+  | { kind: "unread"; seqs: number[] }
+  /** The user took a message back that the agent had not read, so it is no longer in the conversation. */
+  | { kind: "taken_back"; seq: number }
   | { kind: "todos"; items: TodoItem[] }
   | { kind: "item"; item: SessionItem }
   /** The session's shell was opened or used by its agent, so the side panel should show it. */
@@ -520,6 +527,15 @@ interface TurnWatch {
 type TurnOrigin = "user" | "session";
 type AttemptEnd = "ok" | "stopped" | "failed" | "waiting_for_model_choice";
 /** Where an attempt left off when its account could not go on; `unread` are messages its agent was sent but never read. */
+/** What waits in a session's queue as the one message it goes out as, with the files of all of it. */
+const asOne = (queued: QueuedMessage[]): QueuedMessage => ({ text: queued.map(({ text }) => text).join("\n\n"), attachments: queued.flatMap(({ attachments }) => attachments) });
+
+/** A message put into a running turn, with the id its agent knows it by. */
+interface Steered {
+  id: string;
+  message: Message;
+}
+
 interface CutOff {
   producedOutput: boolean;
   lostTasks: number;
@@ -568,16 +584,20 @@ export class Engine {
    */
   private readonly firstEventCount = Date.now();
   /** For a running turn whose agent can read more input, hands it another user message. */
-  private readonly steering = new Map<string, (text: string, attachments: Attachment[]) => boolean>();
+  private readonly steering = new Map<string, NonNullable<Parameters<NonNullable<TurnRequest["onSteerable"]>>[0]>>();
+  /** What can be done with a message put into a running turn until its agent has read it. */
+  private readonly unreadMessages = new Map<string, UnreadMessages>();
+  /** The messages that wait for the agent at work to read them, or for the one that takes its turn over. */
+  private readonly unread = new Map<string, Message[]>();
+  /** The same by the ids in `steered`, as the agent's program last said. */
+  private readonly unreadIds = new Map<string, string[]>();
   /** The messages handed into each running attempt, oldest first. */
-  private readonly steered = new Map<string, Message[]>();
-  /** Files attached to the messages waiting in `queued`, sent along with them. */
-  private readonly queuedFiles: WaitingLists<Attachment>;
+  private readonly steered = new Map<string, Steered[]>();
   private readonly inbox: WaitingLists<string>;
   /** Sessions whose agent has answered everything and only waits on background tasks, so it can take what is in `inbox`. */
   private readonly onlyWaiting = new Set<string>();
   /** Messages the user sent while a turn was running, sent together as the next turn. */
-  private readonly queued: WaitingLists<string>;
+  private readonly queued: WaitingLists<QueuedMessage>;
   private readonly waiting = new Set<string>();
   /** The sub-sessions being made right now, by the session that asked for them. */
   private readonly starting = new Map<string, { title: string }[]>();
@@ -615,7 +635,6 @@ export class Engine {
     this.worktrees = options.worktreeRoot ? new Worktrees(options.worktreeRoot, store, (session) => this.hasOpen(session), (folder) => this.folderChanged(folder)) : null;
     this.inbox = store.waitingLists("inbox");
     this.queued = store.waitingLists("queued");
-    this.queuedFiles = store.waitingLists("queued_files");
     const now = Date.now();
     for (const saved of store.listAccountStates()) {
       const account = config.accounts.find((candidate) => candidate.id === saved.accountId);
@@ -851,9 +870,7 @@ export class Engine {
     if (this.terminals.has(sessionId)) throw new Error(TERMINAL_IS_OPEN);
     if (this.isRunning(sessionId)) {
       if (this.steer(sessionId, "user", text, attachments)) return;
-      if (attachments.length > 0) this.queuedFiles.set(sessionId, [...(this.queuedFiles.get(sessionId) ?? []), ...attachments]);
-      this.queued.set(sessionId, [...this.queuedTexts(sessionId), text]);
-      this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+      this.setQueued(sessionId, [...this.queuedMessages(sessionId), { text, attachments }]);
       return;
     }
     const session = this.store.requireSession(sessionId);
@@ -1216,8 +1233,14 @@ export class Engine {
     return said ? truncate(said.text, REASON_CHARS) : "no reason was recorded";
   }
 
-  queuedTexts(sessionId: string): string[] {
+  queuedMessages(sessionId: string): QueuedMessage[] {
     return this.queued.get(sessionId) ?? [];
+  }
+
+  private setQueued(sessionId: string, messages: QueuedMessage[]): void {
+    if (messages.length > 0) this.queued.set(sessionId, messages);
+    else this.queued.delete(sessionId);
+    this.emit(sessionId, { kind: "queue", messages });
   }
 
   /** Whether a message, from the user or from another session, still waits to go to the session. */
@@ -1225,12 +1248,9 @@ export class Engine {
     return [this.queued, this.inbox].some((lists) => Boolean(lists.get(sessionId)?.length));
   }
 
-  /** Takes one waiting message out of the queue before it is sent. */
+  /** Takes one waiting message out of the queue before it is sent, with its files. */
   unqueue(sessionId: string, index: number): void {
-    const texts = this.queuedTexts(sessionId).filter((_, position) => position !== index);
-    if (texts.length > 0) this.queued.set(sessionId, texts);
-    else this.queued.delete(sessionId);
-    this.emit(sessionId, { kind: "queue", texts });
+    this.setQueued(sessionId, this.queuedMessages(sessionId).filter((_, position) => position !== index));
   }
 
   /**
@@ -1239,17 +1259,14 @@ export class Engine {
    * Returns which of the two happened. A turn that waits for usage keeps the message, which goes out when it carries on.
    */
   sendQueuedNow(sessionId: string, index: number): "steered" | "interrupted" | "none" {
-    const texts = this.queuedTexts(sessionId);
-    const text = texts[index];
-    if (text === undefined || this.usageWaits.has(sessionId)) return "none";
-    const files = texts.length === 1 ? (this.queuedFiles.get(sessionId) ?? []) : [];
-    if (this.steer(sessionId, "user", text, files)) {
-      if (files.length > 0) this.queuedFiles.delete(sessionId);
-      this.unqueue(sessionId, index);
+    const message = this.queuedMessages(sessionId)[index];
+    if (!message || this.usageWaits.has(sessionId)) return "none";
+    const others = this.queuedMessages(sessionId).filter((other) => other !== message);
+    if (this.steer(sessionId, "user", message.text, message.attachments)) {
+      this.setQueued(sessionId, others);
       return "steered";
     }
-    this.queued.set(sessionId, [text, ...texts.filter((_, position) => position !== index)]);
-    this.emit(sessionId, { kind: "queue", texts: this.queuedTexts(sessionId) });
+    this.setQueued(sessionId, [message, ...others]);
     if (this.isRunning(sessionId)) this.interrupt(sessionId);
     else this.sendQueued(sessionId, "ok");
     return "interrupted";
@@ -1257,20 +1274,73 @@ export class Engine {
 
   /** Puts a message into the running turn and the transcript; false, with nothing done, when the agent can take no more. */
   private steer(sessionId: string, role: "user" | "note", text: string, attachments: Attachment[] = []): boolean {
-    if (!this.giveAgent(sessionId, role, text, attachments)) return false;
-    const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
-    this.emit(sessionId, { kind: "message", message });
-    this.steered.get(sessionId)?.push(message);
-    return true;
+    return this.giveAgent(sessionId, role, text, attachments, () => {
+      const message = this.store.appendMessage(sessionId, { role, vendor: null, accountId: null, text, attachments });
+      this.emit(sessionId, { kind: "message", message });
+      return message;
+    });
   }
 
-  /** Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more. */
-  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[]): boolean {
+  /**
+   * Hands a message to the agent at work, ending as a turn's prompt does after a summary; false when it can take no more.
+   * `taken` gives the message's place in the transcript once the agent has it.
+   */
+  private giveAgent(sessionId: string, role: Message["role"], text: string, attachments: Attachment[], taken: () => Message): boolean {
     const send = this.steering.get(sessionId);
     if (!send) return false;
     const given = asGiven(role, text);
     const reminder = this.afterSummary(this.store.requireSession(sessionId), given, this.store.listMessages(sessionId));
-    return send(reminder ? `${given}\n\n${reminder}` : given, attachments);
+    const id = crypto.randomUUID();
+    if (!send(reminder ? `${given}\n\n${reminder}` : given, attachments, id)) return false;
+    this.steered.get(sessionId)?.push({ id, message: taken() });
+    this.noteUnread(sessionId);
+    return true;
+  }
+
+  /** The user's messages that the agent at work has not read yet, by `seq`. They wait for its current step to end. */
+  unreadSeqs(sessionId: string): number[] {
+    return (this.unread.get(sessionId) ?? []).filter(({ role }) => role === "user").map(({ seq }) => seq);
+  }
+
+  /** Works out anew which messages wait to be read, by the ids that the agent's program still holds. */
+  private noteUnread(sessionId: string, ids = this.unreadIds.get(sessionId) ?? []): void {
+    this.unreadIds.set(sessionId, ids);
+    const waiting = (this.steered.get(sessionId) ?? []).filter(({ id }) => ids.includes(id));
+    // The newest is only being handed over when it is not among them yet.
+    if (waiting.length === ids.length) this.setUnread(sessionId, waiting.map(({ message }) => message));
+  }
+
+  private setUnread(sessionId: string, messages: Message[]): void {
+    const before = this.unreadSeqs(sessionId).join();
+    const read = (this.unread.get(sessionId) ?? []).filter((message) => !messages.includes(message));
+    this.store.markUnread(sessionId, read.map(({ seq }) => seq), false);
+    this.store.markUnread(sessionId, messages.map(({ seq }) => seq), true);
+    if (messages.length > 0) this.unread.set(sessionId, messages);
+    else this.unread.delete(sessionId);
+    const seqs = this.unreadSeqs(sessionId);
+    if (seqs.join() !== before) this.emit(sessionId, { kind: "unread", seqs });
+  }
+
+  /**
+   * Takes a message out of the conversation again that the agent at work has not read, so that it never does. Returns
+   * false, and leaves it, when the agent has read it by then or nothing can be taken back from it.
+   */
+  async takeBack(sessionId: string, seq: number): Promise<boolean> {
+    const steered = this.steered.get(sessionId);
+    const waiting = steered?.find(({ message }) => message.seq === seq);
+    if (!steered || !waiting || !(await this.unreadMessages.get(sessionId)?.takeBack(waiting.id))) return false;
+    steered.splice(steered.indexOf(waiting), 1);
+    this.store.deleteMessage(sessionId, seq);
+    this.emit(sessionId, { kind: "taken_back", seq });
+    this.noteUnread(sessionId);
+    return true;
+  }
+
+  /** Has the agent at work read a waiting message at once, which cuts off its current step. Returns false when none waits. */
+  readNow(sessionId: string, seq: number): boolean {
+    const waiting = this.steered.get(sessionId)?.find(({ message }) => message.seq === seq);
+    if (!waiting || !this.unreadSeqs(sessionId).includes(seq)) return false;
+    return this.unreadMessages.get(sessionId)?.readNow(waiting.id) ?? false;
   }
 
   /**
@@ -1278,15 +1348,11 @@ export class Engine {
    * the queue and the inbox. The turn may stay open for hours on background tasks, so none of it can wait for the end.
    */
   private handOverWaiting(sessionId: string, unread: Message[]): void {
-    for (const message of unread) {
-      this.giveAgent(sessionId, message.role, message.text, message.attachments ?? []);
-      this.steered.get(sessionId)?.push(message);
-    }
-    const queued = this.queuedTexts(sessionId);
-    if (queued.length > 0 && this.steer(sessionId, "user", queued.join("\n\n"), this.queuedFiles.get(sessionId))) {
-      this.queued.delete(sessionId);
-      this.queuedFiles.delete(sessionId);
-      this.emit(sessionId, { kind: "queue", texts: [] });
+    for (const message of unread) this.giveAgent(sessionId, message.role, message.text, message.attachments ?? [], () => message);
+    const queued = this.queuedMessages(sessionId);
+    if (queued.length > 0) {
+      const { text, attachments } = asOne(queued);
+      if (this.steer(sessionId, "user", text, attachments)) this.setQueued(sessionId, []);
     }
     this.steerInbox(sessionId);
   }
@@ -1299,13 +1365,11 @@ export class Engine {
 
   /** Sends what the user queued during the turn that just ended, unless the session is waiting on a model choice. */
   private sendQueued(sessionId: string, end: AttemptEnd): void {
-    const texts = this.queuedTexts(sessionId);
-    if (texts.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
-    const files = this.queuedFiles.get(sessionId) ?? [];
-    this.queued.delete(sessionId);
-    this.queuedFiles.delete(sessionId);
-    this.emit(sessionId, { kind: "queue", texts: [] });
-    this.send(sessionId, texts.join("\n\n"), files).catch((error) => console.error(`[${sessionId}]`, error));
+    const queued = this.queuedMessages(sessionId);
+    if (queued.length === 0 || end === "waiting_for_model_choice" || this.terminals.has(sessionId)) return;
+    const { text, attachments } = asOne(queued);
+    this.setQueued(sessionId, []);
+    this.send(sessionId, text, attachments).catch((error) => console.error(`[${sessionId}]`, error));
   }
 
   /** Whether the session's agent is in the middle of a turn, rather than idle or waiting for usage. */
@@ -1444,7 +1508,7 @@ export class Engine {
     this.store.setArchived([sessionId], null);
     stopEarly();
     const cursor = this.store.getCursor(sessionId, session.vendor);
-    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
+    const unseen = unseenAt(cursor, this.store.listMessages(sessionId));
     const ask = options.continueLastRequest ? TERMINAL_CONTINUE : TERMINAL_PICK_UP;
     const prompt = withCatchUp(ask, unseen);
     const catchUp = prompt === TERMINAL_PICK_UP ? null : prompt;
@@ -1536,6 +1600,7 @@ export class Engine {
       if (turns.length === 0 && before.forkOnResume) return;
       const catchUp = open.catchUp?.trim() ?? null;
       const sawCatchUp = catchUp === null || turns.some((turn) => turn.role === "user" && turn.text === catchUp);
+      if (sawCatchUp) this.store.markUnread(sessionId, unseenAt(before, this.store.listMessages(sessionId)).map(({ seq }) => seq), false);
       for (const turn of turns) {
         if (turn.role === "user" && turn.text === catchUp) continue;
         if (turn.role === "user" && this.store.requireSession(sessionId).title === "New session") {
@@ -1551,7 +1616,7 @@ export class Engine {
       }
       this.store.setCursor(sessionId, open.vendor, {
         nativeSessionId: open.nativeSessionId,
-        seenSeq: sawCatchUp ? this.store.lastSeq(sessionId) : before.seenSeq,
+        ...(sawCatchUp ? { seenSeq: this.store.lastSeq(sessionId) } : { seenSeq: before.seenSeq, missed: before.missed }),
         forkOnResume: false,
       });
     } finally {
@@ -1612,7 +1677,8 @@ export class Engine {
     if (this.removedFolder(sessionId)) throw new Error(FOLDER_REMOVED);
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const fork = Boolean(cursor.nativeSessionId && driver.forksNativeSessions);
-    const unseen = this.store.listMessages(sessionId).filter((message) => !fork || message.seq > cursor.seenSeq);
+    const messages = this.store.listMessages(sessionId);
+    const unseen = fork ? unseenAt(cursor, messages) : messages;
     const account = await this.readyAccount(sessionId);
     const result = await driver.runTurn({
       prompt: withCatchUp(`${SIDE_QUESTION}\n\n${question}`, unseen),
@@ -1968,7 +2034,7 @@ export class Engine {
 
   /** Drops what is held in memory for a deleted session. It was idle, so it has no turn, approval or terminal to end. */
   private forget(sessionId: string): void {
-    for (const lists of [this.queued, this.queuedFiles, this.inbox]) lists.delete(sessionId);
+    for (const lists of [this.queued, this.inbox]) lists.delete(sessionId);
     this.waiting.delete(sessionId);
     this.failed.delete(sessionId);
     this.toldOfNoChrome.delete(sessionId);
@@ -2290,13 +2356,13 @@ export class Engine {
     try {
       if (!this.hasFolder(sessionId)) madeFolder = (await Promise.race([this.enterFolder(sessionId), aborted(controller.signal)])) === true;
       let cutOff: CutOff | null = waited;
+      this.setUnread(sessionId, waited?.unread ?? []);
       let wait = waited;
       const maxAttempts = this.config.accounts.length + 1;
       let reconnects = 0;
       let attempts = 0;
       for (let goOnWaiting = waited !== null; ; goOnWaiting = false) {
         if (attempts === maxAttempts) {
-          this.keepUnseen(sessionId, cutOff?.unread ?? []);
           const why = "each account this turn moved to ran out of usage or was logged out";
           this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
           break;
@@ -2340,7 +2406,6 @@ export class Engine {
           const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
           watch.offline = false;
           if (gaveUp) {
-            this.keepUnseen(sessionId, result.retry.unread);
             this.system(sessionId, gaveUp, true);
             break;
           }
@@ -2362,7 +2427,6 @@ export class Engine {
           const waitEnded = await this.waitForUsage(sessionId, wait, controller.signal);
           if (waitEnded === "gave up") {
             const session = this.store.requireSession(sessionId);
-            this.keepUnseen(sessionId, cutOff.unread);
             this.askForModel(session, this.account(session.accountId));
             end = "waiting_for_model_choice";
             break;
@@ -2371,12 +2435,12 @@ export class Engine {
           attempts = 0;
           if (waitEnded === "left") wait = null;
           if (this.store.requireSession(sessionId).vendor !== vendor) {
+            this.setUnread(sessionId, []);
             this.keepUnseen(sessionId, cutOff.unread, vendor);
             cutOff.unread = [];
           }
         }
         if (controller.signal.aborted) {
-          this.keepUnseen(sessionId, cutOff.unread);
           this.system(sessionId, STOPPED);
           end = "stopped";
           break;
@@ -2390,8 +2454,9 @@ export class Engine {
       this.watches.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
-      this.steering.delete(sessionId);
-      this.steered.delete(sessionId);
+      // However the turn ended, the agent has yet to hear of these.
+      this.keepUnseen(sessionId, this.unread.get(sessionId) ?? []);
+      for (const map of [this.steering, this.steered, this.unread, this.unreadIds, this.unreadMessages]) map.delete(sessionId);
       this.onlyWaiting.delete(sessionId);
       this.accessSetters.delete(sessionId);
       this.options.computer?.releaseInput(sessionId);
@@ -2490,14 +2555,11 @@ export class Engine {
     this.store.openTurn(sessionId, "session", 0);
     this.live.set(sessionId, []);
     this.emit(sessionId, { kind: "state", running: true, session: this.store.requireSession(sessionId) });
-    const queued = this.queuedTexts(sessionId);
+    const queued = this.queuedMessages(sessionId);
     if (queued.length > 0) {
-      const attachments = this.queuedFiles.get(sessionId) ?? [];
-      this.queued.delete(sessionId);
-      this.queuedFiles.delete(sessionId);
-      this.emit(sessionId, { kind: "queue", texts: [] });
+      const { text, attachments } = asOne(queued);
+      this.setQueued(sessionId, []);
       this.system(sessionId, status);
-      const text = queued.join("\n\n");
       const message = this.store.appendMessage(sessionId, { role: "user", vendor: null, accountId: null, text, attachments });
       this.emit(sessionId, { kind: "message", message });
       return { prompt: `${text}\n\n${round}`, promptSeq: message.seq, attachments };
@@ -2808,7 +2870,7 @@ export class Engine {
    * the command's arguments. A reviewer keeps no notes.
    */
   private afterSummary(session: Session, prompt: string, messages: Message[]): string | null {
-    if (session.vendor !== "claude" || session.reviewOf || prompt.startsWith("/")) return null;
+    if (session.vendor !== "claude" || session.reviewOf || isCommand(prompt)) return null;
     if (!messages.some(({ role, text }) => role === "system" && COMPACTED_NOTE.test(text))) return null;
     return memoryReminder(this.account(session.accountId), this.config.accounts, session.cwd);
   }
@@ -2827,7 +2889,7 @@ export class Engine {
     cutOff: CutOff | null,
   ): Promise<AttemptResult> {
     const unread = cutOff?.unread ?? [];
-    const queuedBefore = this.queuedTexts(sessionId).length;
+    const queuedBefore = this.queuedMessages(sessionId).length;
     // Before the session is read, so that what the user changes during the wait, such as its access, counts for this turn.
     if (this.options.chrome) await Promise.race([this.lookForChrome(sessionId), aborted(signal)]);
     let ready: Account | void = signal.aborted ? undefined : this.account(this.store.requireSession(sessionId).accountId);
@@ -2841,7 +2903,7 @@ export class Engine {
       }
     }
     if (signal.aborted || !ready) return { retry: { ...NOTHING_DONE, unread }, usedUp: false };
-    const sentMeanwhile = this.queuedTexts(sessionId).length > queuedBefore;
+    const sentMeanwhile = this.queuedMessages(sessionId).length > queuedBefore;
     const session = this.askWithoutAuto(this.store.requireSession(sessionId));
     const account = this.account(session.accountId);
     const driver = this.drivers[session.vendor];
@@ -2855,10 +2917,14 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
     const messages = this.store.listMessages(sessionId);
-    const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const unseen = unseenAt(cursor, messages).filter((message) => !givenAnyway.has(message.seq));
+    const command = session.vendor === "claude" && isCommand(prompt);
+    // Words before a command would keep it from running. A turn of their own might take up work that the user has just stopped.
+    const leftOut = command ? unseen.filter(({ role }) => role !== "system").map(({ seq }) => seq) : [];
     const reminder = this.afterSummary(session, prompt, messages);
-    const steered: Message[] = [];
+    const steered: Steered[] = [];
     this.steered.set(sessionId, steered);
+    this.unreadIds.delete(sessionId);
     this.onlyWaiting.delete(sessionId);
 
     const openTools = new Map<string, Pick<ToolCall, "callId" | "parentCallId" | "name" | "summary" | "title" | "change" | "createdAt">>();
@@ -2873,20 +2939,23 @@ export class Engine {
     const noChrome = reviewed ? null : chromeNote(setup.chrome);
     // What follows a command is taken as its arguments.
     // A session with no way to Chrome of its own, such as one on Codex, hears nothing: no note there does not mean Chrome is back.
-    const news = prompt.startsWith("/") || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
-    const folderNews = prompt.startsWith("/") ? null : this.store.folderNews(sessionId);
+    const news = command || !setup.chrome ? null : chromeNews(noChrome, this.toldOfNoChrome.get(sessionId) ?? null);
+    const folderNews = command ? null : this.store.folderNews(sessionId);
     const result = await driver.runTurn({
       ...setup,
-      prompt: [withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
+      prompt: [command ? prompt : withCatchUp(prompt, unseen), folderNews, news, reminder].filter((part) => part !== null).join("\n\n"),
       // A reviewer has its whole job in its request, and KerfL's tools would let it talk to the session it reviews.
       ...(reviewed ? { reviewedFolders: reviewed, toolServerUrl: null, guidance: null } : {}),
       ...(reviewed && !driver.reviewsWithCommands ? { access: "read" as const } : {}),
       signal,
-      attachments,
+      attachments: command ? attachments : [...unseen.flatMap((message) => (message.unread && message.attachments) || []), ...attachments],
       onCommand: (run) => ("command" in run ? check?.started(run.id, run.command) : check?.ended(run.id, run.passed)),
       onActivity: () => this.noteActivity(sessionId),
       onMoreNews: () => this.options.notices?.moreNews(sessionId),
-      onSteerable: (send) => {
+      onUnread: (ids) => this.noteUnread(sessionId, ids),
+      onSteerable: (send, unreadMessages) => {
+        if (unreadMessages) this.unreadMessages.set(sessionId, unreadMessages);
+        else this.unreadMessages.delete(sessionId);
         if (!send) {
           this.steering.delete(sessionId);
           return;
@@ -2961,7 +3030,12 @@ export class Engine {
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
     openTools.clear();
 
-    let seenSeq = cursor.seenSeq;
+    /** Notes that the agent has seen the conversation up to message `seq`, but for what its prompt left out. */
+    const hasSeen = (seq: number) => {
+      this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: seq, missed: leftOut });
+      if (!command) this.store.markUnread(sessionId, unseen.map((message) => message.seq), false);
+    };
+    let seenSeq: number | null = handedOverSeq;
     const lastWords = result.text.trim().length > 0;
     if (lastWords) {
       const message = this.store.appendMessage(sessionId, { role: "assistant", vendor: session.vendor, accountId: account.id, text: result.text });
@@ -2970,13 +3044,12 @@ export class Engine {
       seenSeq = message.seq;
     } else if (result.outcome.status === "ok") {
       seenSeq = this.store.lastSeq(sessionId);
-    } else if (handedOverSeq !== null) {
-      seenSeq = handedOverSeq;
     }
     // All it showed is in the conversation now. The turn may go on for hours, so a page opened by then would show it twice.
     this.live.set(sessionId, []);
     const stillBorrowed = Boolean(cursor.forkOnResume) && result.nativeSessionId === cursor.nativeSessionId;
-    this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
+    this.store.setCursor(sessionId, session.vendor, { ...cursor, nativeSessionId: result.nativeSessionId, forkOnResume: stillBorrowed });
+    if (seenSeq !== null) hasSeen(seenSeq);
 
     const outcome = result.outcome;
     if (folderNews && outcome.status === "ok") this.store.saveFolderNews(sessionId, null);
@@ -2985,6 +3058,8 @@ export class Engine {
       else this.toldOfNoChrome.delete(sessionId);
     }
     if (outcome.status === "ok") return { end: "ok" };
+    const neverRead = result.unread ? steered.slice(-result.unread).map(({ message }) => message) : [];
+    this.setUnread(sessionId, neverRead);
     if (outcome.status === "stopped") {
       this.system(sessionId, STOPPED);
       return { end: "stopped" };
@@ -3009,11 +3084,8 @@ export class Engine {
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
       this.changed();
     }
-    const neverRead = result.unread ? steered.slice(-result.unread) : [];
-    const lastRead = steered.at(-1 - neverRead.length);
-    if (lastRead && lastRead.seq > seenSeq) {
-      this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
-    }
+    const lastRead = steered.at(-1 - neverRead.length)?.message;
+    if (lastRead && lastRead.seq > (seenSeq ?? cursor.seenSeq)) hasSeen(lastRead.seq);
     const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
     if (outcome.status === "error" && offline) return { retry: leftOff, offline: outcome.detail };
     return { retry: leftOff, usedUp: !movedOn && !(await this.failOver(session, account)) };
@@ -3144,10 +3216,11 @@ export class Engine {
 
   /** Leaves messages no agent read for the vendor's next turn in the session to be told about, when no other attempt takes this one over. */
   private keepUnseen(sessionId: string, unread: Message[], vendor = this.store.requireSession(sessionId).vendor): void {
-    const first = unread[0];
-    if (!first) return;
+    if (unread.length === 0) return;
+    const seqs = unread.map(({ seq }) => seq);
     const cursor = this.store.getCursor(sessionId, vendor);
-    this.store.setCursor(sessionId, vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, first.seq - 1) });
+    this.store.setCursor(sessionId, vendor, { ...cursor, missed: [...new Set([...(cursor.missed ?? []), ...seqs])] });
+    this.store.markUnread(sessionId, seqs, true);
   }
 
   /**
@@ -3307,9 +3380,9 @@ export class Engine {
       events[events.length - 1] = event;
     } else if (event.type === "text" || event.type === "tool" || event.type === "tool_result") {
       events.push(event);
-    } else if (event.type === "background") {
-      const kept = events.filter((earlier) => earlier.type !== "background");
-      events.splice(0, events.length, ...kept, event);
+    } else if (event.type === "background" || event.type === "compacting") {
+      const kept = events.filter((earlier) => earlier.type !== event.type);
+      events.splice(0, events.length, ...kept, ...(event.type === "compacting" && event.since === null ? [] : [event]));
     }
   }
 

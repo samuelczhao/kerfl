@@ -285,7 +285,7 @@ test("what the user queued during a round goes into the next one, with its files
   expect(ctx.rounds).toHaveLength(2);
   expect(ctx.rounds[1]!.prompt.startsWith("use the blue one\n\n[Finish line checked by KerfL")).toBe(true);
   expect(ctx.rounds[1]!.attachments).toEqual([picture]);
-  expect(ctx.engine.queuedTexts(child)).toEqual([]);
+  expect(ctx.engine.queuedMessages(child).map(({ text }) => text)).toEqual([]);
   expect(ctx.leadHeard).toHaveLength(1);
 });
 

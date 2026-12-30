@@ -1,28 +1,39 @@
 import { truncate } from "./spawn.ts";
-import type { Account, Message, Vendor } from "./types.ts";
+import type { Account, Message, Vendor, VendorCursor } from "./types.ts";
 
 const PER_MESSAGE_CHARS = 4000;
 const TOTAL_CHARS = 24000;
 
+/** What of a conversation the harness at `cursor` has not seen. */
+export const unseenAt = (cursor: VendorCursor, messages: Message[]): Message[] => messages.filter(({ seq }) => seq > cursor.seenSeq || cursor.missed?.includes(seq));
+
 /**
  * The text a harness is given so it can pick up a conversation it has not seen all of: every shared
  * message since it last took part, oldest first. When the budget is exceeded the first message (the
- * original ask) and the most recent ones are kept. Returns the prompt unchanged when nothing is unseen.
+ * original ask) and the most recent ones are kept. One that no agent has read is given whole and beyond
+ * the budget, since it is said nowhere else. Returns the prompt unchanged when nothing is unseen.
  */
 export function withCatchUp(prompt: string, unseen: Message[]): string {
   const relevant = unseen.filter((message) => message.role !== "system");
   if (relevant.length === 0) return prompt;
 
-  const lines = relevant.map((message) => `${speaker(message)}: ${truncate(message.text.trim(), PER_MESSAGE_CHARS)}`);
+  const lines = relevant.map((message) => {
+    const text = message.text.trim();
+    return `${speaker(message)}: ${message.unread ? text : truncate(text, PER_MESSAGE_CHARS)}`;
+  });
+  const costs = lines.map((line, index) => (relevant[index]!.unread ? 0 : line.length));
+  let used = costs[0]!;
+  let newest = lines.length;
+  while (newest > 1 && used + costs[newest - 1]! <= TOTAL_CHARS) used += costs[--newest]!;
   const kept: string[] = [];
-  let used = lines[0]!.length;
-  for (let index = lines.length - 1; index >= 1; index--) {
-    if (used + lines[index]!.length > TOTAL_CHARS) break;
-    used += lines[index]!.length;
-    kept.unshift(lines[index]!);
-  }
-  const omitted = lines.length - 1 - kept.length;
-  const body = [lines[0]!, ...(omitted > 0 ? [`[${omitted} earlier messages left out]`] : []), ...kept].join("\n\n");
+  let omitted = 0;
+  lines.forEach((line, index) => {
+    if (index > 0 && index < newest && !relevant[index]!.unread) return void omitted++;
+    if (omitted > 0) kept.push(`[${omitted} earlier messages left out]`);
+    omitted = 0;
+    kept.push(line);
+  });
+  const body = kept.join("\n\n");
 
   return [
     "[Handoff from KerfL]",
@@ -37,6 +48,12 @@ export function withCatchUp(prompt: string, unseen: Message[]): string {
     prompt,
   ].join("\n");
 }
+
+/**
+ * Whether Claude Code takes a message for one of its commands, such as `/compact`, `/plugin:skill` or `/folder/of:skill`,
+ * and what follows for the command's arguments. It does so only when nothing stands before it. A path is none.
+ */
+export const isCommand = (prompt: string): boolean => /^\/([\w.-]+|[\w.\/-]+(:[a-z][\w.-]*)+)(?=\s|$)/i.test(prompt);
 
 function speaker(message: Message): string {
   if (message.role === "user") return "User";

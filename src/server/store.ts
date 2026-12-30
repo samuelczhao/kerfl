@@ -9,6 +9,7 @@ import type {
   FinishLine,
   Message,
   MessageRole,
+  QueuedMessage,
   Review,
   Session,
   SessionItem,
@@ -110,6 +111,7 @@ export class Store {
     if (!columns.includes("brought_back_at")) this.db.exec("ALTER TABLE sessions ADD COLUMN brought_back_at INTEGER");
     const cursorColumns = (this.db.query("PRAGMA table_info(cursors)").all() as { name: string }[]).map((column) => column.name);
     if (!cursorColumns.includes("fork_on_resume")) this.db.exec("ALTER TABLE cursors ADD COLUMN fork_on_resume INTEGER NOT NULL DEFAULT 0");
+    if (!cursorColumns.includes("missed")) this.db.exec("ALTER TABLE cursors ADD COLUMN missed TEXT");
     const toolColumns = (this.db.query("PRAGMA table_info(tool_calls)").all() as { name: string }[]).map((column) => column.name);
     if (!toolColumns.includes("call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN call_id TEXT");
     if (!toolColumns.includes("parent_call_id")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN parent_call_id TEXT");
@@ -117,6 +119,7 @@ export class Store {
     const messageColumns = (this.db.query("PRAGMA table_info(messages)").all() as { name: string }[]).map((column) => column.name);
     if (!messageColumns.includes("attachments")) this.db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
     if (!messageColumns.includes("error")) this.db.exec("ALTER TABLE messages ADD COLUMN error INTEGER");
+    if (!messageColumns.includes("unread")) this.db.exec("ALTER TABLE messages ADD COLUMN unread INTEGER");
     if (!toolColumns.includes("change_lines")) this.db.exec("ALTER TABLE tool_calls ADD COLUMN change_lines TEXT");
     const turnColumns = (this.db.query("PRAGMA table_info(open_turns)").all() as { name: string }[]).map((column) => column.name);
     if (!turnColumns.includes("usage_wait")) this.db.exec("ALTER TABLE open_turns ADD COLUMN usage_wait TEXT");
@@ -126,6 +129,23 @@ export class Store {
     if (!appColumns.includes("signer")) this.db.exec("ALTER TABLE computer_apps ADD COLUMN signer TEXT");
     // An earlier KerfL filed every program without a bundle id under "", so such a row allowed all of them.
     this.db.exec("DELETE FROM computer_apps WHERE bundle_id = ''");
+    this.tieQueuedFiles();
+  }
+
+  /**
+   * An earlier KerfL kept the files of a session's queued messages in a list of their own and did not note whose each was.
+   * They go with the last message. Those whose message was taken out of the queue were left behind, and go.
+   */
+  private tieQueuedFiles(): void {
+    const read = (kind: string) => this.db.query("SELECT session_id, items FROM waiting WHERE kind = ?").all(kind) as { session_id: string; items: string }[];
+    const files = new Map(read("queued_files").map((row) => [row.session_id, JSON.parse(row.items) as Attachment[]]));
+    for (const { session_id, items } of read("queued")) {
+      const texts = JSON.parse(items) as (string | QueuedMessage)[];
+      if (typeof texts[0] !== "string") continue;
+      const messages = texts.map((text, index) => ({ text, attachments: index === texts.length - 1 ? (files.get(session_id) ?? []) : [] }));
+      this.db.query("UPDATE waiting SET items = ? WHERE session_id = ? AND kind = 'queued'").run(JSON.stringify(messages), session_id);
+    }
+    this.db.exec("DELETE FROM waiting WHERE kind = 'queued_files'");
   }
 
   createSession(input: {
@@ -201,7 +221,7 @@ export class Store {
     });
     this.db
       .query(
-        "INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments, error) SELECT ?, seq, role, vendor, account_id, text, created_at, attachments, error FROM messages WHERE session_id = ?",
+        "INSERT INTO messages (session_id, seq, role, vendor, account_id, text, created_at, attachments, error, unread) SELECT ?, seq, role, vendor, account_id, text, created_at, attachments, error, unread FROM messages WHERE session_id = ?",
       )
       .run(copy.id, id);
     this.db
@@ -378,6 +398,16 @@ export class Store {
     return row ? toMessage(row) : null;
   }
 
+  /** Marks messages as read by no agent yet, or as read. */
+  markUnread(sessionId: string, seqs: number[], unread: boolean): void {
+    if (seqs.length === 0) return;
+    this.db.query("UPDATE messages SET unread = ? WHERE session_id = ? AND seq IN (SELECT value FROM json_each(?))").run(unread ? 1 : null, sessionId, JSON.stringify(seqs));
+  }
+
+  deleteMessage(sessionId: string, seq: number): void {
+    this.db.query("DELETE FROM messages WHERE session_id = ? AND seq = ?").run(sessionId, seq);
+  }
+
   lastSeq(sessionId: string): number {
     return (this.db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE session_id = ?").get(sessionId) as { seq: number }).seq;
   }
@@ -467,7 +497,7 @@ export class Store {
   getCursor(sessionId: string, vendor: Vendor): VendorCursor {
     const row = this.db.query("SELECT * FROM cursors WHERE session_id = ? AND vendor = ?").get(sessionId, vendor) as Record<string, any> | null;
     return row
-      ? { nativeSessionId: row.native_session_id, seenSeq: row.seen_seq, forkOnResume: Boolean(row.fork_on_resume) }
+      ? { nativeSessionId: row.native_session_id, seenSeq: row.seen_seq, ...(row.missed ? { missed: JSON.parse(row.missed) as number[] } : {}), forkOnResume: Boolean(row.fork_on_resume) }
       : { nativeSessionId: null, seenSeq: 0, forkOnResume: false };
   }
 
@@ -778,19 +808,19 @@ export class Store {
   setCursor(sessionId: string, vendor: Vendor, cursor: VendorCursor): void {
     this.db
       .query(
-        `INSERT INTO cursors (session_id, vendor, native_session_id, seen_seq, fork_on_resume) VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO cursors (session_id, vendor, native_session_id, seen_seq, fork_on_resume, missed) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (session_id, vendor) DO UPDATE SET
-           native_session_id = excluded.native_session_id, seen_seq = excluded.seen_seq, fork_on_resume = excluded.fork_on_resume`,
+           native_session_id = excluded.native_session_id, seen_seq = excluded.seen_seq, fork_on_resume = excluded.fork_on_resume, missed = excluded.missed`,
       )
-      .run(sessionId, vendor, cursor.nativeSessionId, cursor.seenSeq, Number(Boolean(cursor.forkOnResume)));
+      .run(sessionId, vendor, cursor.nativeSessionId, cursor.seenSeq, Number(Boolean(cursor.forkOnResume)), cursor.missed?.length ? JSON.stringify(cursor.missed) : null);
   }
 }
 
 /**
- * What waits to go to a session: messages from other sessions, and the user's queued messages and their files. And the
- * sign-ins that ran out (see `SignIns`) which it is to hear about when they work again.
+ * What waits to go to a session: messages from other sessions, and the user's queued messages. And the sign-ins that ran out
+ * (see `SignIns`) which it is to hear about when they work again.
  */
-export type WaitingKind = "inbox" | "queued" | "queued_files" | "signed_out";
+export type WaitingKind = "inbox" | "queued" | "signed_out";
 
 /** An account's limits and login as KerfL last knew them; `limitedUntil` is in ms. */
 export interface SavedAccountState {
@@ -931,6 +961,7 @@ function toMessage(row: Record<string, any>): Message {
     text: row.text,
     ...(row.attachments ? { attachments: JSON.parse(row.attachments) as Attachment[] } : {}),
     ...(row.error ? { error: true as const } : {}),
+    ...(row.unread ? { unread: true as const } : {}),
     createdAt: row.created_at,
   };
 }

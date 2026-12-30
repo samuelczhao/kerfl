@@ -203,13 +203,13 @@ const BACKGROUND_PASSED = /" completed \(exit code 0\)$/;
  * message written meanwhile joins the running turn, or gets its own answer right after it. Claude Code merges
  * messages that wait together; it still echoes each of them, which `ClaudeStream` counts, when each has a `uuid`.
  */
-function userLine(text: string, attachments: Attachment[] = []): string {
+function userLine(text: string, attachments: Attachment[] = [], id: string = randomUUID()): string {
   const files = attachments.map((file) => ({
     type: file.mediaType === "application/pdf" ? "document" : "image",
     source: { type: "base64", media_type: file.mediaType, data: readFileSync(file.path).toString("base64") },
   }));
   const content = files.length > 0 ? [...files, { type: "text", text: text || "See the attached file." }] : text;
-  return `${JSON.stringify({ type: "user", uuid: randomUUID(), message: { role: "user", content } })}\n`;
+  return `${JSON.stringify({ type: "user", uuid: id, message: { role: "user", content } })}\n`;
 }
 
 /**
@@ -294,6 +294,12 @@ const serversWait = ({ nativeSessionId, forkNative, planOnly }: TurnSetup) => ({
   CLAUDE_CODE_MCP_STARTUP_WAIT_MS: !nativeSessionId || (planOnly && forkNative) ? "0" : "6000",
 });
 
+/**
+ * A question on the side is asked in a copy of the conversation that is thrown away. Claude Code would summarize that copy
+ * first when the conversation is as long as the user lets it get, which takes a minute or more, so it does not there.
+ */
+const withoutCompaction = ({ forkNative, planOnly }: TurnSetup) => (planOnly && forkNative ? { DISABLE_AUTO_COMPACT: "1" } : {});
+
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
@@ -303,6 +309,22 @@ const CONTEXT_REQUEST_ID = "kerfl-context";
  * at once from what it knows: `summary` keeps it from sending requests to count tokens.
  */
 const CONTEXT_REQUEST = `${JSON.stringify({ type: "control_request", request_id: CONTEXT_REQUEST_ID, request: { subtype: "get_context_usage", detail: "summary" } })}\n`;
+
+/**
+ * Asks a running Claude Code to drop a message that it has not read. It says whether it did: one that it is just taking in
+ * stays with it.
+ */
+const takeBackRequest = (requestId: string, id: string) =>
+  `${JSON.stringify({ type: "control_request", request_id: requestId, request: { subtype: "cancel_async_message", message_uuid: id } })}\n`;
+
+/**
+ * Asks a running Claude Code to read a waiting message now, as **Send now** in a terminal does. It cuts off what it is
+ * doing, ends that turn of its own with an error, and starts the next one with the message; its background tasks go on. While
+ * it summarizes the conversation it finishes that first. A version that does not know `send_now` takes this for a plain
+ * interrupt, after which it goes on with the message too.
+ */
+const readNowRequest = (id: string) =>
+  `${JSON.stringify({ type: "control_request", request_id: `kerfl-read-${id}`, request: { subtype: "interrupt", send_now: true, message_uuid: id } })}\n`;
 
 const SERVERS_REQUEST_ID = "kerfl-servers";
 /** Asks a running Claude Code what became of its tool servers. It answers at once, also in the middle of a reply. */
@@ -352,6 +374,12 @@ export class ClaudeStream {
   private browserTools: "settled" | "starting" | "due" = "settled";
   /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
   private compaction: "unknown" | "due" | "asked" | { at: number | null } = "unknown";
+  /** Whether Claude Code is summarizing the conversation now. It says so again and again meanwhile. */
+  private summarizing = false;
+  /** Whether Claude Code has ended a turn of its own and begun no other one yet. */
+  private atRest = false;
+  /** Who waits for Claude Code's word on whether it dropped a message, by the id of the request. */
+  private readonly takingBack = new Map<string, (dropped: boolean) => void>();
 
   constructor(
     private readonly onEvent: (event: AgentEvent) => void,
@@ -384,6 +412,7 @@ export class ClaudeStream {
 
     if (!parent.parent && (event.type === "assistant" || event.type === "stream_event")) {
       this.toldOverloaded = false;
+      this.atRest = false;
       this.backToWork();
     }
     if (event.type === "system" && !parent.parent) {
@@ -410,8 +439,11 @@ export class ClaudeStream {
         this.toldOverloaded = true;
         this.onEvent({ type: "notice", text: `The API is overloaded. This turn keeps trying for up to ${OVERLOAD_WAIT_HOURS} hours.` });
       }
-      if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
+      if (event.subtype === "status" && event.status === "compacting") this.noteSummarizing(true);
+      // One that fails, for lack of anything to leave out, ends with this alone.
+      else if (event.subtype === "status" && (event.status === null || event.compact_result)) this.noteSummarizing(false);
       if (event.subtype === "compact_boundary") {
+        this.noteSummarizing(false);
         this.compaction = "unknown";
         const meta = event.compact_metadata ?? {};
         const after = Number(meta.post_tokens) || null;
@@ -462,7 +494,8 @@ export class ClaudeStream {
         if (event.origin?.kind === "task-notification") {
           this.finishedMidAnswer = false;
           this.onMoreNews();
-        } else this.taken++;
+        } else if (!event.local_command_run) this.taken++; // A command such as /compact is echoed twice: this one is what it printed.
+        this.atRest = false;
         this.backToWork();
       }
     } else if (event.type === "user") {
@@ -489,6 +522,12 @@ export class ClaudeStream {
     } else if (event.type === "control_response" && event.response?.request_id === CONTEXT_REQUEST_ID) {
       const usage = event.response.response ?? {};
       this.compaction = { at: (usage.isAutoCompactEnabled && Number(usage.autoCompactThreshold)) || null };
+    } else if (event.type === "control_response" && this.takingBack.has(event.response?.request_id)) {
+      const settle = this.takingBack.get(event.response.request_id)!;
+      this.takingBack.delete(event.response.request_id);
+      const dropped = event.response.response?.cancelled === true;
+      if (dropped) this.noteTakenBack();
+      settle(dropped);
     } else if (event.type === "control_response" && event.response?.request_id === SERVERS_REQUEST_ID) {
       this.noteBrowserTools(event.response.response?.mcpServers);
     } else if (event.type === "rate_limit_event") {
@@ -516,7 +555,8 @@ export class ClaudeStream {
         this.onEvent({ type: "text", text: this.synthetic });
       }
       if (this.result.isError && this.text.trim() === this.result.text.trim()) this.text = "";
-      if (!this.result.isError) this.handOver();
+      // Cut off for a message that is to be read now, what was written until then stands on its own.
+      if (!this.result.isError || (event.subtype === "error_during_execution" && this.taken > 0 && this.unread > 0)) this.handOver();
       if (this.context) {
         const models = (event.modelUsage ?? {}) as Record<string, { contextWindow?: unknown }>;
         const whole = Number(models[this.context.model]?.contextWindow) || null;
@@ -534,14 +574,20 @@ export class ClaudeStream {
       }
       if (this.taken >= this.sent) this.results = this.sent;
       else if (event.origin?.kind !== "task-notification") this.results++;
-      this.idle = this.results >= this.sent;
-      this.awaitingWake = this.idle && this.finishedMidAnswer;
-      if (this.idle) this.finishedMidAnswer = false;
-      this.clearWakeTimer();
-      if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
-      if (this.idle && this.backgroundTasks === 0 && !this.awaitingWake) this.endInput();
-      this.startWakeTimer();
+      this.rest();
     }
+  }
+
+  /** Notes that Claude Code has ended a turn of its own, and ends its input when nothing more is coming. */
+  private rest(): void {
+    this.atRest = true;
+    this.idle = this.results >= this.sent;
+    this.awaitingWake = this.idle && this.finishedMidAnswer;
+    if (this.idle) this.finishedMidAnswer = false;
+    this.clearWakeTimer();
+    if (this.backgroundTasks > 0) this.onEvent({ type: "background", tasks: this.backgroundTasks, idle: this.idle });
+    if (this.idle && this.backgroundTasks === 0 && !this.awaitingWake) this.endInput();
+    this.startWakeTimer();
   }
 
   /**
@@ -551,6 +597,17 @@ export class ClaudeStream {
   noteSent(): void {
     this.sent++;
     this.backToWork();
+  }
+
+  /** Has `settle` called once Claude Code has said whether it dropped the message that the request with this id was about. */
+  onTakenBack(requestId: string, settle: (dropped: boolean) => void): void {
+    this.takingBack.set(requestId, settle);
+  }
+
+  /** Counts a message less: Claude Code dropped it before it read it. It may have been all that was still to come. */
+  private noteTakenBack(): void {
+    this.sent--;
+    if (this.atRest && !this.idle) this.rest();
   }
 
   /**
@@ -571,6 +628,12 @@ export class ClaudeStream {
     if (this.browserTools !== "due") return null;
     this.browserTools = "starting";
     return SERVERS_REQUEST;
+  }
+
+  private noteSummarizing(now: boolean): void {
+    if (this.summarizing === now) return;
+    this.summarizing = now;
+    this.onEvent({ type: "compacting", since: now ? Date.now() : null });
   }
 
   /** Says so when the browser tools on another login did not start, by what Claude Code says of its tool servers. */
@@ -638,9 +701,12 @@ export class ClaudeStream {
     this.wakeTimer = null;
   }
 
-  /** Stops waiting for the agent to wake once its run is over, so nothing ends its input afterwards. */
+  /** Once its run is over: stops waiting for the agent to wake, so nothing ends its input afterwards, and for its answers. */
   close(): void {
     this.clearWakeTimer();
+    this.noteSummarizing(false);
+    for (const settle of this.takingBack.values()) settle(false);
+    this.takingBack.clear();
   }
 
   /** The account trouble behind a failed result, or null when it failed for another reason. */
@@ -1001,7 +1067,7 @@ function turnCommand(request: TurnSetup): Command {
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-  const extra: Record<string, string> = { ...serversWait(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
+  const extra: Record<string, string> = { ...serversWait(request), ...withoutCompaction(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
   if (!request.planOnly && gatewayOf(request.account)) extra.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(GATEWAY_WAIT_MINUTES * 60 * 1000);
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   // A reviewer is not to know what the agent it reviews has noted for later sessions.
@@ -1083,6 +1149,15 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
     const gateway = gatewayOf(request.account);
     const through = gateway && { gateway, model: realModels(request.account)[request.model ?? ""] ?? request.model };
     const stream = new ClaudeStream(request.onEvent, closeInput, request.onReply ?? null, undefined, request.onCommand, request.onMoreNews, through);
+    // Claude Code reads messages in the order they came, so those it has not read are the last ones.
+    let handedIn: string[] = [];
+    let toldUnread = "";
+    const tellUnread = () => {
+      const unread = stream.unread > 0 ? handedIn.slice(-stream.unread) : [];
+      if (unread.join() === toldUnread) return;
+      toldUnread = unread.join();
+      request.onUnread?.(unread);
+    };
     const exit = await runLines({
       ...turnCommand(request),
       stdin: userLine(request.prompt, request.attachments),
@@ -1090,17 +1165,34 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       onLine: (line) => {
         if (!CLOCK_LINE.test(line)) request.onActivity?.();
         stream.push(line);
+        tellUnread();
         for (const ask of [stream.takeContextRequest(), stream.takeServersRequest()]) if (ask) pipe?.write(ask);
       },
       finished: () => stream.done,
       cutOff: () => stream.refused !== null || stream.turnedAway !== null,
       keepStdinOpen: (opened) => {
         pipe = opened;
-        request.onSteerable?.((text, attachments) => {
+        const send = (text: string, attachments: Attachment[], id: string) => {
           stream.handOver();
-          const sent = opened.write(userLine(text, attachments));
-          if (sent) stream.noteSent();
+          const sent = opened.write(userLine(text, attachments, id));
+          if (sent) {
+            stream.noteSent();
+            handedIn.push(id);
+            tellUnread();
+          }
           return sent;
+        };
+        request.onSteerable?.(send, {
+          takeBack: (id) =>
+            new Promise((settle) => {
+              const requestId = `kerfl-take-back-${id}`;
+              if (!opened.write(takeBackRequest(requestId, id))) return settle(false);
+              stream.onTakenBack(requestId, (dropped) => {
+                if (dropped) handedIn = handedIn.filter((other) => other !== id);
+                settle(dropped);
+              });
+            }),
+          readNow: (id) => opened.write(readNowRequest(id)),
         });
         if (!request.planOnly) {
           request.onAccessSetter?.((access) => {

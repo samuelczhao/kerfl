@@ -9,11 +9,12 @@ import type { Refusal } from "../server/notices.ts";
 import type { SignInView } from "../server/sign-ins.ts";
 import type { Notice } from "../server/store.ts";
 import { waitWords, webAddress } from "../server/todos.ts";
-import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
+import { FINISH_LINE_NOTE, matters, REVIEW_NOTE, REVIEW_ROUNDS, type AgentEvent, type Attachment, type FinishLine, type Message, type QueuedMessage, type Review, type SentFile, type Session, type SessionItem, type SlashCommand, type TodoItem, type TodoLink, type ToolCall, type Vendor } from "../server/types.ts";
 import { isBack, noteHere, noteSent, readPresence, type Presence } from "./away.ts";
 import { arrange, stepRuns, SUBAGENT_TOOLS, type Block, type Conversation } from "./blocks.ts";
 import { besideNotice, type SentNotice } from "./news.ts";
 import { accountWords, cardWords, countWords, fieldTime, folderWords, GROUP_TITLES } from "./report-words.ts";
+import { isQuestion } from "./questions.ts";
 import { settledEnd } from "./settled.ts";
 import { updateParts } from "./parts.ts";
 import { forUserWords, standsFor, todoCounts } from "./todo-words.ts";
@@ -67,7 +68,9 @@ interface SessionDetail {
   live: AgentEvent[];
   /** The `n` of the last event sent before this detail was read. */
   eventCount: number;
-  queued: string[];
+  queued: QueuedMessage[];
+  /** The user's messages that the agent at work has not read yet, by `seq`. */
+  unread: number[];
   terminal: boolean;
   todos: TodoItem[];
   items: SessionItem[];
@@ -81,6 +84,7 @@ const ICONS: Record<string, string> = {
   search: '<circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/>',
   pencil: '<path d="M4 16l1-4 8-8 3 3-8 8-4 1z"/>',
   archive: '<rect x="3" y="4" width="14" height="4" rx="1"/><path d="M4.5 8v7a1 1 0 001 1h9a1 1 0 001-1V8M8.5 11h3"/>',
+  bolt: '<path d="M11 2.5L4.5 11.5H10L9 17.5l6.5-9H10z"/>',
   mic: '<rect x="7.5" y="3" width="5" height="9" rx="2.5"/><path d="M4.5 10a5.5 5.5 0 0011 0M10 15.5V18"/>',
   "arrow-up": '<path d="M10 16V4M5 9l5-5 5 5"/>',
   paperclip: '<path d="M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"/>',
@@ -145,6 +149,7 @@ const statusEl = $("session-status");
 const promptEl = $<HTMLTextAreaElement>("prompt");
 const sendButton = $<HTMLButtonElement>("send");
 const suggestHint = $<HTMLButtonElement>("suggest-hint");
+const quickButton = $<HTMLButtonElement>("quick");
 const stopButton = $<HTMLButtonElement>("stop");
 const micButton = $<HTMLButtonElement>("mic");
 const attachButton = $<HTMLButtonElement>("attach");
@@ -197,7 +202,9 @@ let liveText: HTMLElement | null = null;
 let draft: { node: HTMLElement; text: string; frame: number; settled: number; kept: number } | null = null;
 let thinking = false;
 let approvals: ApprovalRequest[] = [];
-let queued: string[] = [];
+let queued: QueuedMessage[] = [];
+/** The user's messages that the agent at work has not read yet, by `seq`. */
+let unread: number[] = [];
 let todos: TodoItem[] = [];
 let items: SessionItem[] = [];
 /** The newest message the user sent in the open session, which hides an end-of-turn box from before it. */
@@ -772,6 +779,12 @@ function renderPrompt(): void {
   }
   const hasInput = Boolean(promptEl.value.trim()) || attachedFiles().length > 0;
   suggestHint.hidden = !offeredSuggestion() || hasInput;
+  // Its name shows when it matters most: what is sent now may wait for the agent's step, and this does not.
+  const named = running && Boolean(promptEl.value.trim());
+  if (quickButton.classList.contains("named") !== named) {
+    quickButton.classList.toggle("named", named);
+    growPrompt();
+  }
   sendButton.hidden = running && !hasInput;
   stopButton.hidden = !running || hasInput;
 }
@@ -795,12 +808,13 @@ function renderControls(): void {
   $("main").classList.toggle("in-terminal", Boolean(terminalPane));
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
   const usageWait = running ? currentRow()?.usageWait : null;
-  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
+  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : compactingSince ? "Summarizing" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
   renderPrompt();
   sendButton.disabled = !current;
   micButton.disabled = !current;
   attachButton.disabled = !current || terminalOpen;
+  quickButton.disabled = !current || terminalOpen;
   accountSelect.disabled = !current || (running && !usageWait) || terminalOpen;
   modelSelect.disabled = !current;
   effortSelect.disabled = !current;
@@ -810,6 +824,7 @@ function renderControls(): void {
   renderWorking();
   renderUsageBanner();
   renderQueue();
+  renderUnread();
   renderAccountChip();
   renderPanel();
 }
@@ -1148,7 +1163,7 @@ function renderBlocks(target: ParentNode, lines: string[]): void {
   flush();
 }
 
-const sentText = new WeakMap<Element, string>();
+const sentMessages = new WeakMap<Element, Message>();
 const LONG_MESSAGE_LINES = 12;
 const LONG_MESSAGE_CHARS = 1200;
 /** How far back Up has gone through the open session's sent messages; -1 while not recalling. */
@@ -1163,7 +1178,7 @@ function recallKey(event: KeyboardEvent): boolean {
   const caret = promptEl.selectionStart ?? 0;
   if (up ? promptEl.value.slice(0, caret).includes("\n") : promptEl.value.slice(caret).includes("\n")) return false;
   drawEarlier();
-  const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentText.get(node)).filter((text): text is string => Boolean(text)).reverse();
+  const sent = [...transcript.querySelectorAll(".msg.user")].map((node) => sentMessages.get(node)?.text).filter((text): text is string => Boolean(text)).reverse();
   const next = recallAt + (up ? 1 : -1);
   if (next >= sent.length) return up;
   recallAt = next;
@@ -1230,7 +1245,7 @@ function messageNode(message: Message): HTMLElement {
     retry.addEventListener("click", () => void retryTurn(retry));
     node.append(icon("alert"), el("span", "grow", message.text), retry);
   } else if (message.role === "user") {
-    sentText.set(node, message.text);
+    sentMessages.set(node, message);
     const bubble = el("div", "bubble", message.text);
     if (message.attachments?.length) bubble.prepend(attachmentStrip(message.attachments));
     node.append(bubble);
@@ -1245,6 +1260,7 @@ function messageNode(message: Message): HTMLElement {
     time.title = at.toLocaleString();
     bar.append(time, copyButton(() => message.text, "Copy message", "icon-button small"));
     node.append(bar);
+    markUnread(node, message);
   } else if (message.role === "assistant" || message.role === "note") {
     const bar = el("div", "msg-actions");
     const time = el("span", "msg-time", at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
@@ -1253,6 +1269,79 @@ function messageNode(message: Message): HTMLElement {
     node.append(bar);
   } else node.title = at.toLocaleString();
   return node;
+}
+
+/** How long a message has to wait before the page says so: the agent often reads one at once. */
+const WAITING_SIGN_AFTER_MS = 700;
+
+/** Says below a message of the user's that the agent has not read it yet, when it will, and what can be done instead. */
+function markUnread(node: HTMLElement, message: Message): void {
+  const shown = node.querySelector<HTMLElement>(".waiting-sign");
+  if (!running || !unread.includes(message.seq)) return shown?.remove();
+  const early = message.createdAt + WAITING_SIGN_AFTER_MS - Date.now();
+  if (early > 0) {
+    setTimeout(renderUnread, early);
+    return;
+  }
+  const usageWait = Boolean(currentRow()?.usageWait);
+  const until = usageWait
+    ? "once there is usage again"
+    : compactingSince
+      ? "once the conversation is summarized"
+      : approvals.length > 0
+        ? "once you have answered what it asks below"
+        : "when its current step ends";
+  const state = [until, message.seq].join();
+  if (shown?.dataset.state === state) return;
+  const sign = el("div", "waiting-sign");
+  sign.dataset.state = state;
+  const offers = el("span", "offers");
+  sign.append(icon("clock"), el("span", undefined, `Waiting. The agent reads this ${until}.`), offers);
+  const offer = (words: string, title: string, act: () => Promise<void>) => {
+    const button = el("button", "link", words);
+    button.type = "button";
+    button.title = title;
+    button.addEventListener("click", () => {
+      sign.querySelectorAll("button").forEach((other) => (other.disabled = true));
+      void act();
+    });
+    offers.append(button);
+  };
+  if (!usageWait && !compactingSince) {
+    offer("Stop the step and read it now", "Cuts off what the agent is doing, such as a command that runs, and has it read this next.", () => readNow(message, sign));
+  }
+  if (!usageWait && !message.attachments?.length && isQuestion(message.text)) {
+    offer("Ask it as a quick question", `${QUICK_QUESTION_IS} The agent does not get this message then.`, () => askInstead(message));
+  }
+  if (shown) shown.replaceWith(sign);
+  else node.querySelector(".msg-actions")!.before(sign);
+  followIfPinned();
+}
+
+/** Marks the messages that wait, and takes the sign off those that were read. */
+function renderUnread(): void {
+  for (const node of transcript.querySelectorAll<HTMLElement>(".msg.user")) {
+    const message = sentMessages.get(node);
+    if (message && (unread.includes(message.seq) || node.querySelector(".waiting-sign"))) markUnread(node, message);
+  }
+}
+
+async function readNow(message: Message, sign: HTMLElement): Promise<void> {
+  if (!current) return;
+  try {
+    await api(`/api/sessions/${current.id}/unread/${message.seq}`, "POST");
+  } catch (error) {
+    sign.querySelectorAll("button").forEach((button) => (button.disabled = false));
+    note(errorText(error));
+  }
+}
+
+/** Asks a message that waits as a quick question instead. When the agent has just read it, it answers it as well. */
+async function askInstead(message: Message): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  await api(`/api/sessions/${id}/unread/${message.seq}`, "DELETE").catch(() => {});
+  if (current?.id === id) await askOnTheSide(message.text);
 }
 
 /** A path as the user would say it: relative to the session's folder when inside it, else from the home folder. */
@@ -1781,6 +1870,12 @@ function tellProblem(sessionId: string, problem: string, named = (title: string)
   reportProblem.hidden = false;
 }
 
+const SUMMARY_TAKES = "This often takes a minute or more.";
+
+/** Whether what the user sent last is `/compact`, so that no answer is to come after the summary. */
+const askedToCompact = () => /^\/compact\b/.test(sentMessages.get([...transcript.querySelectorAll(".msg.user")].at(-1)!)?.text ?? "");
+const summarizingWords = () => (askedToCompact() ? "Summarizing the conversation" : "Summarizing the conversation first, because it got long");
+
 function renderWorking(): void {
   if (!running || currentRow()?.usageWait) {
     workingEl.remove();
@@ -1790,13 +1885,16 @@ function renderWorking(): void {
     return;
   }
   if (!workingSince) workingSince = Date.now();
-  const seconds = Math.max(0, Math.floor((Date.now() - workingSince) / 1000));
+  const summarizing = compactingSince > 0 && approvals.length === 0;
+  const seconds = Math.max(0, Math.floor((Date.now() - (summarizing ? compactingSince : workingSince)) / 1000));
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
   const waiting = backgroundWait === 1 ? "Waiting on a background task" : `Waiting on ${backgroundWait} background tasks`;
-  const doing = approvals.length > 0 ? "Waiting for your approval" : compacting ? "Compacting the conversation" : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
-  workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
+  const doing = approvals.length > 0 ? "Waiting for your approval" : summarizing ? summarizingWords() : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
+  const words = el("span", undefined, `${doing} · ${elapsed}`);
+  if (summarizing) words.append(el("span", "after", askedToCompact() ? SUMMARY_TAKES : `${SUMMARY_TAKES} The answer comes after it.`));
+  workingEl.replaceChildren(dots, words);
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
 }
@@ -3155,7 +3253,8 @@ function dropDraft(): void {
   draft = null;
 }
 
-let compacting = false;
+/** When the agent began to summarize the conversation, in ms; 0 while it does not. */
+let compactingSince = 0;
 /** Background tasks the agent waits on after answering everything; zero while it is doing anything else. */
 let backgroundWait = 0;
 
@@ -3171,9 +3270,9 @@ function onAgentEvent(event: AgentEvent): void {
     renderContext();
     return;
   }
-  if (event.type === "compacting" || event.type === "compacted") {
-    compacting = event.type === "compacting";
-    if (running) renderWorking();
+  if (event.type === "compacting") {
+    compactingSince = event.since ?? 0;
+    renderControls();
     return;
   }
   if (event.type === "background") {
@@ -3250,8 +3349,9 @@ function onUiEvent(event: UiEvent): void {
     else {
       dropDraft();
       thinking = false;
-      compacting = false;
+      compactingSince = 0;
       backgroundWait = 0;
+      unread = [];
     }
     renderControls();
     renderFooter();
@@ -3273,8 +3373,14 @@ function onUiEvent(event: UiEvent): void {
   } else if (event.kind === "needs_switch") {
     showSwitchBanner(event.detail, event.options);
   } else if (event.kind === "queue") {
-    queued = event.texts;
+    queued = event.messages;
     renderQueue();
+  } else if (event.kind === "unread") {
+    unread = event.seqs;
+    renderUnread();
+  } else if (event.kind === "taken_back") {
+    unread = unread.filter((seq) => seq !== event.seq);
+    transcript.querySelector(`.msg.user[data-seq="${event.seq}"]`)?.remove();
   } else if (event.kind === "todos") {
     todos = event.items;
     renderFooter();
@@ -3337,15 +3443,28 @@ function wakeUpRow(sessionId: string, wakeUp: SessionRow["wakeUps"][number]): HT
 async function sendQueuedNow(index: number): Promise<void> {
   if (!current) return;
   const { id } = current;
-  const text = queued[index];
+  const text = queued[index]?.text;
   try {
     await accessHeld(id);
     // Whatever was queued before it may have gone out during the wait, and then another message has its place.
-    if (current?.id !== id || queued[index] !== text) return;
+    if (current?.id !== id || queued[index]?.text !== text) return;
     await api(`/api/sessions/${id}/queue/${index}`, "POST", {});
   } catch (error) {
     note(errorText(error));
   }
+}
+
+/** Asks a queued message of the open session as a quick question instead. */
+async function askQueued(index: number): Promise<void> {
+  if (!current) return;
+  const { id } = current;
+  const { text } = queued[index]!;
+  try {
+    await api(`/api/sessions/${id}/queue/${index}`, "DELETE");
+  } catch (error) {
+    return note(errorText(error));
+  }
+  if (current?.id === id) await askOnTheSide(text);
 }
 
 /** Draws what waits above the message box. Rows that read the same stay, so that a note keeps its place and what is selected in it. */
@@ -3355,14 +3474,23 @@ function renderQueue(): void {
   queueEl.hidden = queued.length + wakeUps.length === 0;
   const rows = [
     ...wakeUps.map((wakeUp) => wakeUpRow(open!.id, wakeUp)),
-    ...queued.map((text, index) => {
+    ...queued.map(({ text, attachments }, index) => {
       const row = el("div", "queued");
-      row.append(el("span", "queued-label", "Queued"), el("span", "queued-text", text));
+      const label = el("span", "queued-label", "Queued");
+      label.title = open?.usageWait ? "The agent gets this once there is usage again." : "The agent gets this when its turn ends.";
+      row.append(label, el("span", "queued-text", text));
       const now = el("button", "queued-now", "Send now");
       now.type = "button";
       now.title = "Send this to Claude now. If it can't take it mid-step, the current step stops and this goes first.";
       now.addEventListener("click", () => void sendQueuedNow(index));
       if (!open?.usageWait) row.append(now);
+      if (!open?.usageWait && attachments.length === 0 && isQuestion(text)) {
+        const ask = el("button", "queued-now", "Ask as a quick question");
+        ask.type = "button";
+        ask.title = `${QUICK_QUESTION_IS} The agent does not get this message then.`;
+        ask.addEventListener("click", () => void askQueued(index));
+        row.append(ask);
+      }
       const remove = iconButton("close", "Don't send this", "icon-button small");
       remove.addEventListener("click", () => {
         if (current) void api(`/api/sessions/${current.id}/queue/${index}`, "DELETE").catch((error) => note(errorText(error)));
@@ -3700,6 +3828,7 @@ function keepDraft(sessionId: string, text: string): void {
 function resetLiveView(): void {
   dropDraft();
   thinking = false;
+  compactingSince = 0;
   backgroundWait = 0;
   liveText = null;
   toolRows.clear();
@@ -3728,6 +3857,7 @@ function forgetSession(session: SessionRow): void {
   approvals = [];
   showAlwaysAllowed([]);
   queued = [];
+  unread = [];
   todos = [];
   items = [];
   madeFiles = [];
@@ -3804,6 +3934,7 @@ async function openSession(id: string, resync = false): Promise<void> {
   approvals = data.approvals;
   showAlwaysAllowed(data.alwaysAllowed ?? []);
   queued = data.queued ?? [];
+  unread = data.unread ?? [];
   todos = data.todos ?? [];
   items = data.items ?? [];
   lastUserSeq = data.messages.findLast((message) => message.role === "user")?.seq ?? 0;
@@ -3906,18 +4037,21 @@ async function forkCurrent(): Promise<void> {
 }
 
 const sideThreads = new Map<string, HTMLElement>();
+/** What a quick question is, said where one can be asked. */
+const QUICK_QUESTION_IS = "Answered from this conversation within seconds, also while the agent works. It cannot use tools, and it stays out of the conversation.";
+$("quick-is").textContent = QUICK_QUESTION_IS;
 /** A side question higher than this folds, so that its answer stays in sight. It is a little more than the fold in styles.css leaves. */
 const LONG_SIDE_QUESTION_PX = 160;
 
-/** The Side questions tab of a session: each question with its answer, and a box to ask another. */
+/** The Quick questions tab of a session: each question with its answer, and a box to ask another. */
 function sideThread(sessionId: string): HTMLElement {
   const existing = sideThreads.get(sessionId);
   if (existing) return existing;
   const thread = el("div", "panel-doc side-thread");
   const form = el("form", "side-ask");
   const input = el("input");
-  input.placeholder = "Ask another side question";
-  input.setAttribute("aria-label", "Side question");
+  input.placeholder = "Ask a quick question";
+  input.setAttribute("aria-label", "Quick question");
   form.append(input);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -3925,13 +4059,43 @@ function sideThread(sessionId: string): HTMLElement {
     input.value = "";
     if (question) void askOnTheSide(question);
   });
-  thread.append(el("p", "panel-empty", "Answered from this session's context. Not added to the session."), form);
+  thread.append(el("p", "panel-empty", QUICK_QUESTION_IS), form);
   sideThreads.set(sessionId, thread);
   return thread;
 }
 
+function showSideThread(thread: HTMLElement): void {
+  openPanelTab({ id: "side", title: "Quick questions", body: thread });
+}
+
+/** Asks what is in the message box as a quick question, or shows where to ask one when the box is empty. */
+function askQuickly(): void {
+  if (!current || terminalOpen) return;
+  const question = promptEl.value.trim().replace(/^\/btw(\s+|$)/, "");
+  if (!question) {
+    const thread = sideThread(current.id);
+    showSideThread(thread);
+    thread.querySelector("input")!.focus();
+    return;
+  }
+  emptyPrompt();
+  if (attachedFiles().length > 0) footNote.textContent = "A quick question cannot take files along, so they are still here.";
+  void askOnTheSide(question);
+}
+
 /**
- * Asks a question on the side: the answer shows in the panel's Side questions tab and is not added to the session. The
+ * What ⌘ ⇧ Enter does where the focus is: it asks what is in the panel's own box there, and what is in the message box
+ * anywhere else. Over a dialog or the report, where neither is in sight, it does nothing.
+ */
+function askQuicklyFrom(target: EventTarget | null): void {
+  if (!reportView.hidden || document.querySelector("dialog[open]")) return;
+  const panelsBox = target instanceof Element ? target.closest<HTMLFormElement>(".side-ask") : null;
+  if (panelsBox) panelsBox.requestSubmit();
+  else askQuickly();
+}
+
+/**
+ * Asks a question on the side: the answer shows in the panel's Quick questions tab and is not added to the session. The
  * question looks like the user's messages in the conversation and the answer like the agent's replies.
  */
 async function askOnTheSide(question: string): Promise<void> {
@@ -3945,7 +4109,7 @@ async function askOnTheSide(question: string): Promise<void> {
   asked.append(bubble);
   entry.append(asked, thinking);
   thread.insertBefore(entry, thread.querySelector(".side-ask"));
-  openPanelTab({ id: "side", title: "Side questions", body: thread });
+  showSideThread(thread);
   if (bubble.clientHeight > LONG_SIDE_QUESTION_PX) asked.append(foldToggle(bubble));
   entry.scrollIntoView({ block: "nearest" });
   const answer = el("div", "msg assistant");
@@ -3994,7 +4158,7 @@ interface MenuCommand {
 }
 
 const KERFL_COMMANDS: MenuCommand[] = [
-  { name: "btw", argumentHint: "<question>", description: "Ask a side question; the answer stays out of the conversation" },
+  { name: "btw", argumentHint: "<question>", description: "Ask a quick question; the answer stays out of the conversation" },
   { name: "fork", argumentHint: "", description: "Copy this session into a new one" },
   { name: "terminal", argumentHint: "", description: "Open this session in the app's own terminal view" },
   { name: "rename", argumentHint: "[title]", description: "Rename this session" },
@@ -4356,12 +4520,8 @@ function attachmentStrip(attachments: Attachment[]): HTMLElement {
   return strip;
 }
 
-async function submitPrompt(): Promise<void> {
-  const text = promptEl.value.trim();
-  const files = attachedFiles();
-  if (!current || (!text && files.length === 0)) return;
-  const handled = files.length === 0 && runCommand(text);
-  if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
+/** Empties the message box once what was in it is on its way. */
+function emptyPrompt(): void {
   recallAt = -1;
   prepared.at = 0;
   promptEl.value = "";
@@ -4369,6 +4529,15 @@ async function submitPrompt(): Promise<void> {
   footNote.textContent = "";
   growPrompt();
   renderControls();
+}
+
+async function submitPrompt(): Promise<void> {
+  const text = promptEl.value.trim();
+  const files = attachedFiles();
+  if (!current || (!text && files.length === 0)) return;
+  const handled = files.length === 0 && runCommand(text);
+  if ("Notification" in window && Notification.permission === "default") void Notification.requestPermission();
+  emptyPrompt();
   if (handled) return;
   toBottom();
   const sessionId = current.id;
@@ -4563,6 +4732,11 @@ promptEl.addEventListener("keydown", (event) => {
 });
 
 stopButton.addEventListener("click", stopTurn);
+quickButton.addEventListener("click", () => {
+  quickButton.classList.add("used");
+  askQuickly();
+});
+quickButton.addEventListener("pointerleave", () => quickButton.classList.remove("used"));
 suggestHint.addEventListener("mousedown", (event) => event.preventDefault());
 suggestHint.addEventListener("click", () => void acceptSuggestion());
 let lastScrollTop = 0;
@@ -4626,6 +4800,8 @@ document.addEventListener(
       stepSession(event.code === "BracketRight" ? 1 : -1);
     } else if (mod && event.shiftKey && key === "n") {
       showFolderDialog();
+    } else if (event.metaKey && event.shiftKey && key === "enter") {
+      askQuicklyFrom(event.target);
     } else if (mod && event.shiftKey) {
       handled = false;
     } else if (mod && key === "n") {
@@ -4653,8 +4829,9 @@ document.addEventListener(
   },
   true,
 );
-(window as { __kerflShortcut?: (key: string) => void }).__kerflShortcut = (key) =>
-  document.dispatchEvent(new KeyboardEvent("keydown", { key, metaKey: true, bubbles: true, cancelable: true }));
+/** For the menus of the Mac app: a key pressed where the focus is, since a shortcut may go by that. */
+(window as { __kerflShortcut?: (key: string, shiftKey?: boolean) => void }).__kerflShortcut = (key, shiftKey = false) =>
+  (document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, metaKey: true, bubbles: true, cancelable: true }));
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);

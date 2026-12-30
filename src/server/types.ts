@@ -54,7 +54,8 @@ export type AgentEvent =
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
   /** How many tokens the conversation now fills, and at how many the agent compacts it, or the model's whole window when it never does; a null window means unchanged. */
   | { type: "context"; used: number; window: number | null }
-  | { type: "compacting" }
+  /** Since when the agent has been summarizing the conversation to free context, in ms, or null once that is over, also when it came to nothing. */
+  | { type: "compacting"; since: number | null }
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
   | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
   | { type: "notice"; text: string }
@@ -92,6 +93,14 @@ export type AccountTrouble = Extract<TurnOutcome, { status: "limit" | "logged_ou
  */
 export type CommandRun = { id: string; command: string } | { id: string; passed: boolean };
 
+/** What can be done with a message that was handed to an agent at work and that it has not read yet. */
+export interface UnreadMessages {
+  /** Takes it back, so that the agent never reads it; false when it was read by then, or cannot be taken back. */
+  takeBack(id: string): Promise<boolean>;
+  /** Has the agent read it at once. What it is doing is cut off for that, such as a command that runs. False when it cannot be asked. */
+  readNow(id: string): boolean;
+}
+
 export interface TurnRequest extends TurnSetup {
   prompt: string;
   signal: AbortSignal;
@@ -100,9 +109,12 @@ export interface TurnRequest extends TurnSetup {
   attachments?: Attachment[];
   /**
    * Called with a way to hand the agent another user message while this turn runs, and with null once it can
-   * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it.
+   * take no more. A message it takes is read as soon as the agent can, inside this turn or right after it. `id` is a
+   * uuid that names the message from then on, and `unread` is what can be done with one until it is read.
    */
-  onSteerable?(send: ((text: string, attachments: Attachment[]) => boolean) | null): void;
+  onSteerable?(send: ((text: string, attachments: Attachment[], id: string) => boolean) | null, unread?: UnreadMessages): void;
+  /** Called with the ids of the messages handed in that the agent has not read yet, the oldest first, each time they change. */
+  onUnread?(ids: string[]): void;
   /**
    * Called with each finished part of the reply while the turn runs: an answer as soon as it is complete, and what
    * was said before the user sent another message into the turn. Text handed over here is left out of the
@@ -285,6 +297,12 @@ export interface Attachment {
   path: string;
 }
 
+/** A message of the user's that waits for the turn that runs to end. */
+export interface QueuedMessage {
+  text: string;
+  attachments: Attachment[];
+}
+
 export interface Message {
   seq: number;
   role: MessageRole;
@@ -294,6 +312,8 @@ export interface Message {
   attachments?: Attachment[];
   /** A note that a turn failed, shown as an error with a way to retry. */
   error?: true;
+  /** It was sent into a turn, and no agent has read it yet. */
+  unread?: true;
   createdAt: number;
 }
 
@@ -487,6 +507,8 @@ export interface ToolCall {
 export interface VendorCursor {
   nativeSessionId: string | null;
   seenSeq: number;
+  /** The messages up to `seenSeq` that it has not seen all the same, by `seq`. */
+  missed?: number[];
   /** The native conversation belongs to the session this one was forked from, so the next turn must fork it. */
   forkOnResume?: boolean;
 }

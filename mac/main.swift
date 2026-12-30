@@ -399,10 +399,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     // MARK: Menu actions
 
-    /// A menu item that runs the page's own shortcut for `key`, so the menu and the keyboard do the same thing.
-    func pageShortcut(_ title: String, key: String) -> NSMenuItem {
+    /// A menu item that runs the page's own shortcut for `key`, so the menu and the keyboard do the same thing. `pageKey` is
+    /// what the page calls that key, when it is not the character itself.
+    func pageShortcut(_ title: String, key: String, pageKey: String? = nil, shift: Bool = false) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: #selector(runPageShortcut(_:)), keyEquivalent: key)
-        item.representedObject = key
+        item.representedObject = pageKey ?? key
+        if shift { item.keyEquivalentModifierMask = [.command, .shift] }
         item.target = self
         return item
     }
@@ -410,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     @objc func runPageShortcut(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String, let data = try? JSONEncoder().encode(key), let json = String(data: data, encoding: .utf8) else { return }
         window.makeKeyAndOrderFront(nil)
-        webView.evaluateJavaScript("window.__kerflShortcut?.(\(json))")
+        webView.evaluateJavaScript("window.__kerflShortcut?.(\(json), \(sender.keyEquivalentModifierMask.contains(.shift)))")
     }
 
     @objc func reload(_ sender: Any?) {
@@ -467,6 +469,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let file = NSMenu(title: "File")
         file.addItem(pageShortcut("New Session", key: "n"))
         file.addItem(pageShortcut("Search Sessions", key: "k"))
+        file.addItem(.separator())
+        file.addItem(pageShortcut("Ask as Quick Question", key: "\r", pageKey: "Enter", shift: true))
         main.addItem(withTitle: "File", action: nil, keyEquivalent: "").submenu = file
 
         let edit = NSMenu(title: "Edit")
