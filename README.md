@@ -273,9 +273,12 @@ the checks, the conventions, and how to send a change.
 - **Dictate**: the microphone button. In the Mac app, macOS turns speech into text, on the Mac itself where
   the language allows. In a browser it uses the browser's speech recognition; Chrome sends the audio to
   Google for this. Where the browser has none, macOS dictation (the microphone key) works in the message box.
-- **Head start**: Claude Code connects its tool servers each time it starts and waits for them before it answers, which
-  can take 10 seconds. So KerfL starts it for your next message ahead of time: when a turn ends in the session you are
-  looking at, when you click into the message box, and when you type. Your message then goes to the process that waits.
+- **Head start**: Claude Code connects its tool servers each time it starts, which takes a few seconds. So KerfL starts it
+  for your next message ahead of time: when you make a session, when a turn ends in the session you are looking at, when
+  you click into the message box, and when you type. Your message then goes to the process that waits. Where none
+  waits, a turn in a conversation that goes on waits 6 seconds at most for your own tool servers, not the 30 a server
+  that hangs would cost; a new session's first turn and a side question do not wait for them at all. A server that
+  comes late connects while the agent works, and its tools are there from then on.
   There is one at most, for five minutes. It is not used when the turn needs another model, effort, access level or
   account by then, or when the conversation was carried on elsewhere. On a Mac at its limit only typing starts one.
 - **Commands**: type `/` to see every command, as in Claude Code: KerfL's own, then the Claude Code commands and
