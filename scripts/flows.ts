@@ -4,8 +4,8 @@
  *
  *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|gateway]
  *
- * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
- * an engine, data and a page of its own. It ends with 1 when a check fails.
+ * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers, a few at a time, each
+ * with an engine, data and a page of its own. It ends with 1 when a check fails.
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -14,6 +14,13 @@ import { buildEngine, launch, option, runFolder, seed, seedDir, startEngine, typ
 
 const root = resolve(option("root", join(import.meta.dir, "..")));
 const folder = runFolder("flows");
+/**
+ * How many parts run in each browser at the same time. When all 19 started at once, a part's first answer took 12 to 14
+ * seconds, for want of an engine and a `claude` that could start sooner, and a check waits 10.
+ */
+const AT_ONCE = 5;
+/** Much longer than any part takes. What Playwright runs in a page has no limit of its own, and a page can stop answering. */
+const PART_MS = 4 * 60_000;
 
 interface Kit {
   page: any;
@@ -616,7 +623,7 @@ async function early({ page, check, has, gone, run, open, say, atEnd, reload }: 
 /** Starting `claude` ahead of the next message: when, and that the message is answered by the process that waits. */
 async function ahead(kit: Kit): Promise<void> {
   const { page, check, has, run, open, claudes } = kit;
-  /** Waits for `count` more notes than `from`. All parts start at once, and then the first process can take 8 seconds. */
+  /** Waits for `count` more notes than `from`. With other parts at work too, the first process can take 8 seconds. */
   const since = async (from: number, count: number) => {
     for (let tries = 0; tries < 150 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
     return claudes(from);
@@ -1382,7 +1389,7 @@ async function side({ page, store, idOf, check, has, gone, run, open, say, claud
   await gone("#panel");
   await say("/btw slowly, which is the short one?");
   check("a quick question opens the panel and says that the answer is on its way", (await has(question, "slowly, which is the short one?")) && (await has(".side-entry .msg.system", "Thinking…")));
-  check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")));
+  check("the answer takes that place", (await has(reply, "A short answer.")) && (await gone(".side-entry .msg.system")), await page.locator(".side-entry").allTextContents());
   const [asked, answered] = [await looks(question), await looks(reply)];
   check("the question looks like the user's messages and the answer like the agent's replies", asked === (await looks("#transcript .msg.user > .bubble")) && answered === (await looks("#transcript .msg.assistant")) && asked !== answered, [asked, answered]);
   check("a question of a line or two does not fold", await gone(".side-entry .fold-toggle"));
@@ -2027,7 +2034,9 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
   let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
   let context: any;
   const tally = { passed: 0, failed: 0 };
+  let last = "none";
   const check: Kit["check"] = (what, ok, detail = "") => {
+    last = what;
     tally[ok ? "passed" : "failed"]++;
     if (!ok) console.log(`FAIL ${browserName} ${name}: ${what}`, detail);
   };
@@ -2087,16 +2096,29 @@ async function runPart(name: keyof typeof PARTS, browserName: BrowserName, brows
         errors.push(...errors.splice(before).filter((message) => !/Load failed|Failed to fetch/.test(message)));
       },
     };
-    await PARTS[name](kit);
+    const tooLong = Promise.withResolvers<never>();
+    const timer = setTimeout(() => tooLong.reject(`It hung. The last check it came to is "${last}".`), PART_MS);
+    await Promise.race([PARTS[name](kit), tooLong.promise]).finally(() => clearTimeout(timer));
     check("no errors on the page", errors.length === 0, errors);
   } catch (error) {
     check("runs to its end", false, error);
   } finally {
-    // It cannot be closed when the browser is gone, and the engine has to stop all the same.
-    await context?.close().catch(() => {});
+    // It cannot be closed when the browser is gone or the page hangs, and the engine has to stop all the same.
+    await Promise.race([context?.close().catch(() => {}), Bun.sleep(5000)]);
     await engine?.stop();
   }
   return tally;
+}
+
+/** Does `work` for each of `items`, for at most `most` of them at the same time. */
+async function fewAtOnce<T, R>(items: T[], most: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const left = [...items];
+  const done: R[] = [];
+  const goOn = async () => {
+    for (let item = left.shift(); item !== undefined; item = left.shift()) done.push(await work(item));
+  };
+  await Promise.all(Array.from({ length: most }, goOn));
+  return done;
 }
 
 const browsers = option("browser", "webkit,chromium").split(",") as BrowserName[];
@@ -2108,12 +2130,12 @@ await Promise.all(
   browsers.map(async (name) => {
     const browser = await launch(name);
     try {
-      const tallies = await Promise.all(parts.map((part) => runPart(part, name, browser, binary)));
+      const tallies = await fewAtOnce(parts, AT_ONCE, (part) => runPart(part, name, browser, binary));
       const sum = (key: "passed" | "failed") => tallies.reduce((total, tally) => total + tally[key], 0);
       failed += sum("failed");
       console.log(`${name}: ${sum("passed")} passed, ${sum("failed")} failed`);
     } finally {
-      await browser.close();
+      await Promise.race([browser.close(), Bun.sleep(5000)]);
     }
   }),
 );
