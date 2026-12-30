@@ -616,9 +616,9 @@ async function early({ page, check, has, gone, run, open, say, atEnd, reload }: 
 /** Starting `claude` ahead of the next message: when, and that the message is answered by the process that waits. */
 async function ahead(kit: Kit): Promise<void> {
   const { page, check, has, run, open, claudes } = kit;
-  /** Waits for `count` more notes than `from`. */
+  /** Waits for `count` more notes than `from`. All parts start at once, and then the first process can take 8 seconds. */
   const since = async (from: number, count: number) => {
-    for (let tries = 0; tries < 80 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
+    for (let tries = 0; tries < 150 && claudes(from).length < count; tries++) await page.waitForTimeout(100);
     return claudes(from);
   };
   const ended = async () => {
@@ -705,6 +705,15 @@ async function ahead(kit: Kit): Promise<void> {
   await comeBack();
   await page.waitForTimeout(400);
   check("once for each turn", claudes(from).length === 0, claudes(from));
+
+  from = claudes().length;
+  await page.click("#new-session");
+  await has("#session-title", "New session");
+  const made = started(await since(from, 2));
+  await send("short beginning");
+  await ended();
+  notes = claudes(from).filter((note) => processOf(note) === made);
+  check("a new session has its process before its first message is typed, and is answered by it", Boolean(made) && notes.includes(`answer ${made}`), claudes(from));
 }
 
 /** Presses of Shift+Tab, what the menu shows and what the engine holds, with a hand on the requests that change a level. */

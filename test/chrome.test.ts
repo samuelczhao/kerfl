@@ -186,13 +186,35 @@ test("the answer is kept for ten minutes, and asked for once by sessions that st
   expect(asked).toHaveLength(2);
 
   Object.assign(answers, { a: "here", b: "none" });
-  clock.now += 9 * 60_000;
+  clock.now += 4 * 60_000;
   expect(await route(login("a"))).toEqual({ reach: "login", configDir: folder("b") });
   expect(asked).toHaveLength(2);
-  clock.now += 60_000;
+  clock.now += 6 * 60_000;
   expect(await route(login("a"))).toEqual({ reach: "own" });
   expect(await route(login("b"))).toEqual({ reach: "login", configDir: folder("a") });
   expect(asked).toHaveLength(4);
+});
+
+test("a session in steady use never waits: halfway through its ten minutes the answer is renewed while turns go by it", async () => {
+  let now = Date.UTC(2026, 0, 1);
+  let answer = (_folder: string | null): Promise<Browsers> => Promise.resolve("none");
+  let asked = 0;
+  const logins = new ChromeLogins([login("a"), login("b")], (configDir) => (asked++, answer(configDir)), () => now, 60_000);
+  answer = async (configDir) => (configDir === folder("b") ? "here" : "none");
+  await logins.look(login("a"));
+  const waiting: (() => void)[] = [];
+  answer = (configDir) => new Promise((done) => waiting.push(() => done(configDir === folder("a") ? "here" : "none")));
+  now += 5 * 60_000;
+  await logins.look(login("a"));
+  await logins.look(login("b"));
+  expect(asked).toBe(4);
+  expect(logins.route(login("a"), work)).toEqual({ reach: "login", configDir: folder("b") });
+  for (const settle of waiting) settle();
+  await Bun.sleep(0);
+  expect(logins.route(login("a"), work)).toEqual({ reach: "own" });
+  now += 4 * 60_000;
+  await logins.look(login("a"));
+  expect(asked).toBe(4);
 });
 
 test("no browser anywhere is asked about again after a minute, and a browser that went missing at once", async () => {

@@ -95,12 +95,13 @@ macOS goes by them too.
 | `bun run flows` | The page as a person uses it, in WebKit and Chromium: typing, sending, streaming, approvals, search, renaming, archiving, notifications, the to-do list, the morning report, a sign-in that ran out, a gateway account. The first run downloads both browsers. |
 | `bun scripts/flow-ends.ts` | That a run of the flows leaves no engine, browser or folder behind, however it ends: by itself, on an error, stopped or killed. Run it after a change to how `scripts/` starts programs. |
 | `bun scripts/perf.ts` | How quick the page and the engine are. Run it before and after a change that could slow them down. |
+| `bun scripts/turn-times.ts --account <id>` | How long each stage of a turn takes on the real `claude`, with KerfL and without it. Run it before and after a change to how a turn starts. |
 | `bun scripts/screenshot.ts` | Draws the README's picture again, when the page looks different. |
 
-All of them run against stand-ins for `claude`, `codex` and `aws` with made-up data, so they need no account and use no plan. A check
-that starts a whole engine also gives it stand-ins for `caffeinate`, `pmset`, `ioreg` and `sudo`, in a folder named by
-`KERFL_POWER_TOOLS`, so that none can change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests fail when
-the Mac falls asleep halfway.
+All but `turn-times.ts` run against stand-ins for `claude`, `codex` and `aws` with made-up data, so they need no account and use no
+plan. That one sends short messages on the login you name, which count towards its usage. A check that starts a whole engine also
+gives it stand-ins for `caffeinate`, `pmset`, `ioreg` and `sudo`, in a folder named by `KERFL_POWER_TOOLS`, so that none can
+change how your Mac sleeps. On a laptop, put `caffeinate -s -i` in front: tests fail when the Mac falls asleep halfway.
 
 - **There is no type check yet.** The type packages are not installed, so `tsc` reports errors that are not real. Setting it up
   would be a welcome change.

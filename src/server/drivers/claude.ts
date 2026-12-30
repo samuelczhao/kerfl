@@ -279,6 +279,21 @@ function withoutOwnKeys(account: Account): Record<string, string> {
   return { CLAUDE_ENV_FILE: path };
 }
 
+/**
+ * How long a turn that has its message may still wait for the user's own tool servers. Claude Code waits for all of them
+ * once it is given one with `--mcp-config`, as KerfL gives it: 30 seconds for one that hangs. Those that come later connect
+ * while the agent works, as in a terminal, and an agent that needs one before that waits for it then. KerfL's own are
+ * there from the start all the same: this does not shorten the wait for the server that is asked for permission.
+ *
+ * In a conversation that goes on the agent knows their tools, so Claude Code writes into it that those of each late server
+ * are gone, and lists them again once it is there. Hence some patience: the claude.ai connectors, whose lists are the long
+ * ones, give up after 5 seconds by themselves. In a new conversation, and in the copy that a side question is asked in and
+ * that is thrown away, there is nothing to write.
+ */
+const serversWait = ({ nativeSessionId, forkNative, planOnly }: TurnSetup) => ({
+  CLAUDE_CODE_MCP_STARTUP_WAIT_MS: !nativeSessionId || (planOnly && forkNative) ? "0" : "6000",
+});
+
 /** How a task that was stopped, by the agent or with its process, ends: Claude Code does not answer its news. */
 const UNANSWERED_TASK_ENDS = new Set(["stopped", "killed"]);
 
@@ -288,6 +303,10 @@ const CONTEXT_REQUEST_ID = "kerfl-context";
  * at once from what it knows: `summary` keeps it from sending requests to count tokens.
  */
 const CONTEXT_REQUEST = `${JSON.stringify({ type: "control_request", request_id: CONTEXT_REQUEST_ID, request: { subtype: "get_context_usage", detail: "summary" } })}\n`;
+
+const SERVERS_REQUEST_ID = "kerfl-servers";
+/** Asks a running Claude Code what became of its tool servers. It answers at once, also in the middle of a reply. */
+const SERVERS_REQUEST = `${JSON.stringify({ type: "control_request", request_id: SERVERS_REQUEST_ID, request: { subtype: "mcp_status" } })}\n`;
 
 /**
  * Folds Claude Code's stream-json lines into vendor-neutral events and a final outcome. Claude Code answers a
@@ -329,6 +348,8 @@ export class ClaudeStream {
   private readonly openCalls = new Map<string, { name: string; input?: Record<string, unknown> }>();
   private context: { used: number; model: string } | null = null;
   private toldOverloaded = false;
+  /** What became of the browser tools on another login, which may still be starting when the turn begins. */
+  private browserTools: "settled" | "starting" | "due" = "settled";
   /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
   private compaction: "unknown" | "due" | "asked" | { at: number | null } = "unknown";
 
@@ -367,9 +388,7 @@ export class ClaudeStream {
     }
     if (event.type === "system" && !parent.parent) {
       if (event.subtype === "init") this.clearWakeTimer();
-      if (event.subtype === "init" && Array.isArray(event.mcp_servers) && event.mcp_servers.some((server) => server.name === CHROME_SERVER && server.status === "failed")) {
-        this.onEvent({ type: "no_browser_tools" });
-      }
+      if (event.subtype === "init") this.noteBrowserTools(event.mcp_servers);
       if (event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
         if (event.tasks.length < this.backgroundTasks && this.idle) this.awaitingWake = true;
         this.backgroundTasks = event.tasks.length;
@@ -406,6 +425,7 @@ export class ClaudeStream {
       const streamed = event.event ?? {};
       if (parent.parent) return;
       if (streamed.type === "message_start" && this.compaction === "unknown") this.compaction = "due";
+      if (streamed.type === "message_start" && this.browserTools === "starting") this.browserTools = "due";
       if (streamed.type === "content_block_delta" && streamed.delta?.type === "text_delta" && streamed.delta.text) {
         const text = this.pieces.push(String(streamed.delta.text));
         if (text) this.onEvent({ type: "text_delta", text });
@@ -469,6 +489,8 @@ export class ClaudeStream {
     } else if (event.type === "control_response" && event.response?.request_id === CONTEXT_REQUEST_ID) {
       const usage = event.response.response ?? {};
       this.compaction = { at: (usage.isAutoCompactEnabled && Number(usage.autoCompactThreshold)) || null };
+    } else if (event.type === "control_response" && event.response?.request_id === SERVERS_REQUEST_ID) {
+      this.noteBrowserTools(event.response.response?.mcpServers);
     } else if (event.type === "rate_limit_event") {
       const info = event.rate_limit_info ?? {};
       this.onEvent({
@@ -539,6 +561,24 @@ export class ClaudeStream {
     if (this.compaction !== "due") return null;
     this.compaction = "asked";
     return CONTEXT_REQUEST;
+  }
+
+  /**
+   * The line to send Claude Code to learn whether the browser tools on another login have started, or null when that is
+   * known. It is due with each reply that starts until then.
+   */
+  takeServersRequest(): string | null {
+    if (this.browserTools !== "due") return null;
+    this.browserTools = "starting";
+    return SERVERS_REQUEST;
+  }
+
+  /** Says so when the browser tools on another login did not start, by what Claude Code says of its tool servers. */
+  private noteBrowserTools(servers: unknown): void {
+    if (!Array.isArray(servers)) return;
+    const status = servers.find((server) => server?.name === CHROME_SERVER)?.status;
+    this.browserTools = status === "pending" ? "starting" : "settled";
+    if (status === "failed") this.onEvent({ type: "no_browser_tools" });
   }
 
   /** Notes that the agent does more than wait on its background tasks again, and says so if it was only waiting. */
@@ -961,7 +1001,7 @@ function turnCommand(request: TurnSetup): Command {
   if (request.toolServerUrl) cmd.push(...toolServerArgs(request.toolServerUrl));
   if (request.guidance) cmd.push("--append-system-prompt", request.guidance);
 
-  const extra: Record<string, string> = { ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
+  const extra: Record<string, string> = { ...serversWait(request), ...(request.planOnly ? {} : WAIT_OUT_OVERLOAD), ...withoutOwnKeys(request.account) };
   if (!request.planOnly && gatewayOf(request.account)) extra.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(GATEWAY_WAIT_MINUTES * 60 * 1000);
   if (request.account.configDir) extra.CLAUDE_CONFIG_DIR = request.account.configDir;
   // A reviewer is not to know what the agent it reviews has noted for later sessions.
@@ -1050,8 +1090,7 @@ export const claudeDriver: Driver & { adoptSession: typeof shareClaudeSession } 
       onLine: (line) => {
         if (!CLOCK_LINE.test(line)) request.onActivity?.();
         stream.push(line);
-        const ask = stream.takeContextRequest();
-        if (ask) pipe?.write(ask);
+        for (const ask of [stream.takeContextRequest(), stream.takeServersRequest()]) if (ask) pipe?.write(ask);
       },
       finished: () => stream.done,
       cutOff: () => stream.refused !== null || stream.turnedAway !== null,

@@ -18,6 +18,8 @@ const SERVER_FLAG = "--claude-in-chrome-mcp";
 
 /** Extensions seldom change their login, and a browser call that finds none has KerfL look again at once. */
 const FOUND_FRESH_MS = 10 * 60_000;
+/** From here on the logins are asked again while turns go by the last answer, so that one in steady use never waits for it. */
+const FOUND_RENEW_MS = FOUND_FRESH_MS / 2;
 /** Short, so that KerfL notices soon after the user opens Chrome. */
 const NONE_FRESH_MS = 60_000;
 /** For how long a login that had a browser counts as having it while it gives no newer answer, as on a busy Mac. */
@@ -143,6 +145,7 @@ export class ChromeLogins implements ChromeFinder {
   private readonly folders: (string | null)[];
   private answers = new Map<string | null, Answer>();
   private freshUntil = 0;
+  private renewFrom = 0;
   private startsForOthers = true;
   private asking: Promise<void> | null = null;
 
@@ -158,9 +161,9 @@ export class ChromeLogins implements ChromeFinder {
   /** With no other login than the session's own there is nothing to choose, so nothing is asked. */
   async look(account: Account): Promise<void> {
     const others = this.folders.filter((folder) => !isLogin(account) || folder !== folderOf(account));
-    if (others.length === 0 || this.now() < this.freshUntil) return;
+    if (others.length === 0 || this.now() < this.renewFrom) return;
     this.asking ??= this.askAll().finally(() => (this.asking = null));
-    await Promise.race([this.asking, Bun.sleep(this.patienceMs)]);
+    if (this.now() >= this.freshUntil) await Promise.race([this.asking, Bun.sleep(this.patienceMs)]);
   }
 
   route(account: Account, cwd: string): ChromeRoute {
@@ -179,7 +182,7 @@ export class ChromeLogins implements ChromeFinder {
 
   /** Also stops trusting what the logins said before, which the browser call has just shown to be wrong. */
   forget(): void {
-    this.freshUntil = 0;
+    this.freshUntil = this.renewFrom = 0;
     for (const answer of this.answers.values()) answer.at = 0;
   }
 
@@ -198,7 +201,9 @@ export class ChromeLogins implements ChromeFinder {
     const answers = await Promise.all(this.folders.map(async (folder) => [folder, { browsers: await this.ask(folder), at }] as const));
     this.answers = new Map(answers.map(([folder, answer]) => [folder, answer.browsers === "failed" ? (this.stillTrusted(folder) ?? answer) : answer]));
     this.startsForOthers = true;
-    this.freshUntil = this.now() + (answers.some(([, { browsers }]) => browsers === "here") ? FOUND_FRESH_MS : NONE_FRESH_MS);
+    const isFound = answers.some(([, { browsers }]) => browsers === "here");
+    this.freshUntil = this.now() + (isFound ? FOUND_FRESH_MS : NONE_FRESH_MS);
+    this.renewFrom = isFound ? this.now() + FOUND_RENEW_MS : this.freshUntil;
   }
 
   /** The last answer of a login that gave none now, when it had a browser then and that is not long ago. */

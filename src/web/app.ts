@@ -4943,6 +4943,7 @@ async function startSession(): Promise<void> {
     const session = await api<Session>("/api/sessions", "POST", { vendor: start?.vendor, accountId: start?.id });
     await refresh();
     await openSession(session.id);
+    prepareTurn(false);
   } catch (error) {
     showFolderDialog();
     newError.textContent = errorText(error);
@@ -4997,6 +4998,7 @@ $("new-form").addEventListener("submit", async (event) => {
     newDialog.close();
     await refresh();
     await openSession(session.id);
+    prepareTurn(false);
   } catch (error) {
     newError.textContent = errorText(error);
     newError.hidden = false;
