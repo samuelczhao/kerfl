@@ -4084,6 +4084,17 @@ function askQuickly(): void {
 }
 
 /**
+ * What ⌘ ⇧ Enter does where the focus is: it asks what is in the panel's own box there, and what is in the message box
+ * anywhere else. Over a dialog or the report, where neither is in sight, it does nothing.
+ */
+function askQuicklyFrom(target: EventTarget | null): void {
+  if (!reportView.hidden || document.querySelector("dialog[open]")) return;
+  const panelsBox = target instanceof Element ? target.closest<HTMLFormElement>(".side-ask") : null;
+  if (panelsBox) panelsBox.requestSubmit();
+  else askQuickly();
+}
+
+/**
  * Asks a question on the side: the answer shows in the panel's Quick questions tab and is not added to the session. The
  * question looks like the user's messages in the conversation and the answer like the agent's replies.
  */
@@ -4789,8 +4800,8 @@ document.addEventListener(
       stepSession(event.code === "BracketRight" ? 1 : -1);
     } else if (mod && event.shiftKey && key === "n") {
       showFolderDialog();
-    } else if (event.metaKey && event.shiftKey && key === "enter" && reportView.hidden && !(event.target as Element).closest?.(".side-ask, dialog")) {
-      askQuickly();
+    } else if (event.metaKey && event.shiftKey && key === "enter") {
+      askQuicklyFrom(event.target);
     } else if (mod && event.shiftKey) {
       handled = false;
     } else if (mod && key === "n") {
@@ -4818,8 +4829,9 @@ document.addEventListener(
   },
   true,
 );
+/** For the menus of the Mac app: a key pressed where the focus is, since a shortcut may go by that. */
 (window as { __kerflShortcut?: (key: string, shiftKey?: boolean) => void }).__kerflShortcut = (key, shiftKey = false) =>
-  document.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, metaKey: true, bubbles: true, cancelable: true }));
+  (document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, metaKey: true, bubbles: true, cancelable: true }));
 micButton.addEventListener("click", toggleDictation);
 forkButton.addEventListener("click", () => void forkCurrent());
 terminalToggle.addEventListener("click", toggleTerminal);

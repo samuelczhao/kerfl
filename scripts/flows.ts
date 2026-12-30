@@ -1441,11 +1441,34 @@ async function side({ page, store, idOf, check, has, gone, run, open, say, claud
   await page.press("#prompt", "Meta+Shift+Enter");
   check("so do the keys", (await has(question, "short, and which folder?")) && (await has(reply, "A short answer.")) && (await atWork()) && (await box()) === "");
   await page.fill("#prompt", "short, from the menu");
-  await run(() => (window as unknown as { __kerflShortcut(key: string, shift: boolean): void }).__kerflShortcut("Enter", true));
+  /** What the item in the Mac app's File menu does. */
+  const menuItem = () => run(() => (window as unknown as { __kerflShortcut(key: string, shift: boolean): void }).__kerflShortcut("Enter", true));
+  await menuItem();
   check("and the item in the Mac app's menu", (await has(question, "short, from the menu")) && (await has(reply, "A short answer.")));
   await has(".msg.assistant", "The build is done.");
   await gone(".working");
   check("the turn went on, and the conversation has only its own message and answer", (await said()) === before + 2, (await said()) - before);
+
+  const entries = () => page.locator(".side-entry").count();
+  await page.fill("#prompt", "a draft");
+  for (const [how, press] of [["the keys", () => page.keyboard.press("Meta+Shift+Enter")], ["the menu item", menuItem]] as const) {
+    const had = await entries();
+    await page.fill(".side-ask input", `short, by ${how}`);
+    await press();
+    const askedThere = (await has(question, `short, by ${how}`)) && (await has(reply, "A short answer.")) && (await page.inputValue(".side-ask input")) === "";
+    check(`in the panel's box ${how} ask what is in that box, once, and leave the draft`, askedThere && (await entries()) === had + 1 && (await box()) === "a draft", [askedThere, (await entries()) - had, await box()]);
+    await page.fill(".side-ask input", "half a question");
+    for (const [over, open, close] of [["#keys-dialog[open]", "Meta+/", "Meta+/"], ["#report-view:not([hidden])", "Meta+j", "Meta+j"]] as const) {
+      await page.keyboard.press(open);
+      await has(over);
+      await press();
+      await page.waitForTimeout(200);
+      check(`over ${over} ${how} do nothing`, (await page.locator(over).isVisible()) && (await entries()) === had + 1 && (await box()) === "a draft" && (await page.inputValue(".side-ask input")) === "half a question", [(await entries()) - had, await box()]);
+      await page.keyboard.press(close);
+      await gone(over);
+    }
+  }
+  await page.fill("#prompt", "");
 
   await page.setInputFiles("#attach-input", { name: "shot.png", mimeType: "image/png", buffer: Buffer.from("x") });
   await has("#attached", "shot.png");
