@@ -114,6 +114,33 @@ test("queued messages with their files and messages from other sessions survive 
   expect(again.store.listOpenTurns()).toEqual([]);
 });
 
+test("a message no agent had read when KerfL stopped is given whole after the restart, and counts as read from then on", async () => {
+  const path = newDatabase();
+  const before = new Store(path);
+  const { id } = newSession(before);
+  const holding = (request: TurnRequest) =>
+    request.onSteerable?.((_text, _attachments, waiting) => {
+      request.onUnread?.([waiting]);
+      return true;
+    });
+  const first = newEngine(before, stuck(holding));
+  void first.send(id, "run the night");
+  await until(() => first.isRunning(id));
+  await Bun.sleep(5);
+  const long = `START ${"x".repeat(9000)} END`;
+  await first.send(id, long);
+  expect(first.unreadSeqs(id)).toEqual([2]);
+  for (let part = 0; part < 10; part++) before.appendMessage(id, { role: "assistant", vendor: "claude", accountId: "claude-a", text: "y".repeat(3900) });
+
+  const calls: TurnRequest[] = [];
+  const after = restart(path, answering(calls));
+  after.engine.recoverAfterRestart();
+  await settle(after.store, after.engine);
+  expect(calls[0]!.prompt).toContain(`User: ${long}`);
+  expect(calls[0]!.prompt).toContain("earlier messages left out");
+  expect(after.store.listMessages(id).some(({ unread }) => unread)).toBe(false);
+});
+
 test("messages queued by a KerfL that kept their files apart are still sent with them, and files left behind by a removed one are not", () => {
   const path = newDatabase();
   const before = new Store(path);

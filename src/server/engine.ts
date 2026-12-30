@@ -12,7 +12,7 @@ import { afterRound, CheckRuns, commandMissing, finishLineBrief, finishLineStatu
 import { removedTip, type RemovedWorktree, type WorkFolder } from "./git.ts";
 import { stopEarly } from "./early.ts";
 import { gatewayOf, hasAuto, inPool, realModels } from "./gateway.ts";
-import { isCommand, nextSameVendorAccount, withCatchUp } from "./handoff.ts";
+import { isCommand, nextSameVendorAccount, unseenAt, withCatchUp } from "./handoff.ts";
 import { accountFolder } from "./identity.ts";
 import type { Notices } from "./notices.ts";
 import type { PageReader } from "./page-reader.ts";
@@ -1312,6 +1312,9 @@ export class Engine {
 
   private setUnread(sessionId: string, messages: Message[]): void {
     const before = this.unreadSeqs(sessionId).join();
+    const read = (this.unread.get(sessionId) ?? []).filter((message) => !messages.includes(message));
+    this.store.markUnread(sessionId, read.map(({ seq }) => seq), false);
+    this.store.markUnread(sessionId, messages.map(({ seq }) => seq), true);
     if (messages.length > 0) this.unread.set(sessionId, messages);
     else this.unread.delete(sessionId);
     const seqs = this.unreadSeqs(sessionId);
@@ -1505,7 +1508,7 @@ export class Engine {
     this.store.setArchived([sessionId], null);
     stopEarly();
     const cursor = this.store.getCursor(sessionId, session.vendor);
-    const unseen = this.store.listMessages(sessionId).filter((message) => message.seq > cursor.seenSeq);
+    const unseen = unseenAt(cursor, this.store.listMessages(sessionId));
     const ask = options.continueLastRequest ? TERMINAL_CONTINUE : TERMINAL_PICK_UP;
     const prompt = withCatchUp(ask, unseen);
     const catchUp = prompt === TERMINAL_PICK_UP ? null : prompt;
@@ -1597,6 +1600,7 @@ export class Engine {
       if (turns.length === 0 && before.forkOnResume) return;
       const catchUp = open.catchUp?.trim() ?? null;
       const sawCatchUp = catchUp === null || turns.some((turn) => turn.role === "user" && turn.text === catchUp);
+      if (sawCatchUp) this.store.markUnread(sessionId, unseenAt(before, this.store.listMessages(sessionId)).map(({ seq }) => seq), false);
       for (const turn of turns) {
         if (turn.role === "user" && turn.text === catchUp) continue;
         if (turn.role === "user" && this.store.requireSession(sessionId).title === "New session") {
@@ -1612,7 +1616,7 @@ export class Engine {
       }
       this.store.setCursor(sessionId, open.vendor, {
         nativeSessionId: open.nativeSessionId,
-        seenSeq: sawCatchUp ? this.store.lastSeq(sessionId) : before.seenSeq,
+        ...(sawCatchUp ? { seenSeq: this.store.lastSeq(sessionId) } : { seenSeq: before.seenSeq, missed: before.missed }),
         forkOnResume: false,
       });
     } finally {
@@ -1673,7 +1677,8 @@ export class Engine {
     if (this.removedFolder(sessionId)) throw new Error(FOLDER_REMOVED);
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const fork = Boolean(cursor.nativeSessionId && driver.forksNativeSessions);
-    const unseen = this.store.listMessages(sessionId).filter((message) => !fork || message.seq > cursor.seenSeq);
+    const messages = this.store.listMessages(sessionId);
+    const unseen = fork ? unseenAt(cursor, messages) : messages;
     const account = await this.readyAccount(sessionId);
     const result = await driver.runTurn({
       prompt: withCatchUp(`${SIDE_QUESTION}\n\n${question}`, unseen),
@@ -2430,8 +2435,8 @@ export class Engine {
           attempts = 0;
           if (waitEnded === "left") wait = null;
           if (this.store.requireSession(sessionId).vendor !== vendor) {
-            this.keepUnseen(sessionId, cutOff.unread, vendor);
             this.setUnread(sessionId, []);
+            this.keepUnseen(sessionId, cutOff.unread, vendor);
             cutOff.unread = [];
           }
         }
@@ -2912,10 +2917,10 @@ export class Engine {
     const cursor = this.store.getCursor(sessionId, session.vendor);
     const givenAnyway = new Set([excludeSeq, ...unread.map((message) => message.seq)]);
     const messages = this.store.listMessages(sessionId);
-    const unseen = messages.filter((message) => message.seq > cursor.seenSeq && !givenAnyway.has(message.seq));
+    const unseen = unseenAt(cursor, messages).filter((message) => !givenAnyway.has(message.seq));
     const command = session.vendor === "claude" && isCommand(prompt);
     // Words before a command would keep it from running. A turn of their own might take up work that the user has just stopped.
-    const leftOut = command && unseen.some(({ role }) => role !== "system");
+    const leftOut = command ? unseen.filter(({ role }) => role !== "system").map(({ seq }) => seq) : [];
     const reminder = this.afterSummary(session, prompt, messages);
     const steered: Steered[] = [];
     this.steered.set(sessionId, steered);
@@ -3025,7 +3030,12 @@ export class Engine {
     for (const open of openTools.values()) this.store.appendToolCall(sessionId, { ...open, result: null, ok: null });
     openTools.clear();
 
-    let seenSeq = cursor.seenSeq;
+    /** Notes that the agent has seen the conversation up to message `seq`, but for what its prompt left out. */
+    const hasSeen = (seq: number) => {
+      this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: seq, missed: leftOut });
+      if (!command) this.store.markUnread(sessionId, unseen.map((message) => message.seq), false);
+    };
+    let seenSeq: number | null = handedOverSeq;
     const lastWords = result.text.trim().length > 0;
     if (lastWords) {
       const message = this.store.appendMessage(sessionId, { role: "assistant", vendor: session.vendor, accountId: account.id, text: result.text });
@@ -3034,15 +3044,12 @@ export class Engine {
       seenSeq = message.seq;
     } else if (result.outcome.status === "ok") {
       seenSeq = this.store.lastSeq(sessionId);
-    } else if (handedOverSeq !== null) {
-      seenSeq = handedOverSeq;
     }
-    // The next message that is no command brings what was left out, and with it what was said since.
-    if (leftOut) seenSeq = cursor.seenSeq;
     // All it showed is in the conversation now. The turn may go on for hours, so a page opened by then would show it twice.
     this.live.set(sessionId, []);
     const stillBorrowed = Boolean(cursor.forkOnResume) && result.nativeSessionId === cursor.nativeSessionId;
-    this.store.setCursor(sessionId, session.vendor, { nativeSessionId: result.nativeSessionId, seenSeq, forkOnResume: stillBorrowed });
+    this.store.setCursor(sessionId, session.vendor, { ...cursor, nativeSessionId: result.nativeSessionId, forkOnResume: stillBorrowed });
+    if (seenSeq !== null) hasSeen(seenSeq);
 
     const outcome = result.outcome;
     if (folderNews && outcome.status === "ok") this.store.saveFolderNews(sessionId, null);
@@ -3078,9 +3085,7 @@ export class Engine {
       this.changed();
     }
     const lastRead = steered.at(-1 - neverRead.length)?.message;
-    if (lastRead && !leftOut && lastRead.seq > seenSeq) {
-      this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
-    }
+    if (lastRead && lastRead.seq > (seenSeq ?? cursor.seenSeq)) hasSeen(lastRead.seq);
     const leftOff: CutOff = { producedOutput: lastWords || handedOverSeq !== null, lostTasks: result.lostTasks ?? 0, unread: neverRead };
     if (outcome.status === "error" && offline) return { retry: leftOff, offline: outcome.detail };
     return { retry: leftOff, usedUp: !movedOn && !(await this.failOver(session, account)) };
@@ -3211,10 +3216,11 @@ export class Engine {
 
   /** Leaves messages no agent read for the vendor's next turn in the session to be told about, when no other attempt takes this one over. */
   private keepUnseen(sessionId: string, unread: Message[], vendor = this.store.requireSession(sessionId).vendor): void {
-    const first = unread[0];
-    if (!first) return;
+    if (unread.length === 0) return;
+    const seqs = unread.map(({ seq }) => seq);
     const cursor = this.store.getCursor(sessionId, vendor);
-    this.store.setCursor(sessionId, vendor, { ...cursor, seenSeq: Math.min(cursor.seenSeq, first.seq - 1) });
+    this.store.setCursor(sessionId, vendor, { ...cursor, missed: [...new Set([...(cursor.missed ?? []), ...seqs])] });
+    this.store.markUnread(sessionId, seqs, true);
   }
 
   /**

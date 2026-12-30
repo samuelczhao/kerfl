@@ -207,3 +207,37 @@ test("what only begins like a command brings what is unread along, as any messag
   }
   expect(["/compact", "/compact keep the plan", "/plugin:skill", "/apps/web:deploy now", "/mcp__docs__find a\nb"].every(isCommand)).toBe(true);
 });
+
+test("what a command went out without comes next, however much was said during the command, which is not said again", async () => {
+  const long = "x".repeat(3900);
+  const calls: TurnRequest[] = [];
+  const { engine, id } = setup({
+    vendor: "claude",
+    runTurn: async (request): Promise<TurnResult> => {
+      calls.push(request);
+      request.onSteerable?.(() => true);
+      if (calls.length === 1) {
+        // Stopped before it wrote a word, with eleven messages unread.
+        for (let part = 1; part < 10; part++) await engine.send(id, `early ${part} ${long}`);
+        await engine.send(id, "use the short names");
+        await engine.send(id, `early 10 ${long}`);
+        engine.stop(id);
+        return { outcome: { status: "stopped" }, nativeSessionId: "native", text: "", unread: 11 };
+      }
+      if (request.prompt === "/check") for (let part = 1; part < 9; part++) await engine.send(id, `late ${part} ${long}`);
+      return { outcome: { status: "ok" }, nativeSessionId: "native", text: "Noted." };
+    },
+  });
+  await engine.send(id, "build it");
+  await engine.send(id, "/check");
+  await engine.send(id, "go on");
+  await engine.send(id, "and now?");
+
+  expect(calls.map(({ prompt }) => prompt.slice(0, 22))).toEqual(["build it", "/check", "[Handoff from KerfL]\nT", "and now?"]);
+  const given = calls[2]!.prompt;
+  expect(given).toContain("User: build it");
+  expect(given.match(/User: use the short names/g)).toHaveLength(1);
+  expect(given.match(/early \d+ x{3900}/g)).toHaveLength(10);
+  expect(given).not.toContain("late 1");
+  expect(given).not.toContain("left out");
+});

@@ -1244,7 +1244,7 @@ test("with no account left, a message the agent never read is given to whichever
 
   await ctx.engine.send(ctx.session.id, "run the night");
   expect(ctx.engine.isWaitingForModelChoice(ctx.session.id)).toBe(true);
-  expect(ctx.store.getCursor(ctx.session.id, "claude").seenSeq).toBe(1);
+  expect(ctx.store.getCursor(ctx.session.id, "claude")).toMatchObject({ seenSeq: 3, missed: [2] });
   limited = false;
   await ctx.engine.switchTo(ctx.session.id, "codex");
   await ctx.engine.pickUp(ctx.session.id);

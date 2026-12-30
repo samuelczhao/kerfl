@@ -92,6 +92,29 @@ test("catch-up keeps the original ask and the newest messages when the history i
   expect(prompt.endsWith("now do this")).toBe(true);
 });
 
+test("catch-up gives what no agent has read whole, however much else there is, and says where something is left out", () => {
+  const long = "x".repeat(3900);
+  const pasted = `PASTED ${"y".repeat(30_000)} END`;
+  const history = Array.from({ length: 20 }, (_, index) => message(index + 1, "assistant", `${index + 1}:${long}`));
+  history[3] = { ...message(4, "user", pasted), unread: true };
+  history[6] = { ...message(7, "note", `A REPORT ${long}`), unread: true };
+
+  const prompt = withCatchUp("now do this", history);
+
+  expect(prompt).toContain(`User: ${pasted}`);
+  const parts = prompt.split("\n\n").map((part) => part.match(/^Assistant \(claude\): \d+|PASTED|A REPORT|^\[\d+ earlier.*|^\[End/)?.[0]).filter(Boolean);
+  expect(parts).toEqual([
+    "Assistant (claude): 1",
+    "[2 earlier messages left out]",
+    "PASTED",
+    "[2 earlier messages left out]",
+    "A REPORT",
+    "[8 earlier messages left out]",
+    ...[16, 17, 18, 19, 20].map((seq) => `Assistant (claude): ${seq}`),
+    "[End",
+  ]);
+});
+
 test("catch-up leaves the prompt alone when nothing was missed", () => {
   expect(withCatchUp("hello", [message(1, "system", "Switched.")])).toBe("hello");
 });

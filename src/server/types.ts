@@ -312,6 +312,8 @@ export interface Message {
   attachments?: Attachment[];
   /** A note that a turn failed, shown as an error with a way to retry. */
   error?: true;
+  /** It was sent into a turn, and no agent has read it yet. */
+  unread?: true;
   createdAt: number;
 }
 
@@ -505,6 +507,8 @@ export interface ToolCall {
 export interface VendorCursor {
   nativeSessionId: string | null;
   seenSeq: number;
+  /** The messages up to `seenSeq` that it has not seen all the same, by `seq`. */
+  missed?: number[];
   /** The native conversation belongs to the session this one was forked from, so the next turn must fork it. */
   forkOnResume?: boolean;
 }
