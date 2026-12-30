@@ -138,23 +138,39 @@ test("a message that waits can be read at once, and what was written until then 
   expect(engine.readNow(id, 2)).toBe(false);
 });
 
-test("a message the agent had not read when the user stopped it is given to it with the next one", async () => {
+/** An agent that says something and ends its first turn with `end`, with the message that came meanwhile unread. */
+function endsUnread(end: (request: TurnRequest) => Promise<TurnResult["outcome"]>) {
   const calls: TurnRequest[] = [];
-  const { engine, id } = setup({
+  const ctx = setup({
     vendor: "claude",
     runTurn: async (request): Promise<TurnResult> => {
       calls.push(request);
       if (calls.length > 1) return { outcome: { status: "ok" }, nativeSessionId: "native", text: "Noted." };
       request.onSteerable?.(() => true);
-      await new Promise((stopped) => request.signal.addEventListener("abort", stopped));
-      return { outcome: { status: "stopped" }, nativeSessionId: "native", text: "It said this before it looked.", unread: 1 };
+      await ctx.engine.send(ctx.id, "use the short names");
+      return { outcome: await end(request), nativeSessionId: "native", text: "It said this before it looked.", unread: 1 };
     },
   });
-  const turn = engine.send(id, "build it");
-  await until(() => calls.length === 1);
-  await engine.send(id, "use the short names");
-  engine.stop(id);
-  await turn;
-  await engine.send(id, "go on");
-  expect(calls[1]!.prompt).toContain("User: use the short names");
+  return { ...ctx, calls };
+}
+
+test("a message the agent had not read when the user stopped it, or when its turn failed, is given to it with the next one", async () => {
+  const stopped = endsUnread(async (request) => {
+    stopped.engine.stop(stopped.id);
+    if (!request.signal.aborted) await new Promise((resolve) => request.signal.addEventListener("abort", resolve));
+    return { status: "stopped" };
+  });
+  const failed = endsUnread(async () => ({ status: "error", detail: "The model is not available." }));
+  const crashed = endsUnread(async () => Promise.reject(new Error("The program is gone.")));
+
+  for (const { engine, id, calls } of [stopped, failed, crashed]) {
+    await engine.send(id, "build it");
+    expect(engine.unreadSeqs(id)).toEqual([]);
+    await engine.send(id, "go on");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.prompt.match(/User: use the short names/g)).toHaveLength(1);
+    expect(calls[1]!.prompt).toEndWith("go on");
+    await engine.send(id, "and now?");
+    expect(calls[2]!.prompt).toBe("and now?");
+  }
 });

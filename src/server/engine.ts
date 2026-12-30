@@ -2358,7 +2358,6 @@ export class Engine {
       let attempts = 0;
       for (let goOnWaiting = waited !== null; ; goOnWaiting = false) {
         if (attempts === maxAttempts) {
-          this.keepUnseen(sessionId, cutOff?.unread ?? []);
           const why = "each account this turn moved to ran out of usage or was logged out";
           this.system(sessionId, `Stopped after ${maxAttempts} attempts: ${why}. Send a message to carry on.`, true);
           break;
@@ -2402,7 +2401,6 @@ export class Engine {
           const gaveUp = await this.waitToReconnect(sessionId, result.offline, ++reconnects, controller.signal);
           watch.offline = false;
           if (gaveUp) {
-            this.keepUnseen(sessionId, result.retry.unread);
             this.system(sessionId, gaveUp, true);
             break;
           }
@@ -2424,7 +2422,6 @@ export class Engine {
           const waitEnded = await this.waitForUsage(sessionId, wait, controller.signal);
           if (waitEnded === "gave up") {
             const session = this.store.requireSession(sessionId);
-            this.keepUnseen(sessionId, cutOff.unread);
             this.askForModel(session, this.account(session.accountId));
             end = "waiting_for_model_choice";
             break;
@@ -2439,7 +2436,6 @@ export class Engine {
           }
         }
         if (controller.signal.aborted) {
-          this.keepUnseen(sessionId, cutOff.unread);
           this.system(sessionId, STOPPED);
           end = "stopped";
           break;
@@ -2453,6 +2449,8 @@ export class Engine {
       this.watches.delete(sessionId);
       this.startedAt.delete(sessionId);
       this.live.delete(sessionId);
+      // However the turn ended, the agent has yet to hear of these.
+      this.keepUnseen(sessionId, this.unread.get(sessionId) ?? []);
       for (const map of [this.steering, this.steered, this.unread, this.unreadIds, this.unreadMessages]) map.delete(sessionId);
       this.onlyWaiting.delete(sessionId);
       this.accessSetters.delete(sessionId);
@@ -3049,8 +3047,8 @@ export class Engine {
     }
     if (outcome.status === "ok") return { end: "ok" };
     const neverRead = result.unread ? steered.slice(-result.unread).map(({ message }) => message) : [];
+    this.setUnread(sessionId, neverRead);
     if (outcome.status === "stopped") {
-      this.keepUnseen(sessionId, neverRead);
       this.system(sessionId, STOPPED);
       return { end: "stopped" };
     }
@@ -3074,7 +3072,6 @@ export class Engine {
       this.emit(sessionId, { kind: "accounts", accounts: this.accounts() });
       this.changed();
     }
-    this.setUnread(sessionId, neverRead);
     const lastRead = steered.at(-1 - neverRead.length)?.message;
     if (lastRead && lastRead.seq > seenSeq) {
       this.store.setCursor(sessionId, session.vendor, { ...this.store.getCursor(sessionId, session.vendor), seenSeq: lastRead.seq });
