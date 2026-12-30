@@ -20,6 +20,8 @@
  *             and with as many questions in --ask, split by "|", as there are levels and one more
  *   busy      a message sent 10 seconds into a turn whose agent is in the middle of a command of 15 seconds
  *   writing   the same, while the agent writes a long answer
+ *   aside     a side question (/btw) 8 seconds into a turn whose agent is in the middle of a command of a minute
+ *   asidelong the same, while the agent writes a long answer
  * With --server-delay <ms> the sessions also have a tool server that takes that long to connect, as a slow one of the user's.
  * With --grow <tokens> each session's first message brings about so much made-up text along. That one is the case `cold`: the
  * model reads it all for the first time, as it does the whole of a long session once the cache has forgotten it.
@@ -145,7 +147,7 @@ function stagesSince(from: number): Times {
 function record(name: string, times: Times) {
   (results[name] ??= []).push(times);
   const said = Object.entries(times).map(([stage, ms]) => `${stage} ${Math.round(ms as number)}`);
-  console.log(`${name.padEnd(8)} ${said.join("  ")}`);
+  console.log(`${name.padEnd(9)} ${said.join("  ")}`);
 }
 
 const plainArgs = ["-p", "--model", model, "--effort", effort, "--verbose", "--output-format", "stream-json", "--include-partial-messages"];
@@ -232,17 +234,31 @@ async function send({ base, post }: Kerfl, id: string, text = question): Promise
 const WORDS = "the engine reads a session and sends only what changed so each page stays quick while one turn streams its answer to the user".split(" ");
 const text = (tokens: number) => `Notes ${crypto.randomUUID()}, only to keep in mind:\n${Array.from({ length: Math.ceil(tokens / 21) }, () => Array.from({ length: 20 }, () => WORDS[Math.floor(Math.random() * WORDS.length)]).join(" ")).join("\n")}\n\n`;
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
+const sleeping = (seconds: number) => `Run this one command in Bash, in the foreground, and then say done: python3 -c 'import time; time.sleep(${seconds})'`;
 const BUSY = {
-  busy: "Run this one command in Bash, in the foreground, and then say done: python3 -c 'import time; time.sleep(15)'",
+  busy: sleeping(15),
   writing: "Write about 1200 words on how a letter travels by post, from memory and without any tool.",
 };
+/** What the agent does while it is asked a side question. It has to go on for longer than the answer takes. */
+const ASIDE = { aside: sleeping(60), asidelong: BUSY.writing.replace("1200", "4000") };
+const ASIDE_AFTER_MS = 8000;
+
+/** Asks a side question in a session. `ended` is when the answer is there, which the page shows whole. */
+async function askAside({ base, post }: Kerfl, id: string): Promise<Times> {
+  const from = now();
+  const { answer } = await post(`/${id}/side-question`, { text: question });
+  const answered = now();
+  const { running } = (await (await fetch(`${base}/api/sessions/${id}`)).json()) as { running: boolean };
+  console.log(`         answer: ${JSON.stringify(answer)}, the session's turn ${running ? "still runs" : "is over"}`);
+  return { ...stagesSince(from), ended: answered - from };
+}
 
 const wanted = (name: string) => only.length === 0 || only.includes(name);
 console.log(`${root}\n${model} at ${effort} on ${account.id}, load ${loadavg()[0]!.toFixed(1)}`);
 if (wanted("plain")) for (let run = 0; run < runs; run++) await plain();
 if (wanted("open")) for (let run = 0; run < runs; run++) await open();
 
-if (["fresh", "typed", "next", "later", "side", "busy", "writing", ...LEVELS].some(wanted)) {
+if (["fresh", "typed", "next", "later", "side", "busy", "writing", "aside", "asidelong", ...LEVELS].some(wanted)) {
   const kerfl = await startKerfl();
   const newSession = async (): Promise<string> => (await kerfl.post("", { cwd: folder, accountId: account.id, model, effort })).id;
   try {
@@ -255,6 +271,16 @@ if (["fresh", "typed", "next", "later", "side", "busy", "writing", ...LEVELS].so
         await Bun.sleep(READY_MS + 6000);
         const { shown, ...times } = await send(kerfl, id);
         record(name, times);
+      }
+      for (const name of ["aside", "asidelong"] as const) {
+        if (!wanted(name)) continue;
+        const id = await newSession();
+        // The turn before it gives the session a conversation to fork, as any but a new session has.
+        await send(kerfl, id, (grow ? text(grow) : "") + question);
+        await kerfl.post(`/${id}/messages`, { text: ASIDE[name] });
+        await Bun.sleep(ASIDE_AFTER_MS);
+        record(name, await askAside(kerfl, id));
+        await kerfl.post(`/${id}/stop`, {});
       }
       if (!["typed", "next", "later", "side"].some(wanted) && !LEVELS.some((level) => only.includes(level))) continue;
       const id = await newSession();
@@ -278,10 +304,7 @@ if (["fresh", "typed", "next", "later", "side", "busy", "writing", ...LEVELS].so
         record("later", await send(kerfl, id));
       }
       if (wanted("side")) {
-        const from = now();
-        await kerfl.post(`/${id}/side-question`, { text: question });
-        const answered = now();
-        record("side", { ...stagesSince(from), ended: answered - from });
+        record("side", await askAside(kerfl, id));
       }
     }
   } finally {
@@ -295,11 +318,11 @@ const median = (values: number[]) => {
   return (sorted[Math.floor((sorted.length - 1) / 2)]! + sorted[Math.ceil((sorted.length - 1) / 2)]!) / 2;
 };
 const names = Object.keys(results);
-console.log(`\n${"median, ms from sending".padEnd(30)}${names.map((name) => name.padStart(9)).join("")}`);
+console.log(`\n${"median, ms from sending".padEnd(30)}${names.map((name) => name.padStart(10)).join("")}`);
 for (const [stage, label] of [...Object.entries(STAGES), ["cached", "tokens read from the cache"], ["written", "tokens written to it"], ["load", "load"]] as [keyof Times, string][]) {
   const cells = names.map((name) => {
     const values = results[name]!.map((times) => times[stage]).filter((value) => value !== undefined);
-    return (values.length > 0 ? String(stage === "load" ? Math.round(median(values) * 10) / 10 : Math.round(median(values))) : "-").padStart(9);
+    return (values.length > 0 ? String(stage === "load" ? Math.round(median(values) * 10) / 10 : Math.round(median(values))) : "-").padStart(10);
   });
   console.log(`${label.padEnd(30)}${cells.join("")}`);
 }
