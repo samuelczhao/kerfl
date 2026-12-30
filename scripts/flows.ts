@@ -705,6 +705,15 @@ async function ahead(kit: Kit): Promise<void> {
   await comeBack();
   await page.waitForTimeout(400);
   check("once for each turn", claudes(from).length === 0, claudes(from));
+
+  from = claudes().length;
+  await page.click("#new-session");
+  await has("#session-title", "New session");
+  const made = started(await since(from, 2));
+  await send("short beginning");
+  await ended();
+  notes = claudes(from).filter((note) => processOf(note) === made);
+  check("a new session has its process before its first message is typed, and is answered by it", Boolean(made) && notes.includes(`answer ${made}`), claudes(from));
 }
 
 /** Presses of Shift+Tab, what the menu shows and what the engine holds, with a hand on the requests that change a level. */
