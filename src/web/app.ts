@@ -645,8 +645,13 @@ async function accessHeld(sessionId: string): Promise<void> {
 async function setToWork<T>(sessionId: string, path: string, payload?: unknown): Promise<T> {
   // The user acts again, so what the report says of the last time is out of date.
   reportProblem.hidden = true;
+  const refusals = notesForLater.get(sessionId)?.filter(({ lasts }) => !lasts) ?? [];
   await accessHeld(sessionId);
-  return api<T>(`/api/sessions/${sessionId}/${path}`, "POST", payload);
+  const answer = await api<T>(`/api/sessions/${sessionId}/${path}`, "POST", payload);
+  // In the chat they would come below what has started now, as if that had been refused.
+  const notes = notesForLater.get(sessionId);
+  if (notes) notesForLater.set(sessionId, notes.filter((late) => !refusals.includes(late)));
+  return answer;
 }
 
 /** Sets the open session's access level. */
@@ -1741,25 +1746,32 @@ function note(text: string): void {
   addNode(el("div", "msg system", text));
 }
 
+/** Something for a session's conversation. It `lasts` when it still holds after the user did something else there that went out. */
+interface LateNote {
+  text: string;
+  lasts: boolean;
+}
+
 /** What sessions have to say that were not in view when it came up, shown when they are next. */
-const notesForLater = new Map<string, string[]>();
+const notesForLater = new Map<string, LateNote[]>();
 
 /** Shows in the open session's conversation what it has to say from before, unless the report covers it. */
 function showNotesForLater(): void {
   if (!current || !reportView.hidden) return;
   const notes = notesForLater.get(current.id) ?? [];
   notesForLater.delete(current.id);
-  notes.forEach(note);
+  notes.forEach(({ text }) => note(text));
 }
 
 /**
  * Says what went wrong with something the user did in a session: in its conversation, once that is in view. When it is not,
  * the user hears it where they are too, in the report or in another conversation, `named` for that session. In the report
- * it stays until they act there again or put it away.
+ * it stays until they act there again or put it away. Once something they do in that session goes out, its conversation is
+ * not told any more, unless the problem `lasts`.
  */
-function tellProblem(sessionId: string, problem: string, named = (title: string) => `“${title}”: ${problem}`): void {
+function tellProblem(sessionId: string, problem: string, named = (title: string) => `“${title}”: ${problem}`, lasts = false): void {
   if (reportView.hidden && current?.id === sessionId) return note(problem);
-  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), problem]);
+  notesForLater.set(sessionId, [...(notesForLater.get(sessionId) ?? []), { text: problem, lasts }]);
   const title = app.sessions.find((session) => session.id === sessionId)?.title;
   const words = title ? named(title) : problem;
   if (reportView.hidden) return note(words);
@@ -4388,7 +4400,8 @@ function takeBack(sessionId: string, text: string, files: PendingFile[], why: st
     growPrompt();
     renderAttached();
   }
-  tellProblem(sessionId, `Your message was not sent. ${why}`, (title) => `Your message to “${title}” was not sent, and is back in its message box. ${why}`);
+  const named = (title: string) => `Your message to “${title}” was not sent, and is back in its message box. ${why}`;
+  tellProblem(sessionId, `Your message was not sent. ${why}`, named, true);
 }
 
 attachButton.addEventListener("click", () => attachInput.click());

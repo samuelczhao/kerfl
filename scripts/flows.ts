@@ -990,12 +990,13 @@ async function refused(kit: Kit): Promise<void> {
     });
   };
   const inChat = () => page.locator("#transcript .msg.system", { hasText: why }).count();
-  /** Does `act` in the report while a change of Small's level is under way that the engine does not take. */
-  const refusing = async (act: () => Promise<unknown>, from = "Small") => {
+  /** Does `act` in the report while a change of Small's level is under way that the engine does not take, and `before` in the chat. */
+  const refusing = async (act: () => Promise<unknown>, from = "Small", before = async () => {}) => {
     await open("Small");
     await startAt("auto");
     handle({ waitMs: 2500, error: "No space left." });
     await press(1);
+    await before();
     if (from !== "Small") await open(from);
     await page.keyboard.press("Meta+j");
     await entry.waitFor();
@@ -1061,9 +1062,27 @@ async function refused(kit: Kit): Promise<void> {
   check("it can be put away", (await stays()) === "" && (await gone("#report-problem")));
   await leave();
 
+  const turns = (count: number) => until(() => store.listMessages(small).filter(({ error }) => error).length === count);
+  /** The last of what Small's chat says, once the report is closed. */
+  const chatEnd = async (): Promise<string[]> => {
+    await leave();
+    await gone(".working");
+    return run(() => [...document.querySelectorAll("#transcript .msg")].slice(-4).map((node) => `${node.className}: ${node.textContent!.slice(0, 120)}`));
+  };
+  const refusals = page.locator("#transcript .msg.system", { hasText: "access level could not be changed" });
+  await open("Big");
   await refusing(retry);
   await retry();
-  check("it goes once the user acts again, and that starts", (await until(() => store.listMessages(small).filter(({ error }) => error).length === 2)) && (await stays()) === "", await stays());
+  check("it goes once the user acts again, and that starts", (await turns(2)) && (await stays()) === "", await stays());
+  const end = await chatEnd();
+  check("and the chat ends with the turn that started, not with why the one before it did not", end.at(-1)!.startsWith("msg system error") && (await refusals.count()) === 0, end);
+
+  await open("Big");
+  await refusing(retry, "Small", () => say("short lost"));
+  await retry();
+  const third = await turns(3);
+  const rest = await chatEnd();
+  check("a message that is still in its box is still said not to be sent", third && rest.at(-1) === `msg system: Your message was not sent. ${why}` && (await refusals.count()) === 1, rest);
 }
 
 /** A message that could not be sent, when the user has gone on to another session by the time that shows. */
