@@ -880,6 +880,31 @@ test("a page opened mid-turn gets the turn's text and steps so far, including a 
   expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([]);
 });
 
+test("a page opened while the conversation is summarized is told so, and since when, but not once that is over", async () => {
+  let go: () => void = () => {};
+  const ctx = setup(
+    (request) =>
+      new Promise((resolve) => {
+        request.onEvent({ type: "tool", id: "t1", name: "Bash", summary: "ls" });
+        request.onEvent({ type: "compacting", since: 1000 });
+        go = () => {
+          request.onEvent({ type: "compacting", since: null });
+          request.onEvent({ type: "compacted", byUser: false, before: 401_000, after: 21_000 });
+          go = () => resolve(reply("done", "claude-native"));
+        };
+      }),
+  );
+  const turn = ctx.engine.send(ctx.session.id, "check the folder");
+  await Bun.sleep(5);
+
+  const step = { type: "tool" as const, id: "t1", name: "Bash", summary: "ls" };
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([step, { type: "compacting", since: 1000 }]);
+  go();
+  expect(ctx.engine.liveEvents(ctx.session.id)).toEqual([step]);
+  go();
+  await turn;
+});
+
 test("a top-level session is told to lead and hand work to sub-sessions, and a sub-session to do its task and report", async () => {
   const ctx = setup((request) => reply("ok", "native"));
   await ctx.engine.send(ctx.session.id, "scope these tickets");

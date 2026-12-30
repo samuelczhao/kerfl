@@ -1202,6 +1202,11 @@ code {
   color: var(--muted);
 }
 
+.working .after {
+  display: block;
+  font-size: 13px;
+}
+
 .working .dots {
   display: inline-flex;
   gap: 3px;

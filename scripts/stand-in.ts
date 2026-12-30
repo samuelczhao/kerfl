@@ -156,6 +156,8 @@ export function seed(): void {
  * "slowly" takes a moment before the answer, and "linger" keeps the process alive for a while after it.
  * "long step 5" runs a command for 5 seconds. Messages that come meanwhile are read when it ends, in the same answer, unless
  * they are taken back; one that is to be read at once stops the command, and is answered next.
+ * "got long 4" takes 4 seconds to summarize the conversation first, or after a long step that is named before it, and so does
+ * "/compact" 2; with "in vain" that comes to nothing.
  * Each process that waits for messages notes in `claude.log` that it started, answered, or ended without a message.
  */
 const FAKE_CLAUDE = `#!/usr/bin/env bun
@@ -206,6 +208,22 @@ const answer = async () => {
   answered = true;
   note("answer");
   out({ type: "system", subtype: "init", capabilities: ["interrupt_send_now_v1"] });
+  const summarize = async (seconds, trigger) => {
+    const status = (status, more) => out({ type: "system", subtype: "status", status, ...more });
+    for (let at = 0; at < 4; at++) { status("compacting", { compact_output_chars: at * 100 }); await Bun.sleep(seconds * 250); }
+    const inVain = String(message.content).includes("in vain");
+    status(null, inVain ? { compact_result: "failed", compact_error: "too_few_groups" } : { compact_result: "success" });
+    if (!inVain) out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger, pre_tokens: 401000, post_tokens: 21000 } });
+  };
+  if (/^\\/compact/.test(message.content)) {
+    await summarize(2, "manual");
+    out({ type: "user", isReplay: true, local_command_run: { command: "compact" }, message: { role: "user", content: "<local-command-stdout>Compacted</local-command-stdout>" } });
+    read({ uuid, message });
+    out({ type: "result", subtype: "success", is_error: false, result: "" });
+    return;
+  }
+  const gotLong = String(message.content).split("[Side question from the user").at(-1).match(/(long step.*)?got long (\\d+)/);
+  if (gotLong && !gotLong[1]) await summarize(gotLong[2], "auto");
   read({ uuid, message });
   const usage = { input_tokens: 1000, output_tokens: 10 };
   let text = "ok";
@@ -240,6 +258,7 @@ const answer = async () => {
       out({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_tools" });
       return;
     }
+    if (gotLong?.[1]) await summarize(gotLong[2], "auto");
     const meanwhile = waiting.splice(0);
     meanwhile.forEach(read);
     text = ["The build is done.", ...meanwhile.map(({ message }) => "Also read: " + message.content)].join("\\n\\n");

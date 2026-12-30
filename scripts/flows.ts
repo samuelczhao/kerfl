@@ -2,7 +2,7 @@
  * Checks in a real browser that what the user does with the page still works, against a stand-in `claude` and made-up
  * data, so nothing real is read or used.
  *
- *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|away|signin|gateway]
+ *   bun scripts/flows.ts [--browser webkit|chromium] [--root <checkout>] [--part talk|access|waits|refused|unsent|look|manage|early|ahead|news|tasks|asks|side|unread|summary|away|signin|gateway]
  *
  * It compiles the engine of `--root` (this checkout by default) and runs every part in both browsers at once, each with
  * an engine, data and a page of its own. It ends with 1 when a check fails.
@@ -1505,6 +1505,39 @@ async function unread({ page, store, idOf, check, has, gone, run, open, say, rel
   check("a queued question can be asked so as well, and leaves the queue", (await gone("#queue .queued")) && (await has(".side-entry .msg.user > .bubble", "what is short?")) && (await has(".side-entry .msg.assistant", "codex answer")));
 }
 
+/** The long silence while Claude Code summarizes a conversation: what the page says then, and for how long. */
+async function summary({ page, check, has, gone, run, open, say, reload }: Kit): Promise<void> {
+  const why = "Summarizing the conversation first, because it got long · ";
+  const after = "This often takes a minute or more. The answer comes after it.";
+  const seconds = async () => Number((await run(() => document.querySelector("#transcript .working")?.textContent ?? "")).match(/ · (\d+)s/)?.[1] ?? -1);
+
+  await open("Small");
+  await say("short: long step 3, got long 6");
+  await has("#transcript .working", "Working · 2s");
+  const said = (await has("#transcript .working", why)) && (await has("#transcript .working .after", after)) && (await has("#session-status", "Summarizing"));
+  check("while the conversation is summarized the page says so, and that the answer comes after", said, await page.locator("#transcript .working").textContent());
+  check("with the time that has taken, not that of the turn", (await seconds()) <= 1, await seconds());
+  await say("use the short names");
+  check("a message sent meanwhile waits for the summary, which cannot be cut off", (await has(".waiting-sign", "Waiting. The agent reads this once the conversation is summarized.")) && (await gone(".waiting-sign button")));
+  await has("#transcript .working", `${why}2s`);
+  await reload();
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("a reload keeps that, and the time goes on", (await has("#transcript .working", why)) && (await seconds()) >= 2, await seconds());
+  await open("Big");
+  await say("long step 3");
+  check("another session that works does not say so", (await has("#transcript .working", "Working · ")) && !(await run(() => document.querySelector("#transcript .working")!.textContent!.includes("Summarizing"))));
+  await page.locator(".session-item", { hasText: "Small" }).first().click();
+  check("then the answer comes, below a note of the summary", (await has(".msg.system", "so it was compacted (401k → 21k tokens)")) && (await has(".msg.assistant", "Also read: use the short names")) && (await gone(".waiting-sign")) && (await gone("#transcript .working")));
+
+  await say("/compact");
+  check("after /compact no answer is promised", (await has("#transcript .working", "Summarizing the conversation · ")) && (await page.locator("#transcript .working .after").textContent()) === "This often takes a minute or more.");
+  check("and it ends with its note", (await has(".msg.system", "Conversation compacted (401k → 21k tokens).")) && (await gone("#transcript .working")));
+
+  await say("got long 1, in vain, long step 4");
+  await has("#transcript .working", why);
+  check("a summary that comes to nothing is over too, while the turn goes on", (await has("#transcript .working", "Working · ")) && (await has(".tool", "Build everything")) && (await gone("#transcript .working .after")));
+}
+
 /** The morning report: when it is offered, what it holds, answering from it, and the way from it to a session and back. */
 async function away({ page, base, store, idOf, check, has, gone, run, open, reload }: Kit): Promise<void> {
   const HOUR = 3_600_000;
@@ -1987,7 +2020,7 @@ async function asks(kit: Kit): Promise<void> {
   check("what the page reads by itself while the engine is out of reach it reads again once it can", cut.size === reads.length && (await has(".session-item", "Big by then")), [...cut]);
 }
 
-const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, away, signin, gateway };
+const PARTS = { talk, access, waits, refused, unsent, look, manage, early, ahead, news, tasks, asks, side, unread, summary, away, signin, gateway };
 
 async function runPart(name: keyof typeof PARTS, browserName: BrowserName, browser: any, binary: string): Promise<{ passed: number; failed: number }> {
   const home = join(folder, `${browserName}-${name}`);

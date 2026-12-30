@@ -54,7 +54,8 @@ export type AgentEvent =
   | { type: "usage"; window: string; utilization: number | null; resetsAt: number | null; status: string }
   /** How many tokens the conversation now fills, and at how many the agent compacts it, or the model's whole window when it never does; a null window means unchanged. */
   | { type: "context"; used: number; window: number | null }
-  | { type: "compacting" }
+  /** Since when the agent has been summarizing the conversation to free context, in ms, or null once that is over, also when it came to nothing. */
+  | { type: "compacting"; since: number | null }
   /** The conversation was summarized to free context, by the user's /compact or by the agent on its own. */
   | { type: "compacted"; byUser: boolean; before: number | null; after: number | null }
   | { type: "notice"; text: string }

@@ -261,7 +261,8 @@ the checks, the conventions, and how to send a change.
   A new Claude session starts on Fable at extra high, and a sub-session on Opus at extra high; both names
   follow that family's newest model. Codex sessions keep Codex's own defaults.
 - **Context**: the ring under the message box shows how full the conversation is, measured against the point where
-  Claude Code or Codex compacts it by itself.
+  Claude Code or Codex compacts it by itself. While Claude Code does so, which often takes a minute or more, the line at
+  the end of the conversation says that it is being summarized and for how long, and that the answer comes after it.
 - **Stop**: the button in the message box, Esc, or `/stop`.
 - **A message while the agent works**: Claude reads it between two steps, so one sent during a long command waits for that to
   end. The message says so for as long as it waits, also after a reload. **Stop the step and read it now** cuts off

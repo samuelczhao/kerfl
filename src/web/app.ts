@@ -808,7 +808,7 @@ function renderControls(): void {
   $("main").classList.toggle("in-terminal", Boolean(terminalPane));
   terminalLabel.textContent = current ? `${appName()} · ${accountLabel(current.accountId)} · ${shortPath(current.cwd)}` : "";
   const usageWait = running ? currentRow()?.usageWait : null;
-  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
+  statusEl.textContent = !current || !running ? "" : usageWait ? "Waiting for usage" : approvals.length > 0 ? "Waiting for your approval" : compactingSince ? "Summarizing" : backgroundWait > 0 ? "Waiting on background tasks" : "Working";
   promptEl.disabled = !current || terminalOpen;
   renderPrompt();
   sendButton.disabled = !current;
@@ -1870,6 +1870,12 @@ function tellProblem(sessionId: string, problem: string, named = (title: string)
   reportProblem.hidden = false;
 }
 
+const SUMMARY_TAKES = "This often takes a minute or more.";
+
+/** Whether what the user sent last is `/compact`, so that no answer is to come after the summary. */
+const askedToCompact = () => /^\/compact\b/.test(sentMessages.get([...transcript.querySelectorAll(".msg.user")].at(-1)!)?.text ?? "");
+const summarizingWords = () => (askedToCompact() ? "Summarizing the conversation" : "Summarizing the conversation first, because it got long");
+
 function renderWorking(): void {
   if (!running || currentRow()?.usageWait) {
     workingEl.remove();
@@ -1879,13 +1885,16 @@ function renderWorking(): void {
     return;
   }
   if (!workingSince) workingSince = Date.now();
-  const seconds = Math.max(0, Math.floor((Date.now() - workingSince) / 1000));
+  const summarizing = compactingSince > 0 && approvals.length === 0;
+  const seconds = Math.max(0, Math.floor((Date.now() - (summarizing ? compactingSince : workingSince)) / 1000));
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
   const dots = el("span", "dots");
   dots.append(el("i"), el("i"), el("i"));
   const waiting = backgroundWait === 1 ? "Waiting on a background task" : `Waiting on ${backgroundWait} background tasks`;
-  const doing = approvals.length > 0 ? "Waiting for your approval" : compactingSince ? "Compacting the conversation" : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
-  workingEl.replaceChildren(dots, el("span", undefined, `${doing} · ${elapsed}`));
+  const doing = approvals.length > 0 ? "Waiting for your approval" : summarizing ? summarizingWords() : backgroundWait > 0 ? waiting : thinking ? "Thinking" : "Working";
+  const words = el("span", undefined, `${doing} · ${elapsed}`);
+  if (summarizing) words.append(el("span", "after", askedToCompact() ? SUMMARY_TAKES : `${SUMMARY_TAKES} The answer comes after it.`));
+  workingEl.replaceChildren(dots, words);
   if (!workingEl.isConnected) transcript.append(workingEl);
   workingTimer ??= setInterval(renderWorking, 1000);
 }
@@ -3261,10 +3270,9 @@ function onAgentEvent(event: AgentEvent): void {
     renderContext();
     return;
   }
-  if (event.type === "compacting" || event.type === "compacted") {
-    compactingSince = event.type === "compacting" ? Date.now() : 0;
-    if (running) renderWorking();
-    renderUnread();
+  if (event.type === "compacting") {
+    compactingSince = event.since ?? 0;
+    renderControls();
     return;
   }
   if (event.type === "background") {
@@ -3820,6 +3828,7 @@ function keepDraft(sessionId: string, text: string): void {
 function resetLiveView(): void {
   dropDraft();
   thinking = false;
+  compactingSince = 0;
   backgroundWait = 0;
   liveText = null;
   toolRows.clear();

@@ -374,6 +374,8 @@ export class ClaudeStream {
   private browserTools: "settled" | "starting" | "due" = "settled";
   /** Whether to ask Claude Code where it compacts this conversation, and its answer: null when it never does by itself. */
   private compaction: "unknown" | "due" | "asked" | { at: number | null } = "unknown";
+  /** Whether Claude Code is summarizing the conversation now. It says so again and again meanwhile. */
+  private summarizing = false;
   /** Whether Claude Code has ended a turn of its own and begun no other one yet. */
   private atRest = false;
   /** Who waits for Claude Code's word on whether it dropped a message, by the id of the request. */
@@ -437,8 +439,11 @@ export class ClaudeStream {
         this.toldOverloaded = true;
         this.onEvent({ type: "notice", text: `The API is overloaded. This turn keeps trying for up to ${OVERLOAD_WAIT_HOURS} hours.` });
       }
-      if (event.subtype === "status" && event.status === "compacting") this.onEvent({ type: "compacting" });
+      if (event.subtype === "status" && event.status === "compacting") this.noteSummarizing(true);
+      // One that fails, for lack of anything to leave out, ends with this alone.
+      else if (event.subtype === "status" && (event.status === null || event.compact_result)) this.noteSummarizing(false);
       if (event.subtype === "compact_boundary") {
+        this.noteSummarizing(false);
         this.compaction = "unknown";
         const meta = event.compact_metadata ?? {};
         const after = Number(meta.post_tokens) || null;
@@ -625,6 +630,12 @@ export class ClaudeStream {
     return SERVERS_REQUEST;
   }
 
+  private noteSummarizing(now: boolean): void {
+    if (this.summarizing === now) return;
+    this.summarizing = now;
+    this.onEvent({ type: "compacting", since: now ? Date.now() : null });
+  }
+
   /** Says so when the browser tools on another login did not start, by what Claude Code says of its tool servers. */
   private noteBrowserTools(servers: unknown): void {
     if (!Array.isArray(servers)) return;
@@ -693,6 +704,7 @@ export class ClaudeStream {
   /** Once its run is over: stops waiting for the agent to wake, so nothing ends its input afterwards, and for its answers. */
   close(): void {
     this.clearWakeTimer();
+    this.noteSummarizing(false);
     for (const settle of this.takingBack.values()) settle(false);
     this.takingBack.clear();
   }

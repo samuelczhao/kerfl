@@ -319,13 +319,41 @@ test("a compaction is reported with its sizes, and the context shrinks to the si
   stream.push(JSON.stringify({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: 9727, post_tokens: 4714 } }));
   stream.push(JSON.stringify({ type: "result", is_error: false, result: "", modelUsage: {} }));
   expect(events).toEqual([
-    { type: "compacting" },
+    { type: "compacting", since: expect.any(Number) },
+    { type: "compacting", since: null },
     { type: "compacted", byUser: true, before: 9727, after: 4714 },
     { type: "context", used: 4714, window: null },
   ]);
   const { compactedNote } = require("../src/server/engine.ts") as typeof import("../src/server/engine.ts");
   expect(compactedNote(true, 9727, 4714)).toBe("Conversation compacted (10k → 5k tokens).");
   expect(compactedNote(false, null, null)).toBe("The conversation was getting long, so it was compacted.");
+});
+
+test("a compaction is told of once when it begins, though Claude Code repeats itself, and once when it ends, also in vain or with the run", () => {
+  const events: AgentEvent[] = [];
+  const stream = new ClaudeStream((event) => events.push(event));
+  const status = (more: object) => stream.push(JSON.stringify({ type: "system", subtype: "status", ...more }));
+  const began = { type: "compacting", since: expect.any(Number) };
+  const ended = { type: "compacting", since: null };
+
+  status({ status: "requesting" });
+  status({ status: null });
+  expect(events).toEqual([]);
+
+  const before = Date.now();
+  status({ status: "compacting", compact_output_chars: 0 });
+  status({ status: "compacting", compact_output_chars: 800 });
+  expect(events).toEqual([began] as AgentEvent[]);
+  const [first] = events.splice(0);
+  expect(first!.type === "compacting" && first!.since! >= before && first!.since! <= Date.now()).toBe(true);
+
+  status({ status: null, compact_result: "failed", compact_error: "too_few_groups" });
+  expect(events.splice(0)).toEqual([ended] as AgentEvent[]);
+
+  status({ status: "compacting" });
+  stream.close();
+  stream.close();
+  expect(events).toEqual([began, ended] as AgentEvent[]);
 });
 
 test("a suggested next message is kept only when it is one short line", () => {
