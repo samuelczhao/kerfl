@@ -133,7 +133,9 @@ const TOOLS = [
     name: "archive_session",
     description:
       "Archive one of your sub-sessions, with its own sub-sessions, once its work is in and checked, to keep the list short. It must not be working. " +
-      "Its conversation, folder and branch stay: read_session still reads it, and send_message brings it back. KerfL archives finished ones by itself after a day.",
+      "Its conversation stays, and so does its branch until that is merged: read_session still reads it, and send_message brings it back. " +
+      "A worktree folder KerfL made for it is removed when everything in it is committed, and made again when it comes back; installed packages, build output and caches are lost with it, and other ignored files, such as .env, are kept and put back. So read, compare or merge its work by the branch, not in the folder. " +
+      "KerfL archives finished ones by itself after a day.",
     inputSchema: { type: "object", properties: { session: { type: "string", description: "The sub-session's id." } }, required: ["session"] },
   },
   {
@@ -448,7 +450,8 @@ async function callTool(engine: Engine, store: Store, sessionId: string, name: s
   }
   if (name === "archive_session") {
     engine.archiveChild(sessionId, String(args.session ?? ""));
-    return text("Archived.");
+    const branch = store.getSession(String(args.session ?? ""))?.branch;
+    return text(branch ? `Archived. Its folder goes if everything in it is committed; branch ${branch} stays until it is merged.` : "Archived.");
   }
   if (name === "mark_chapter") {
     if (typeof args.title !== "string" || !args.title.trim()) throw new Error("title is required.");

@@ -191,8 +191,9 @@ KerfL works every day on the Mac it was made on. Elsewhere, expect this:
 - **New accounts are not picked up.** KerfL looks for logins only the first time it starts; after that you edit `config.json`.
 - **macOS asks again after a rebuild** for the folders, the microphone and whatever else you allowed, unless you
   [sign KerfL with a certificate](#keep-what-you-allowed).
-- **Archived sessions keep their worktrees** under `~/.kerfl/worktrees`, which takes up space, also when KerfL archived
-  them by itself. Deleting a session removes them.
+- **A session that comes back from the archive has to install its packages again.** When a session in a worktree KerfL made is
+  archived, by you, its lead or KerfL itself, its folder goes, and installed packages, build output and caches go for good.
+  Your work comes back with the session, `.env` files included; see [Archived worktrees](#archived-worktrees).
 - **Nothing updates KerfL,** and nothing tells you that there is a new version.
 
 Not built yet:
@@ -203,7 +204,8 @@ Not built yet:
 - A stricter level that asks even for tools your Claude settings always allow.
 - Comments on the lines of a diff.
 - Sending a message into a running Codex turn; only Claude takes one.
-- Removing a sub-session's worktree when it is archived; only deleting the session does that.
+- A place in the page to remove the worktrees of sessions that an older KerfL archived;
+  [two commands](#archived-worktrees) do it so far.
 - Waiting for a usage reset in the terminal; only chat turns wait.
 
 ## Contributing
@@ -234,12 +236,14 @@ the checks, the conventions, and how to send a change.
 - **Archive** (the box in the title bar) takes a session and its sub-sessions out of the list. **Archived** at the
   end of the list shows them again, dimmed; open one and click the box to bring it back, with the sub-sessions that
   were archived together with it. A message brings a session back too, by itself. A session that is working or has a
-  terminal open must be stopped first. Nothing is lost: the conversation, the folder and its branch stay as they are.
-  KerfL archives [finished sub-sessions](#sub-sessions) by itself after a day.
+  terminal open must be stopped first. The conversation stays, and so does your own project folder. A worktree folder
+  that KerfL made goes when no work is lost by it, and comes back with the session; see
+  [Archived worktrees](#archived-worktrees). KerfL archives [finished sub-sessions](#sub-sessions) by itself after a day.
 - **Delete…** (right-click a session in the list) removes a session and its sub-sessions for good, after asking.
   It ends their shells and removes the worktree folders KerfL made for them, with their branches. A folder with
   uncommitted or untracked files, one whose branch git does not count as merged, and one another session works in
-  stay, and KerfL says which. Files git ignores go with the folder. Claude Code's and Codex's own conversation
+  stay, and KerfL says which. So does the unmerged branch of a folder that went when its session was archived. Files git
+  ignores go with the folder, and so do those KerfL kept of a folder that is gone. Claude Code's and Codex's own conversation
   files stay, and **From Claude app** does not bring a deleted session back. Agents cannot delete sessions.
 - **From Claude app** opens every session that is open in the Claude app's Code tab, sub-sessions included, with
   its whole conversation, model, effort and access. KerfL reads the app's records and each conversation file; it
@@ -298,6 +302,8 @@ not ship a copy. Without the Claude app the page uses the system font.
   branch left the branch it was cut from; for any other branch, where it left the default branch (origin's, or `main`
   or `master`). What the branch took in from there later is left out, and its work still shows once it is merged there,
   for as long as git's reflog remembers the merge (90 days, unless you changed that).
+- While the worktree folder of an [archived session](#archived-worktrees) is gone, all of this still shows, read from the
+  repository, and the panel says that the folder was removed.
 - **Files** lists the web pages, Markdown files, images and PDFs the agent wrote. Click one, or **Open** on its
   step in the chat, to see it in a tab of the panel. Web pages run sandboxed: their scripts work but cannot
   reach KerfL. The panel shows only files inside the session's folder or written by its agent.
@@ -484,8 +490,10 @@ above what a lead runs in ordinary work.
 
 **Finished ones are archived.** A day after a finished sub-session reported to its lead, KerfL takes it out of the
 list, with its own finished sub-sessions. By then a lead has sent back what it wanted changed, and you have had a morning
-to look at what was done in the evening. Its conversation, its worktree and branch, and changes it did not commit all
-stay. The lead can still read it, and a message brings it back to work. It stays in the list while
+to look at what was done in the evening. Its conversation stays, and so do its branch until it is merged and any
+work it did not commit; only a worktree folder with nothing of that kind in it [goes](#archived-worktrees). The lead can
+still read it, merge its branch and see its diff, and a message brings it back to work, in its folder. It stays in the
+list while
 
 - it works, or waits for an approval, usage or another model, or a message or wake-up is still to reach it;
 - its last turn failed or was stopped, it says it is blocked, or it did not reach its finish line or pass its review;
@@ -559,6 +567,57 @@ clears them all, and so does Stop during a turn. They survive a restart of the e
 A family moves between accounts together. Once any session finds an account out of usage, every other
 session skips that account on its next turn. Moving a session by hand takes its idle sub-sessions on the same
 account with it; ones that are mid-turn stay where they are and are named in the transcript.
+
+## Archived worktrees
+
+A worktree is a whole copy of the project, often a gigabyte or more once packages are installed. So KerfL removes the
+worktree folder of a session when it is archived, and makes it again when the session comes back. This is only about folders
+KerfL made under `~/.kerfl/worktrees`; it never touches a project folder of your own.
+
+| | When the session is archived |
+|---|---|
+| The conversation and every commit | Stay. |
+| The branch | Stays until it is merged into the branch your main project folder is on; then it goes too. |
+| Installed packages, build output and caches | **Gone for good.** These are ignored folders such as `node_modules`, `.venv`, `dist`, `build` and `.next`; the list is `REBUILDABLE_FOLDERS` in `src/server/ignored-files.ts`. Whatever is in one goes with it, also a file you put there yourself. |
+| Other files git ignores, such as `.env` and local settings | Kept in `~/.kerfl/kept-files`, where only your user account can read them, and put back when the session returns. Deleting the session deletes them. |
+
+**The folder stays, with everything in it,** when
+
+- it has uncommitted or untracked files, or files whose changes git was told to overlook;
+- a rebase, merge or the like is not finished in it, or it is locked in git;
+- it is on a commit that no branch has;
+- it has submodules that were checked out, because git does not remove such a worktree;
+- another repository or worktree is inside it, also in an ignored folder. Only a worktree that is itself clean, on a branch
+  and without ignored files to keep goes along, and is made again with the folder;
+- it has more than 32 MB or 2,000 files that would have to be kept, or one that cannot be read;
+- another session that is not archived works in it, or its shell in the side panel is open.
+
+**When the session comes back,** by a message or a click on the box, the folder is made again before its agent starts: at the
+same path and on the same branch, or, when that was merged and deleted, on a new branch of that name at the commit it had. The
+kept files are put back as they were. The agent is told which ones, and that it has to install packages again. If the branch
+has a file of its own in the place of one by now, yours goes into the folder `kept-by-kerfl` beside it. Sub-sessions that come
+back with their lead get their folders when they are next used. If a folder cannot be made, for example because its branch is
+checked out somewhere else, or because a program that was left running wrote something at its path, the session says why and does
+not start; write to it again once that is put right.
+
+**While the folder is gone,** the conversation, the branch's diff and its commits show as before. The session's shell and side
+questions say that the folder is not there; opening its terminal view brings the session and the folder back.
+
+**Sessions that an older KerfL archived** keep their folders until you say otherwise. This lists them and changes nothing: which can
+go, how large each is, what they take up together, and which stay and why. It reads every file's size, so it can take
+minutes.
+
+```bash
+curl http://127.0.0.1:4455/api/archived-worktrees
+```
+
+This removes the ones that can go, by the same rules, and answers once they are gone:
+
+```bash
+curl -X DELETE -H 'content-type: application/json' http://127.0.0.1:4455/api/archived-worktrees
+```
+
+The sizes are an upper limit. macOS lets copies of a file share their space, so less may come free.
 
 ## Approvals
 

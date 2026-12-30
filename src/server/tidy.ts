@@ -14,7 +14,7 @@ export const TIDY_AFTER_MS = 24 * 60 * 60 * 1000;
 export const TIDY_EVERY_MS = 10 * 60 * 1000;
 
 /** What tidying asks the engine about a session as it is now. */
-export type TidyEngine = Pick<Engine, "activity" | "hasTerminal" | "hasMessagesWaiting" | "wakeUps" | "shell" | "notifyChanged">;
+export type TidyEngine = Pick<Engine, "activity" | "hasTerminal" | "hasMessagesWaiting" | "wakeUps" | "shell" | "notifyChanged" | "removeFolders">;
 
 /** Whether nothing runs in the session, nothing is about to, and nobody did anything there in the last day. */
 function isQuiet(store: Store, engine: TidyEngine, { id }: Session, now: number): boolean {
@@ -48,8 +48,8 @@ function isDone(store: Store, { id, parentId, finishLine, review, broughtBackAt 
 /**
  * Archives the sub-sessions whose work is over, so that a lead's list holds only what is still of use. Each goes with
  * its own sub-sessions that are still open, and only when the work of all of them is over. Archiving takes a session out
- * of the list and does nothing else: its conversation, folder, branch and uncommitted changes stay, and a message
- * brings it back. `now` is in ms.
+ * of the list, and removes its worktree folder where no work is lost by it: its conversation, its unmerged
+ * branch and uncommitted changes stay, and a message brings it back. `now` is in ms.
  */
 export function tidySubSessions(store: Store, engine: TidyEngine, now = Date.now()): void {
   const over = (session: Session) => isQuiet(store, engine, session, now) && (session.reviewOf !== null || isDone(store, session, now));
@@ -61,6 +61,7 @@ export function tidySubSessions(store: Store, engine: TidyEngine, now = Date.now
     const family = [session, ...store.listDescendants(id).filter((member) => member.archivedAt === null)];
     if (!family.every(over)) continue;
     store.setArchived(family.map((member) => member.id), now);
+    void engine.removeFolders(family);
     tidied = true;
   }
   if (tidied) engine.notifyChanged();

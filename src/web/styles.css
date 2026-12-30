@@ -2795,6 +2795,12 @@ dialog select {
   font-size: 13px;
 }
 
+.folder-removed {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .env-line .where {
   display: inline-flex;
   min-width: 0;

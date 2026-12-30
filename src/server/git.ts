@@ -16,7 +16,8 @@ async function findGit(): Promise<string> {
 
 let foundGit: Promise<string> | undefined;
 
-async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
+/** Runs git in `cwd`. What it printed comes without the space around it. */
+export async function git(cwd: string, args: string[]): Promise<{ ok: boolean; out: string; err: string }> {
   const found = await (foundGit ??= findGit().catch(() => "git"));
   const proc = Bun.spawn([existsSync(found) ? found : "git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
   const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
@@ -39,12 +40,13 @@ export async function checkpointWorkingFolder(cwd: string, name: string): Promis
 }
 
 /**
- * Creates a git worktree at `path` on a new branch cut from the current commit of the repository at `cwd`. It is cut
- * by the name of the branch `cwd` is on, which git then keeps in the new branch's reflog, where `branchBase` reads it.
+ * Creates a git worktree at `path` on a new branch cut from `start`, a full ref or a commit, or without it from the
+ * current commit of the repository at `cwd`. It is cut by the name of the branch where there is one, which git then keeps
+ * in the new branch's reflog, where `branchBase` reads it.
  * @throws {Error} when `cwd` is not a git repository with a commit, or git refuses the worktree.
  */
-export async function addWorktree(cwd: string, path: string, branch: string): Promise<void> {
-  const from = await git(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
+export async function addWorktree(cwd: string, path: string, branch: string, start?: string): Promise<void> {
+  const from = start ? { ok: true, out: start } : await git(cwd, ["symbolic-ref", "--quiet", "HEAD"]);
   const added = await git(cwd, ["worktree", "add", "--no-track", "-b", branch, path, from.ok ? from.out : "HEAD"]);
   if (!added.ok) throw new Error(`Could not create a worktree: ${added.err.split("\n").at(-1) || "git failed"}`);
 }
@@ -111,6 +113,22 @@ export interface FolderStatus {
   linesRemoved: number;
   /** Null on the default branch, with no branch checked out, and when there is nothing to measure the branch against. */
   base: BranchBase | null;
+  /** Set when KerfL removed the folder, so that all of this is read from the repository it was a worktree of. */
+  removed?: true;
+}
+
+/** What is left to read of a worktree whose folder KerfL removed, and what it takes to make it again. */
+export interface RemovedWorktree {
+  /** The repository's own folder, which worktrees share. */
+  repo: string;
+  /** The branch that was checked out, or null when there was none. */
+  branch: string | null;
+  /** The commit that was checked out. */
+  head: string;
+  /** Where the work of the branch started, for when the branch is gone too. */
+  base: { name: string; commit: string } | null;
+  /** The folder that is asked about, relative to the worktree; empty for the worktree itself. */
+  inside?: string;
 }
 
 /** What is checked out in a working folder. */
@@ -125,6 +143,8 @@ interface Checkout {
   countsRenamesItsWay: boolean;
   /** Two readings with the same mark have the same tracked changes against any commit. Null when git cannot tell that cheaply. */
   mark: string | null;
+  /** Set for a worktree KerfL removed. `cwd` is then the repository's own folder, which has no files checked out. */
+  removed?: RemovedWorktree;
 }
 
 /** What tells one state of a file from another, without reading it. */
@@ -171,6 +191,19 @@ async function readCheckout(cwd: string): Promise<Checkout | null> {
   return { cwd, head, branch: branch === "HEAD" ? null : branch, gitFolder, countsRenamesItsWay: /(^|\0)diff\.renames\b/.test(settings.out), mark };
 }
 
+/** The commit a removed worktree would be made at: where its branch is now, or the one it had when the branch is gone. */
+export async function removedTip({ repo, branch, head }: RemovedWorktree): Promise<{ commit: string; ref: string | null }> {
+  const ref = branch === null ? null : `refs/heads/${branch}`;
+  const tip = ref && (await git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]));
+  return tip && tip.ok ? { commit: tip.out, ref } : { commit: head, ref: null };
+}
+
+/** Reads what was checked out in a worktree KerfL removed. */
+async function readRemoved(removed: RemovedWorktree): Promise<Checkout> {
+  const { repo, branch } = removed;
+  return { cwd: repo, head: (await removedTip(removed)).commit, branch, gitFolder: repo, countsRenamesItsWay: false, mark: null, removed };
+}
+
 const FOLDERS_REMEMBERED = 30;
 /** The answers read for the newest mark of each folder, the folder asked about last at the end. */
 const remembered = new Map<string, { mark: string; answers: Map<string, unknown> }>();
@@ -204,9 +237,16 @@ function addUp(numstat: string): LineCounts {
 
 /**
  * One reading of a folder for the page. Each part is a promise of its own, so nothing waits for a part it does not need.
- * With `withDiff` the uncommitted changes are read too, by the same git command that counts them.
+ * With `withDiff` the uncommitted changes are read too, by the same git command that counts them. `removed` is set for a
+ * worktree KerfL removed, where everything was committed.
  */
-function readFolder(cwd: string, withDiff = false) {
+function readFolder(cwd: string, withDiff = false, removed: RemovedWorktree | null = null) {
+  if (removed) {
+    const checkout: Promise<Checkout | null> = readRemoved(removed);
+    const base = checkout.then((at) => removedBase(at!));
+    const status = base.then((from): FolderStatus | null => ({ branch: removed.branch, filesChanged: 0, linesAdded: 0, linesRemoved: 0, base: from, removed: true }));
+    return { checkout, untracked: Promise.resolve<string[]>([]), base, uncommitted: Promise.resolve(NO_CHANGES), status };
+  }
   const checkout = readCheckout(cwd);
   const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard"]).then(({ out }) => (out ? out.split("\n") : []));
   const base = checkout.then((at) => (at?.branch ? branchBase(at, at.branch) : null));
@@ -228,9 +268,12 @@ function readFolder(cwd: string, withDiff = false) {
   return { checkout, untracked, base, uncommitted, status };
 }
 
-/** The branch, its base and the uncommitted changes of a working folder, or null when it is not a git repository. */
-export async function folderStatus(cwd: string): Promise<FolderStatus | null> {
-  return readFolder(cwd).status;
+/**
+ * The branch, its base and the uncommitted changes of a working folder, or null when it is not a git repository.
+ * `removed` is set for a worktree KerfL removed, which is read from its repository.
+ */
+export async function folderStatus(cwd: string, removed: RemovedWorktree | null = null): Promise<FolderStatus | null> {
+  return readFolder(cwd, false, removed).status;
 }
 
 interface RefMove {
@@ -285,7 +328,7 @@ async function defaultBranch(cwd: string): Promise<string | null> {
 }
 
 /** The branch the main working folder of the repository at `gitFolder` is on. */
-async function mainFolderBranch(gitFolder: string): Promise<string | null> {
+export async function mainFolderBranch(gitFolder: string): Promise<string | null> {
   const branch = await git(gitFolder, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   return branch.ok ? branch.out : null;
 }
@@ -373,6 +416,21 @@ async function branchBase({ cwd, head, gitFolder }: Checkout, branch: string): P
   return null;
 }
 
+/** Where the work of the branch checked out in `cwd` starts. Unlike `folderStatus` it does not count what is uncommitted. */
+export async function branchStart(cwd: string): Promise<BranchBase | null> {
+  const at = await readCheckout(cwd);
+  return at?.branch ? branchBase(at, at.branch) : null;
+}
+
+/** What the branch of a removed worktree is measured against: as for any other while it is there, else as it was. */
+async function removedBase(at: Checkout): Promise<BranchBase | null> {
+  const { branch, base } = at.removed!;
+  if (branch === null) return null;
+  if ((await removedTip(at.removed!)).ref) return branchBase(at, branch);
+  const count = base && (await git(at.cwd, ["rev-list", "--count", `${base.commit}..${at.head}`]));
+  return base && count && count.ok ? { ...base, commits: Number(count.out), ahead: 0 } : null;
+}
+
 /** What a review needs to know of the repository a working folder is in. */
 export interface WorkFolder {
   /** The commit checked out. */
@@ -420,6 +478,11 @@ export interface FolderDiff {
 
 type TrackedDiff = Omit<FolderDiff, "untracked">;
 
+const NO_CHANGES: { diff: TrackedDiff; counts: LineCounts } = {
+  diff: { diff: "", truncated: false, filesChanged: 0, linesAdded: 0, linesRemoved: 0 },
+  counts: { files: 0, added: 0, removed: 0 },
+};
+
 /** Splits what git prints for `DIFF_OPTIONS` into its totals and the diff, cut at the size cap. */
 function readDiff(out: string): TrackedDiff {
   const totals = /^ ?(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?$/m.exec(out);
@@ -436,7 +499,7 @@ function readDiff(out: string): TrackedDiff {
 /** The changes to a folder's tracked files since a commit, uncommitted ones included, or null when git does not have that commit. */
 function trackedDiff(at: Checkout, since: string): Promise<{ diff: TrackedDiff; counts: LineCounts } | null> {
   return unlessKnown(at, `diff ${since}`, async () => {
-    const { ok, out } = await git(at.cwd, ["diff", "--numstat", ...DIFF_OPTIONS, since, "--"]);
+    const { ok, out } = await git(at.cwd, ["diff", "--numstat", ...DIFF_OPTIONS, since, ...(at.removed ? [at.head] : []), "--"]);
     const numstat = /^(?:(?:\d+|-)\t.*\n)*/.exec(out)![0];
     return ok ? { diff: readDiff(out.slice(numstat.length)), counts: addUp(numstat) } : null;
   });
@@ -473,10 +536,12 @@ export type FolderChanges = { folder: FolderStatus } & (
  * uncommitted changes included), "commits" (the newest 200 since the base) or the hash of a commit, whose changes are
  * then against its first parent. Without it, and for a view the folder does not have, it is the uncommitted changes, or
  * the branch when it has commits and nothing is uncommitted. Null when there is no such commit or no git repository.
+ * `removed` is set for a worktree KerfL removed: its branch and commits are read from its repository.
  */
-export async function folderChanges(cwd: string, asked: string | null = null): Promise<FolderChanges | null> {
+export async function folderChanges(place: string, asked: string | null = null, removed: RemovedWorktree | null = null): Promise<FolderChanges | null> {
   const isCommit = asked !== null && /^[0-9a-f]{7,64}$/.test(asked);
-  const { checkout, untracked, base, uncommitted, status } = readFolder(cwd, !isCommit && asked !== "branch" && asked !== "commits");
+  const { checkout, untracked, base, uncommitted, status } = readFolder(place, !isCommit && asked !== "branch" && asked !== "commits", removed);
+  const cwd = removed?.repo ?? place;
   if (isCommit) {
     const [folder, [commit], shown] = await Promise.all([
       status,
@@ -486,11 +551,13 @@ export async function folderChanges(cwd: string, asked: string | null = null): P
     return folder && commit && shown.ok ? { folder, view: "commit", commit, diff: { ...readDiff(shown.out), untracked: [] } } : null;
   }
   if (asked === "commits") {
-    const [folder, commits] = await Promise.all([status, base.then((from) => from && readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${from.commit}..HEAD`]))]);
+    const sinceStart = Promise.all([checkout, base]).then(([at, from]) => at && from && readCommits(cwd, ["-n", String(COMMITS_SHOWN), `${from.commit}..${at.head}`]));
+    const [folder, commits] = await Promise.all([status, sinceStart]);
     if (folder && commits) return { folder, view: "commits", commits };
   }
   const since = async (commit: string | undefined) => {
     const at = await checkout;
+    if (at?.removed && !commit) return NO_CHANGES;
     return at && trackedDiff(at, commit ?? at.head);
   };
   const sinceBase = () => base.then((from) => (from ? since(from.commit) : null));
@@ -508,10 +575,12 @@ const SKIPPED_FOLDERS = new Set(["node_modules", ".git", "dist", "build", ".next
 /**
  * The files and folders under `cwd` someone might mention with @, relative to it: git's own list in a
  * repository, so ignored files stay out, else a walk that skips hidden and generated folders. Folders end
- * in "/". At most 20,000 entries.
+ * in "/". At most 20,000 entries. `removed` is set for a worktree KerfL removed: these are the files it will have again.
  */
-export async function mentionableFiles(cwd: string): Promise<string[]> {
-  const listed = await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard"]);
+export async function mentionableFiles(cwd: string, removed: RemovedWorktree | null = null): Promise<string[]> {
+  const listed = removed
+    ? await git(removed.repo, ["ls-tree", "-r", "--name-only", `${(await removedTip(removed)).commit}:${removed.inside ?? ""}`])
+    : await git(cwd, ["ls-files", "--cached", "--others", "--exclude-standard"]);
   const files = listed.ok ? listed.out.split("\n").filter(Boolean).slice(0, MENTION_LIMIT) : await walkFolder(cwd);
   const folders = new Set<string>();
   for (const file of files) {

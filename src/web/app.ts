@@ -468,10 +468,11 @@ async function confirmDelete(): Promise<void> {
   deleteError.hidden = true;
   showDeleting(true);
   try {
-    const { kept } = await api<DeletedSessions>(`/api/sessions/${session.id}`, "DELETE");
+    const { kept, keptBranches } = await api<DeletedSessions>(`/api/sessions/${session.id}`, "DELETE");
     if (asking()) deleteDialog.close();
     await refresh();
     for (const folder of kept) note(`Kept the folder ${shortPath(folder.path)}: ${folder.reason}.`);
+    for (const branch of keptBranches ?? []) note(`Kept the branch ${branch}, which is not merged. Its folder was removed when the session was archived.`);
   } catch (error) {
     if (!asking()) return note(errorText(error));
     showDeleting(false);
@@ -1292,6 +1293,8 @@ function openFile(path: string): void {
   const view = el("div", "file-body");
   body.append(head, view);
   const show = () => {
+    const removed = current?.id === sessionId ? folderRemoved(path) : null;
+    if (removed) return view.replaceChildren(el("p", "panel-empty", removed));
     const url = `${fileUrl(sessionId, path)}?t=${Date.now()}`;
     const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
     if (extension === "md" || extension === "markdown") {
@@ -2134,18 +2137,25 @@ function sentFilesNode(files: SentFile[], caption: string | null): HTMLElement {
     const type = file.contentType;
     const card = el("div", "sent-file");
     card.append(head);
+    const broken = async (event: Event) => {
+      if (folder === undefined) await refreshFolder().catch(() => {});
+      const removed = folderRemoved(file.path);
+      if (removed) (event.target as HTMLElement).replaceWith(el("p", "panel-empty", removed));
+    };
     if (type.startsWith("image/")) {
       const image = el("img");
       image.src = url;
       image.alt = file.name;
       image.loading = "lazy";
       image.addEventListener("click", () => openFile(file.path));
+      image.addEventListener("error", broken);
       card.append(image);
     } else if (type.startsWith("video/") || type.startsWith("audio/")) {
       const player = el(type.startsWith("video/") ? "video" : "audio") as HTMLMediaElement;
       player.controls = true;
       player.preload = "metadata";
       player.src = url;
+      player.addEventListener("error", broken);
       card.append(player);
     } else if (type.startsWith("text/html") || type === "application/pdf") {
       const frame = el("iframe");
@@ -2442,6 +2452,16 @@ function panelTabBar(tabs: PanelTab[], active: string): HTMLElement {
   return bar;
 }
 
+/**
+ * What to say in place of the open session's folder, or of the file at `path` in it, while KerfL has the worktree folder
+ * removed; null when the folder is there, or the file is not in it.
+ */
+function folderRemoved(path?: string): string | null {
+  if (!current || !folder?.removed || (path !== undefined && !path.startsWith(`${current.cwd.replace(/\/$/, "")}/`))) return null;
+  const back = current.archivedAt ? "It comes back when you unarchive the session or send it a message." : "It is made again when the session next works, or when you open its shell.";
+  return `KerfL removed this worktree folder when the session was archived. ${back}`;
+}
+
 function environmentLine(session: Session): HTMLElement {
   const line = el("div", "env-line");
   const where = el("span", "where");
@@ -2540,8 +2560,11 @@ function parseDiff(diff: string): DiffFile[] {
   return files;
 }
 
-/** One changed file: a folding header with its name and counts, over its lines numbered on both sides. */
-function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
+/**
+ * One changed file: a folding header with its name and counts, over its lines numbered on both sides. `cwd` is the folder
+ * to open the file from, or null when KerfL removed it.
+ */
+function diffFileNode(file: DiffFile, cwd: string | null): HTMLDetailsElement {
   const node = el("details", "diff-file");
   node.open = file.lines.length <= LARGE_DIFF_LINES;
   const head = el("summary");
@@ -2555,7 +2578,7 @@ function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
   if (file.added) counts.append(el("span", "plus", `+${file.added}`));
   if (file.removed) counts.append(el("span", "minus", `−${file.removed}`));
   head.append(counts);
-  if (file.status !== "deleted") {
+  if (file.status !== "deleted" && cwd !== null) {
     const open = el("button", "link diff-open", "Open");
     open.type = "button";
     open.addEventListener("click", (event) => {
@@ -2577,7 +2600,7 @@ function diffFileNode(file: DiffFile, cwd: string): HTMLDetailsElement {
 }
 
 /** A diff's totals, then its files one by one. */
-function diffNodes(data: FolderDiff, cwd: string): HTMLElement[] {
+function diffNodes(data: FolderDiff, cwd: string | null): HTMLElement[] {
   const files = parseDiff(data.diff);
   const nodes: HTMLElement[] = [];
   const count = data.filesChanged + data.untracked.length;
@@ -2624,7 +2647,7 @@ function changesBar(data: FolderChanges): HTMLElement[] {
   return [bar, el("p", "diff-since", `${capital(sinceText(base))}${merged}`)];
 }
 
-function changesNodes(data: FolderChanges, cwd: string): HTMLElement[] {
+function changesNodes(data: FolderChanges, session: Session | null): HTMLElement[] {
   if (data.view === "commits") {
     if (data.commits.length === 0) return [el("p", "panel-empty", "No commits on this branch yet.")];
     const rows = data.commits.map((commit) => {
@@ -2638,7 +2661,7 @@ function changesNodes(data: FolderChanges, cwd: string): HTMLElement[] {
     const total = data.folder.base?.commits ?? 0;
     return total > rows.length ? [...rows, el("p", "panel-empty", `The newest ${rows.length} of ${total} commits.`)] : rows;
   }
-  const nodes = diffNodes(data.diff, cwd);
+  const nodes = diffNodes(data.diff, data.folder.removed ? null : (session?.cwd ?? ""));
   if (data.view === "commit") {
     const { commit } = data;
     const head = el("div", "commit-head");
@@ -2647,7 +2670,8 @@ function changesNodes(data: FolderChanges, cwd: string): HTMLElement[] {
     return [head, ...(nodes.length > 0 ? nodes : [el("p", "panel-empty", "This commit changes no files.")])];
   }
   if (nodes.length > 0) return nodes;
-  return [el("p", "panel-empty", data.view === "branch" ? "Nothing changed on this branch." : "No uncommitted changes.")];
+  if (data.view === "branch") return [el("p", "panel-empty", "Nothing changed on this branch.")];
+  return [el("p", "panel-empty", data.folder.removed ? "Everything was committed when KerfL removed this worktree folder." : "No uncommitted changes.")];
 }
 
 /**
@@ -2666,8 +2690,8 @@ async function showChanges(view?: string): Promise<void> {
     if (body.dataset.asked !== asked) return;
     folders.set(sessionId, data.folder);
     if (current?.id === sessionId) folder = data.folder;
-    const cwd = app.sessions.find((session) => session.id === sessionId)?.cwd ?? current?.cwd ?? "";
-    body.replaceChildren(...changesBar(data), ...changesNodes(data, cwd));
+    const session = app.sessions.find((candidate) => candidate.id === sessionId) ?? current;
+    body.replaceChildren(...changesBar(data), ...changesNodes(data, session));
     if (body.isConnected) panel.scrollTop = 0;
   } catch (error) {
     if (body.dataset.asked === asked) body.textContent = errorText(error);
@@ -2680,6 +2704,8 @@ function overviewSections(): HTMLElement[] {
     const session = current;
     const top = el("section", "panel-section env");
     top.append(environmentLine(session));
+    const removed = folderRemoved();
+    if (removed) top.append(el("p", "folder-removed", removed));
     const parent = app.sessions.find((candidate) => candidate.id === session.parentId);
     if (parent) {
       const link = el("button", "panel-row");
@@ -2897,6 +2923,9 @@ function onUiEvent(event: UiEvent): void {
     renderFooter();
   } else if (event.kind === "shell") {
     openShellTab();
+  } else if (event.kind === "folder") {
+    if (current) folderFiles.delete(current.id);
+    void refreshFolder().catch(() => {});
   } else if (event.kind === "item") {
     const index = items.findIndex((item) => item.id === event.item.id);
     if (index >= 0) items[index] = event.item;

@@ -230,7 +230,7 @@ test("only an idle sub-session is tidied, and only a day after anything last hap
   const ctx = setup();
   const id = await ctx.start("Part");
   await ctx.settle();
-  const seen = (activity: SessionActivity): TidyEngine => ({ activity: () => activity, hasTerminal: () => false, hasMessagesWaiting: () => false, wakeUps: () => [], shell: null, notifyChanged: () => {} });
+  const seen = (activity: SessionActivity): TidyEngine => ({ activity: () => activity, hasTerminal: () => false, hasMessagesWaiting: () => false, wakeUps: () => [], shell: null, notifyChanged: () => {}, removeFolders: async () => [] });
   for (const activity of ["working", "waiting_for_approval", "waiting_for_usage", "waiting_for_model_choice", "failed"] as const) {
     tidySubSessions(ctx.store, seen(activity), Date.now() + 25 * HOUR);
     expect([activity, ctx.isArchived(id)]).toEqual([activity, false]);
